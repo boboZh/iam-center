@@ -127,12 +127,12 @@ iam-center/
   - 落地 `common/`：统一响应体、与 POC 验证报告对齐的稳定错误码枚举、全局异常处理器、输入归一化工具（`username` 小写归一化且禁纯 11 位数字、`tenant_code` 小写正则校验、`phone` 标准化）、日志脱敏器（严禁输出密码、完整 JWT、RT、授权码、客户端密钥、微信凭证）。
   - 业务客户端的公开标识由 IAM 分配，管理端固定使用 `iam-admin-web`。配置模板区分公开标识和仅供 BFF 使用的密钥，生成规则见任务 2.5。
   - **强制工程纪律**：全项目统一注入 `java.time.Clock` Bean（禁止裸调 `Instant.now()` / `LocalDateTime.now()`），支撑阶段 5 时钟推进自动化测试；配置 ArchUnit 规则守护领域包边界。
-- [ ] **1.2 容器与安全部署模板（**`deploy/`**）**
+- [x] **1.2 容器与安全部署模板（**`deploy/`**）**
   - 编写 `docker-compose.yml`：PostgreSQL 16、Redis 7（挂载 `users.acl`，按产品划分独立只读 ACL 账号如 `form_auth_reader`，仅开放 `GET`/`MGET` 5 类授权状态 Key 且订阅键限定 `*:FORM`，严禁写/Lua/管理命令）、Nginx（配置分离的 Auth Portal 与 Admin Origin 及 TLS/反向代理模板）。
   - 所有敏感配置外置（DB、Redis、JWK 主加密密钥 KEK、微信 AppSecret、内部服务认证密钥），仓库零密钥。
-- [ ] **1.3 前端双入口骨架（**`web/`**）**
+- [x] **1.3 前端双入口骨架（**`web/`**）**
   - 初始化 Vue 3 + TypeScript + Vite 工作区，分离 `apps/portal`（登录/改密/选租户/OAuth 回跳）与 `apps/admin`（公共管理平台）构建配置与环境变量。
-- [ ] **1.4 测试基座与 CI**
+- [x] **1.4 测试基座与 CI**
   - 搭建 JUnit 5 + Spring Boot Test + Testcontainers（真实 PostgreSQL 16 + Redis 7 容器基类），接入健康检查与 CI 流水线。
 
 **阶段 1 交付物**：可启动的 `server/` 与双入口 `web/` 骨架、Flyway 迁移入口、Docker Compose + Redis ACL 环境、CI 构建通过。

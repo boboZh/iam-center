@@ -11,6 +11,10 @@ mvn -Pintegration clean verify
 
 第一条命令运行应用上下文、OIDC 发现、OpenAPI、指标和架构测试，生成可执行 JAR，无需外部服务。第二条命令额外通过 Testcontainers 启动 PostgreSQL 16 和 Redis 7，需要可用的 Docker。集成测试使用临时容器的连接信息。
 
+新增容器集成测试时，在 `src/test/java` 下创建以 `IT` 结尾的测试类，继承 `com.iam.support.ContainerIntegrationTest`。基类为每个测试类启动随机端口的应用和独立的容器，同一类的方法共享数据。使用 JUnit 5 的 `@Test`，按需注入 `TestRestTemplate` 等 Spring Bean。无需启动 Compose。启用 `integration` 时，找不到集成测试或 Docker 不可用都会导致构建失败。
+
+[GitHub Actions](../.github/workflows/ci.yml) 在推送、拉取请求或手动触发时并行执行后端完整验证和前端双站构建。`InfrastructureIT` 检查 Flyway 历史表、Redis 读写及两个健康指标，验证匿名访问 `/actuator/health` 返回 HTTP 200 且仅含 `{"status":"UP"}`，访问指标与 OpenAPI 则返回 401。
+
 ## 使用 Docker Compose 启动本地环境
 
 先启动 Docker，在仓库根目录执行以下命令。首次启动需要 OpenSSL 生成随机密码。

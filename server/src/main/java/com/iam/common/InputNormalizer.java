@@ -1,11 +1,13 @@
 package com.iam.common;
 
 import java.util.Locale;
+import java.util.Set;
 import java.util.regex.Pattern;
 
 public final class InputNormalizer {
     private static final Pattern PHONE = Pattern.compile("[0-9]{11}");
-    private static final Pattern TENANT_CODE = Pattern.compile("[a-z][a-z0-9_]{0,31}");
+    private static final Pattern TENANT_CODE = Pattern.compile("[a-zA-Z][a-zA-Z0-9]{1,19}");
+    private static final Set<String> RESERVED_TENANT_CODES = Set.of("admin", "system", "platform", "iam", "root");
     private static final Pattern EDGE_SPACE = Pattern.compile("(?U)^\\s+|(?<!\\s)\\s+$");
     private static final Pattern SPACE = Pattern.compile("(?U)\\s+");
 
@@ -20,10 +22,16 @@ public final class InputNormalizer {
     }
 
     public static String tenantCode(String input) {
-        if (!TENANT_CODE.matcher(required(input)).matches()) {
+        String value = trimmed(input);
+        // 先限制为 ASCII，避免 Unicode 大小写转换将其他字符映射为合法编码。
+        if (!TENANT_CODE.matcher(value).matches()) {
             throw new BusinessException(ErrorCode.INVALID_REQUEST);
         }
-        return input;
+        String code = value.toLowerCase(Locale.ROOT);
+        if (RESERVED_TENANT_CODES.contains(code)) {
+            throw new BusinessException(ErrorCode.INVALID_REQUEST);
+        }
+        return code;
     }
 
     public static String phone(String input) {

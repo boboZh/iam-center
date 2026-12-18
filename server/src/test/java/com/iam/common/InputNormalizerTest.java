@@ -17,9 +17,11 @@ class InputNormalizerTest {
 
     @Test
     void tenantCodes() {
-        assertThat(InputNormalizer.tenantCode("a")).isEqualTo("a");
-        assertThat(InputNormalizer.tenantCode("a0_" + "b".repeat(29))).hasSize(32);
-        rejects(InputNormalizer::tenantCode, null, "", "Abc", "a ", "0a", "_b", "a-b", "a".repeat(33));
+        assertThat(InputNormalizer.tenantCode("  SHjd9\t")).isEqualTo("shjd9");
+        assertThat(InputNormalizer.tenantCode("a0")).isEqualTo("a0");
+        assertThat(InputNormalizer.tenantCode("a".repeat(20))).hasSize(20);
+        rejects(InputNormalizer::tenantCode, null, "", " ", "a ", "0a", "a_b", "a-b", "a b", "Ka", "a".repeat(21),
+                " ADMIN ", "System", "platform", "iam", "root");
     }
 
     @Test

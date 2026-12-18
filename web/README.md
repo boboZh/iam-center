@@ -13,5 +13,7 @@
 
 当前路径均为前端预览，未接入认证或管理接口。
 
+管理端已提供 [租户编码校验和账号预览](apps/admin/src/tenantCode.ts)。在 web 目录执行 `node --experimental-strip-types --test apps/admin/tests/tenantCode.test.mjs` 验证。后续[创建表单](../docs/iam-v1-business-flows.md#租户和初始管理员)要求平台管理员填写名称与编码，实时预览只读管理员用户名，失焦时通过 BFF 预查可用性。
+
 - Portal 提供 /login、/change-password、/select-tenant、/oauth/callback。选租户页预留给管理场景，业务登录自动进入可用租户。回跳页不处理授权码，也不作为 BFF 的回调地址。
 - Admin 提供 /platform、/tenant。后续仅通过同源 /bff/admin/ 接入管理服务。

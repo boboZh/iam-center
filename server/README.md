@@ -80,6 +80,10 @@ docker compose down
 - 入口是 `com.iam.IamApplication`。各领域职责见对应的 `package-info.java`。业务代码通过构造器注入 UTC `Clock`。
 - 读取当前时间使用 `Instant.now(clock)` 或 `LocalDateTime.now(clock)`。仅 `ClockConfiguration` 创建系统时钟。测试可将 `com.iam.support.AdjustableClock` 注册为首选 Bean，通过 `advance(Duration)` 推进时间，示例见 `ClockConfigurationTest`。每个测试应从独立的初始时间开始。
 - ArchUnit 检查顶层领域包之间无循环依赖，`common` 不依赖其他领域，其他领域不反向依赖 `admin` 管理入口。
-- MyBatis 自动扫描 `com.iam` 下带 `@Mapper` 的接口。Flyway 在启动时扫描 `src/main/resources/db/migration/`。当前仅初始化迁移历史表，首个业务脚本可从 `V1__描述.sql` 开始。
+- MyBatis 自动扫描 `com.iam` 下带 `@Mapper` 的接口。Flyway 在启动时扫描 `src/main/resources/db/migration/`。`V1__init_core_tables.sql` 用于空库初始化，创建 2 个共用域和 13 张核心表，覆盖账号、租户、成员、产品、订阅、最近租户、外部身份、SAS 授权、客户端配置和刷新会话及令牌。已应用的迁移应保持不变，后续变更使用新版本脚本。
 - 默认配置保护 `/v3/api-docs`、`/swagger-ui.html` 和 `/actuator/metrics`。当前没有预置登录账号，`IamApplicationTest` 使用模拟认证验证文档与指标。
 - Spring Authorization Server 使用 Spring Boot 自动配置。注册客户端后启用授权服务器端点。测试中通过 `spring.security.oauth2.authorizationserver.client` 注册临时客户端，验证 `/.well-known/openid-configuration`。正式客户端、登录流程与持久化签名密钥留待后续实现。
+
+## 租户编码
+
+平台管理员手填编码。[TenantCodeService](src/main/java/com/iam/tenant/TenantCodeService.java) 的 `check` 归一化后查询编码及派生用户名，包含停用记录。创建事务内调用 `requireAvailable` 复查，仍须捕获这两项唯一约束冲突并回滚，返回 409。详见[创建流程](../docs/iam-v1-business-flows.md#租户和初始管理员)。当前仅实现校验和查重，HTTP 入口及创建事务待接入。

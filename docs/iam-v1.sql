@@ -25,7 +25,10 @@ CREATE TABLE iam_account (
 
 CREATE TABLE iam_tenant (
     tenant_id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
-    tenant_code varchar(32) UNIQUE NOT NULL CHECK (tenant_code ~ '^[a-z][a-z0-9_]{0,31}$'),
+    tenant_code varchar(20) UNIQUE NOT NULL CHECK (
+        tenant_code COLLATE "C" ~ '^[a-z][a-z0-9]{1,19}$'
+        AND tenant_code NOT IN ('admin', 'system', 'platform', 'iam', 'root')
+    ),
     tenant_name varchar(100) NOT NULL CHECK (tenant_name ~ '[^[:space:]]'),
     status iam_status NOT NULL DEFAULT 'ACTIVE',
     tenant_version iam_version NOT NULL DEFAULT 1,

@@ -19,7 +19,7 @@
   - 密码采用 Argon2id/bcrypt 哈希存储。所有用户可凭旧密码自助改密。强制改密只适用于平台管理员和租户管理员，具体规则见 §1.3。改密或重置完成后递增 `account_token_version`，撤销全部 Refresh 会话及 Web SSO 会话。
   - 微信外部身份绑定（`iam_external_identity`）按 `(provider, app_id, openid)` 关联全局账号。同一小程序内，一个账号只能绑定一个微信号。冲突返回 `409 IDENTITY_CONFLICT`，支持管理员解绑。
 - **租户与成员生命周期**：
-  - 租户原子创建（含初始专用管理员 `{tenant_code}_admin`、`must_change_password=true`）、平台管理员极简更正 `tenant_name`（`tenant_code` 永久不可变）、租户停用/启用。
+  - 平台管理员手填租户名称和编码，原子创建租户（含初始专用管理员 `{tenant_code}_admin`、`must_change_password=true`）、平台管理员极简更正 `tenant_name`（`tenant_code` 永久不可变）、租户停用/启用。
   - 成员按手机号添加：已有个人账号直接复用（严禁重置密码）；新手机号直接创建有效个人账号（`status=ACTIVE`、`must_change_password=false`）并生成**单账号独立强随机初始密码**（一次性展示，PC 端与微信小程序立即可用，不再建设“待激活”复杂状态机）。
   - 支持 `member_name` 租户内称呼、成员禁用/恢复/软删除（重加已软删除成员走恢复更新并递增 `membership_version`）、租户管理员角色管理；硬性约束 `TENANT_ADMIN` 仅绑定单一租户且仅可访问 `IAM_ADMIN`。
 - **产品目录与订阅授权**：产品目录维护、租户产品订阅（永久/限期 `starts_at` & `expires_at`/手动停用）、按租户+产品维度的独立授权校验与失效。
@@ -124,7 +124,7 @@ iam-center/
 
 - [x] **1.1 后端基础骨架（**`server/`**）**
   - 初始化单模块分包 Maven 工程（Java 21 LTS + Spring Boot 3.4.x + SAS + MyBatis + PostgreSQL + Flyway + Spring Data Redis + Springdoc OpenAPI 3 + Actuator/Micrometer）。
-  - 落地 `common/`：统一响应体、与 POC 验证报告对齐的稳定错误码枚举、全局异常处理器、输入归一化工具（`username` 小写归一化且禁纯 11 位数字、`tenant_code` 小写正则校验、`phone` 标准化）、日志脱敏器（严禁输出密码、完整 JWT、RT、授权码、客户端密钥、微信凭证）。
+  - 落地 `common/`：统一响应体、与 POC 验证报告对齐的稳定错误码枚举、全局异常处理器、输入归一化工具（`username` 小写归一化且禁纯 11 位数字、`tenant_code` 去首尾空白后校验 2～20 位 ASCII 字母或数字且字母开头，转小写后拒绝保留编码 `admin`、`system`、`platform`、`iam`、`root`、`phone` 标准化）、日志脱敏器（严禁输出密码、完整 JWT、RT、授权码、客户端密钥、微信凭证）。
   - 业务客户端的公开标识由 IAM 分配，管理端固定使用 `iam-admin-web`。配置模板区分公开标识和仅供 BFF 使用的密钥，生成规则见任务 2.5。
   - **强制工程纪律**：全项目统一注入 `java.time.Clock` Bean（禁止裸调 `Instant.now()` / `LocalDateTime.now()`），支撑阶段 5 时钟推进自动化测试；配置 ArchUnit 规则守护领域包边界。
 - [x] **1.2 容器与安全部署模板（**`deploy/`**）**
@@ -146,7 +146,7 @@ iam-center/
 - [ ] **2.1 数据库迁移脚本（Flyway）**
   - `V1__init_core_tables.sql`：
     - `iam_account` 使用 UUID 主键。`username`（小写归一化唯一索引，禁纯 11 位数字）、`phone`（标准化唯一索引）按类型可空，CHECK 至少一个非空。`password_hash TEXT NOT NULL` 保存含盐强哈希。其余字段为 `display_name`、`account_type`、`platform_role`（可空）、`must_change_password`、`status`、`account_token_version`、`created_at`、`updated_at`。
-    - `iam_tenant`：UUID PK；`tenant_code` 不可变 UNIQUE（小写正则）；`tenant_name`、`status`、`tenant_version`、`created_at`、`updated_at`。
+    - `iam_tenant`：UUID PK；`tenant_code varchar(20) NOT NULL UNIQUE`，匹配 `^[a-z][a-z0-9]{1,19}$` 且排除保留编码，触发器禁止修改，停用不释放；`tenant_name`、`status`、`tenant_version`、`created_at`、`updated_at`。
     - `iam_account_tenant`：UUID PK；`UNIQUE(account_id, tenant_id)`；`member_name`、`status`、`iam_role`、`membership_version`、`joined_at`、`removed_at`。
     - `iam_product`：UUID PK；`product_code` UNIQUE；`product_name`、`status`。
     - `iam_tenant_subscription`：UUID PK；`UNIQUE(tenant_id, product_id)`；`status`、`entitlement_version`、`starts_at`、`expires_at`。
@@ -180,7 +180,8 @@ iam-center/
   - 平台核验后重置密码，按 §1.3 设置目标账号的 `must_change_password`。无论目标账号是否为管理员，都执行阶段 3.2 的全账号会话撤销流程。本人凭旧密码自助改密走阶段 3.3。
   - 定义 `PhoneVerifyProvider` 策略接口（V1 仅实现 `WECHAT_PHONE_CODE`，预留 `SMS_CODE` 扩展点）。
 - [ ] **2.4 租户与成员领域模块（**`tenant/`**）**
-  - **租户原子创建**：同一事务内生成不可变 `tenant_code`、初始 `TENANT_ADMIN` 账号（`{tenant_code}_admin` + 随机强密码哈希 + `must_change_password=true`）、成员关系与管理员 `iam_role`，一次性返回初始凭证。
+  - **租户原子创建**　平台管理员必填 `tenant_name`（1～100 字符且非全空白）和 `tenant_code`。服务端按阶段 1 的规则归一化并校验编码，在事务内复核编码及派生用户名 `{tenant_code}_admin` 全局可用性，包含停用记录。
+  - 同一事务写入租户（系统生成 UUID）、初始 `TENANT_ADMIN` 账号（随机强密码哈希、`must_change_password=true`）、成员关系和管理员 `iam_role`。提交后一次性返回初始凭证。任一写入失败全部回滚，编码或用户名冲突（含并发唯一约束冲突）返回 `409 RESOURCE_CONFLICT`，由平台管理员换码。
   - **租户管理**：支持极简更正 `tenant_name`（`PATCH /api/admin/tenants/{tenant_id}`，禁止修改 `tenant_code`，不递增 `tenant_version`）；支持租户停用/恢复（递增 `tenant_version` 并通过受控保护同步 Redis）。
   - **成员生命周期**：
     - 按手机号添加成员：复用已有 `PERSONAL` 账号（严禁重置密码）；若不存在则直接创建 `status=ACTIVE`、`must_change_password=false` 的个人账号并生成**独立强随机初始密码**（一次性展示，PC 与小程序均立即可用）；若曾在该租户被软删除，执行 `UPDATE` 恢复记录、清空 `removed_at` 并递增 `membership_version`。
@@ -194,6 +195,7 @@ iam-center/
   - **独立事务安全审计**：所有敏感操作及失败/越权/重放安全事件采用 `REQUIRES_NEW` 独立事务（或异步独立落库），确保业务异常回滚不丢失安全审计记录。
 - [ ] **2.6 公共管理端 API（**`admin/`**，强制** `IAM_ADMIN` **版本与角色校验）**
   - 平台管理员与租户管理员权限隔离：按 `platform_role` 与 `iam_account_tenant.iam_role` 鉴权；**IAM 管理端过滤器自身同样校验** `IAM_ADMIN` **Token 的** `account_token_version`**、**`sid`**（及租户管理 Token 的** `tenant_version`**、**`membership_version`**）**，防止被封禁/改密管理员在 Token 有效期内继续操作。
+  - **租户编码预查与创建**　仅允许 `PLATFORM_ADMIN` 和 `PLATFORM_SUPER_ADMIN` 调用。按[接口契约](docs/openapi-v1.yaml#L919)，`GET /api/admin/tenant-code-availability?tenant_code=shjd` 返回规范编码、派生用户名和 `available`。占用时返回 200 和 `available=false`，预查不预留编码。`POST /api/admin/tenants` 独立执行阶段 2.4 的校验和创建。两接口对缺失、非法或保留编码均返回 `400 INVALID_REQUEST`。
 - [ ] **2.7 面向业务后端的内部成员协同 API（V1 轻协同）**
   - **业务后端**负责判断操作者能否查成员，使用已验证的当前租户构造内部请求路径。禁止把浏览器提供的租户直接拼入路径。两租户订阅同一产品时，由业务后端拒绝当前租户之外的操作（AC-19）。
   - **IAM** 校验服务凭证（如 OAuth2 Client Credentials + IP 白名单），从服务身份解析 `product_code`，校验目标租户启用且订阅有效（不满足返回 `403`）。检索和批量查询均按路径 `tenant_id` 限定数据范围，即使批次混入其他租户的账号 ID 也不得返回其他租户的成员资料。记录审计上下文，实施限流和分页上限。服务凭证代表业务系统，个人的业务权限由该系统校验。
@@ -249,7 +251,7 @@ iam-center/
 - [ ] **3.5 Auth Portal 与公共管理平台前端（**`web/`**）**
   - **Auth Portal（**`apps/portal`**）**：统一登录页（业务入口手机号登录、管理入口用户名/手机号登录）、强制改密页、已登录自助改密弹窗/页、多租户选择页、无可用租户（`403`）友好提示页、OAuth2 授权回跳页。
   - **公共管理平台（**`web/apps/admin`**）**　Vue 页面经同源 BFF 发起登录、访问管理接口和退出。
-    - 平台管理员视图：租户列表与新建（一次性展示 `{tenant_code}_admin` 初始凭证）、更正 `tenant_name`、租户停用/启用、产品目录管理、租户订阅管理（含 `starts_at`/`expires_at`）、全局账号查询/禁用/重置密码/`platform_role` 分配/微信解绑、OAuth 客户端管理（登记表单不提供凭证输入框，成功后可复制只读标识，WEB 登记或轮换时仅展示一次新密钥）、JWK 密钥轮换、审计日志查询、Outbox/`guard` 异常状态查看与恢复。
+    - 平台管理员视图：租户列表与新建（必填名称和编码，按服务端规则校验并只读预览 `{tenant_code}_admin`，提示编码永久不可改。失焦预查，忽略过期响应，冲突提示换码，成功后一次性展示初始凭证）、更正 `tenant_name`、租户停用/启用、产品目录管理、租户订阅管理（含 `starts_at`/`expires_at`）、全局账号查询/禁用/重置密码/`platform_role` 分配/微信解绑、OAuth 客户端管理（登记表单不提供凭证输入框，成功后可复制只读标识，WEB 登记或轮换时仅展示一次新密钥）、JWK 密钥轮换、审计日志查询、Outbox/`guard` 异常状态查看与恢复。
     - 租户管理员视图：本租户成员列表、按手机号添加成员（选填 `member_name`，新建账号一次性展示随机初始密码并提示已有账号沿用原密码）、成员禁用/恢复/软删除、租户管理员角色分配。
 
 - [ ] **3.6 管理端 BFF（建议放在** `server/src/main/java/com/iam/admin/bff/`**）**
@@ -273,7 +275,7 @@ iam-center/
   - `IamAuthGuard` **与** `@CurrentUser()`：向业务接口及智能填报内部 AI 接口（含流式 SSE）统一注入可信 `UserContext`；禁止从请求 Body/Query 读取操作者 `account_id`/`tenant_id`。
 - [ ] **4.2 本地档案映射与跨系统成员协同落地**
   - **业务仓库负责**　智能填报依据可信 `UserContext` 判定产品准入、功能权限和数据范围，执行租户隔离。IAM 无需接收业务权限列表，也不参与单次业务请求的放行决策。业务 Web 按阶段 3.3 提供切换入口并验证会话独立性。
-  - **首批用户录入**　公共底座可用后，平台管理员创建租户并开通智能填报（`FORM`），租户管理员在公共管理平台按手机号添加首批成员。智能填报负责为这些成员配置本地业务权限。
+  - **首批用户录入**　公共底座可用后，平台管理员填写名称和编码创建租户并开通智能填报（`FORM`），租户管理员在公共管理平台按手机号添加首批成员。智能填报负责为这些成员配置本地业务权限。
   - **联调时确认**　租户专用管理员不能进入智能填报，首位登录的成员也不会自动获得管理权限。由智能填报团队确定如何给首位业务管理员授权。
   - **本地档案**　智能填报按 `(account_id, tenant_id)` 唯一定位成员档案。需求 §5.1 的 `form_user` 仅为示例，具体表结构由业务团队设计。
   - **预绑定（模式 A）**　业务后端校验本地权限，按阶段 2.7 从当前上下文取 `tenant_id`，调用 `GET /internal/iam/tenants/{tenant_id}/members` 检索有效成员，预先建立本地档案并分配门店/角色。批量回填沿用相同租户约束。
@@ -295,6 +297,7 @@ iam-center/
   - **并发授权码与 RT 重放测试**：多线程并发兑换同一授权码（仅 1 次成功）；跨客户端/篡改 `redirect_uri`/错误 `code_verifier` 拒绝；重放已消费 RT 立即撤销整条 `sid`；验证 BFF 服务端会话锁下浏览器多 Tab 并发刷新不误判重放。
   - **时钟推进集成测试（基于注入的** `Clock`**）**：验证 AT 30 分钟过期、RT 7 天空闲/30 天绝对过期、切租户不突破原绝对上限、订阅未来 `starts_at` 到点自动生效与 `expires_at` 到点实时拦截、JWK 公钥轮换过渡窗口与退役拦截。
   - **凭证与会话回归**　验证缺失 `password_hash` 的账号无法入库。分别重置管理员与普通用户密码，验证仅管理员需要在 Web 强制改密。多次刷新延长空闲期，在最早的 RT 过期后、会话仍有效时运行清理任务，再重放该 RT，仍须识别并撤销整个 `sid`。并发刷新与全局退出完成后，原会话不可再用。
+  - **租户编码与并发创建**　验证长度边界、非法字符、保留编码、派生用户名冲突、停用不释放和更名不可改码。用 ` SHjd ` 与 `shjd` 预查后并发创建，仅一个成功，另一个返回 409，库中仅有一组租户、`shjd_admin` 和成员关系。
   - **越权与隔离渗透测试**：
     - `IAM_ADMIN` Token 访问业务 API / 业务 Token 访问管理 API / 产品 A Token 访问产品 B API / `TENANT_ADMIN` 登录业务产品 → 全部拒绝。
     - 租户管理员操作其他租户或重置他人密码、把 `TENANT_ADMIN` 加入第二个租户 → 拒绝。
@@ -402,7 +405,7 @@ iam-center/
 | AC-11 | 跨租户数据访问测试（读/写/删）全部通过 | 业务数据隔离集成测试（阶段 4/5） |
 | AC-12 | 授权码不可重复兑换、不可跨客户端兑换、不可用于未登记回调地址，PKCE S256 强制校验 | 并发与安全专项测试（阶段 3/5） |
 | AC-13 | JWK 公钥在线平滑轮换后，新旧有效 Token 在过渡窗口内均可正确验证，退役后拒绝 | 多实例 JWK 轮换集成测试（阶段 3/5） |
-| AC-14 | 租户与初始管理员原子提交（首次强制改密）；普通员工建号即配随机初始密码且不强制改密；`TENANT_ADMIN` 不可加第二租户/不可进业务；租户管理员不可改他租户或他人全局凭证 | 事务回滚测试 + 管理端越权测试（阶段 2/3/5） |
+| AC-14 | 平台管理员手填编码，预查与创建均校验编码和派生用户名，非法编码返回 400，创建冲突返回 409，编码永久不可改且停用不释放。租户与初始管理员原子提交（首次强制改密）；普通员工建号即配随机初始密码且不强制改密；`TENANT_ADMIN` 不可加第二租户/不可进业务；租户管理员不可改他租户或他人全局凭证 | 编码预查与并发创建测试 + 事务回滚测试 + 管理端越权测试（阶段 2/3/5） |
 | AC-15 | RT 轮换、重放检测、7天空闲/30天绝对到期、切租户不突破绝对上限、单会话/全局退出（无 SSO 自动重登死循环）、租户停用/恢复全部通过 | 基于 `Clock` 的状态机集成测试（阶段 3/5） |
 | AC-16 | 本地档案懒加载默认拒绝（`403 LOCAL_USER_NOT_AUTHORIZED`）；管理端 Token（`IAM_ADMIN`）不可访问业务 API；`IAM_ADMIN` 自身亦受版本与 `sid` 撤销约束 | 安全鉴权与跨语言黑盒测试（阶段 4/5） |
 | AC-17 | 平台管理员无租户、租户管理员所在租户无业务订阅，均可凭各自登录标识和密码进入相应管理范围。普通成员无法进入租户管理 | 管理平台登录测试，覆盖用户名和手机号（阶段 3/5） |

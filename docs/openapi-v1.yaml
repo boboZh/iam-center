@@ -847,7 +847,7 @@ paths:
       description: IAM_ADMIN，平台管理会话。审计员仅可查审计，平台角色授撤仅超级管理员。
     post:
       operationId: createTenant
-      summary: 原子创建租户与专用管理员，一次展示密码
+      summary: 按平台管理员填写的编码原子创建租户与专用管理员，一次展示密码
       security:
       - AT: []
       responses:
@@ -901,7 +901,10 @@ paths:
               additionalProperties: false
               required:
               - tenant_name
+              - tenant_code
               properties:
+                tenant_code:
+                  $ref: '#/components/schemas/TenantCodeInput'
                 tenant_name:
                   type: string
                   minLength: 1
@@ -910,7 +913,51 @@ paths:
                   description: 租户名称，最多 100 个字符，不能全为空白。
       tags:
       - 平台管理
-      description: IAM_ADMIN，平台管理会话。审计员仅可查审计，平台角色授撤仅超级管理员。
+      description: |
+        IAM_ADMIN，限平台管理员和超级管理员。归一化后在创建事务中复核编码与 {tenant_code}_admin。
+        两者任一已占用（含停用及并发冲突）均回滚并返回 409 RESOURCE_CONFLICT，由管理员换码，不自动生成。
+  /api/admin/tenant-code-availability:
+    get:
+      operationId: checkTenantCodeAvailability
+      summary: 检查租户编码与初始管理员用户名是否均可用
+      description: IAM_ADMIN，限平台管理员和超级管理员。非法或保留编码返回 400 INVALID_REQUEST。结果仅供提示，不预留编码。
+      tags:
+      - 平台管理
+      security:
+      - AT: []
+      parameters:
+      - name: tenant_code
+        in: query
+        required: true
+        schema:
+          $ref: '#/components/schemas/TenantCodeInput'
+      responses:
+        '200':
+          description: 返回规范编码和派生用户名。任一被占用时 available 为 false，包含已停用记录。
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [tenant_code, username, available]
+                properties:
+                  tenant_code:
+                    $ref: '#/components/schemas/TenantCode'
+                  username:
+                    type: string
+                    pattern: '^[a-z][a-z0-9]{1,19}_admin$'
+                  available:
+                    type: boolean
+        '400':
+          $ref: '#/components/responses/Error400'
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+        '429':
+          $ref: '#/components/responses/Error429'
+        '503':
+          $ref: '#/components/responses/Error503'
   /api/admin/accounts:
     get:
       operationId: listAccounts
@@ -3059,6 +3106,21 @@ components:
       in: header
       name: X-CSRF-Token
   schemas:
+    TenantCodeInput:
+      type: string
+      description: 平台管理员填写。去首尾空白后限 2～20 位英文字母和数字，字母开头，统一转小写。禁止 admin、system、platform、iam、root。
+      pattern: '^\s*[A-Za-z][A-Za-z0-9]{1,19}\s*$'
+      not:
+        pattern: '^\s*([Aa][Dd][Mm][Ii][Nn]|[Ss][Yy][Ss][Tt][Ee][Mm]|[Pp][Ll][Aa][Tt][Ff][Oo][Rr][Mm]|[Ii][Aa][Mm]|[Rr][Oo][Oo][Tt])\s*$'
+      examples: [shjd]
+    TenantCode:
+      type: string
+      description: 规范化的租户编码，全局唯一、永久不可修改，停用后不释放。
+      minLength: 2
+      maxLength: 20
+      pattern: '^[a-z][a-z0-9]{1,19}$'
+      not:
+        enum: [admin, system, platform, iam, root]
     Error400:
       type: object
       additionalProperties: false
@@ -3503,9 +3565,7 @@ components:
           minLength: 1
           format: uuid
         tenant_code:
-          type: string
-          minLength: 1
-          pattern: ^[a-z][a-z0-9_]{0,31}$
+          $ref: '#/components/schemas/TenantCode'
         tenant_name:
           type: string
           minLength: 1

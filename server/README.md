@@ -57,9 +57,25 @@ docker compose down
 | `REDIS_HOST` / `REDIS_PORT` | `localhost` / `6379` |
 | `REDIS_USERNAME` / `REDIS_PASSWORD` | 空，按 Redis ACL 设置 |
 
+## OAuth 客户端配置
+
+按使用方选择 [配置模板](../deploy/clients/)，分别注入对应进程。模板中的空值需要在部署时填写，禁止将填好的密钥提交到仓库或传给前端构建工具。
+
+| 使用方 | 公开标识 | 服务端密钥 |
+| --- | --- | --- |
+| [管理端 BFF](../deploy/clients/admin-bff/.env.example) | 代码固定为 `iam-admin-web`，仅系统引导器可预置 | `IAM_ADMIN_BFF_CLIENT_SECRET`，本地可追加到启动脚本生成的根目录 `.env` |
+| [业务 WEB BFF](../deploy/clients/web-bff/.env.example) | `IAM_CLIENT_ID` | `IAM_BFF_CLIENT_SECRET`，仅注入该业务的 BFF |
+| [微信小程序](../deploy/clients/mini/.env.example) | `IAM_CLIENT_ID` | 不签发 IAM 客户端密钥，微信 AppSecret 仅由服务端按引用读取 |
+
+业务登记请求不得指定 `client_id` 或 `client_secret`。每个客户端分别使用 IAM 返回的 `client.client_id`。启停、替换配置和轮换密钥时保留原标识。业务 WEB 的 `client_secret` 仅在登记或轮换成功时展示一次，轮换后更新对应 BFF 的密钥。
+
+当前骨架提供业务标识生成方法和管理端 BFF 配置读取。管理端未配置密钥时仍可启动，读取密钥时会报错。系统引导、业务登记与轮换接口尚未实现。
+
 ## 工程约定
 
 - 入口是 `com.iam.IamApplication`。各领域职责见对应的 `package-info.java`。业务代码通过构造器注入 UTC `Clock`。
+- 读取当前时间使用 `Instant.now(clock)` 或 `LocalDateTime.now(clock)`。仅 `ClockConfiguration` 创建系统时钟。测试可将 `com.iam.support.AdjustableClock` 注册为首选 Bean，通过 `advance(Duration)` 推进时间，示例见 `ClockConfigurationTest`。每个测试应从独立的初始时间开始。
+- ArchUnit 检查顶层领域包之间无循环依赖，`common` 不依赖其他领域，其他领域不反向依赖 `admin` 管理入口。
 - MyBatis 自动扫描 `com.iam` 下带 `@Mapper` 的接口。Flyway 在启动时扫描 `src/main/resources/db/migration/`。当前仅初始化迁移历史表，首个业务脚本可从 `V1__描述.sql` 开始。
 - 默认配置保护 `/v3/api-docs`、`/swagger-ui.html` 和 `/actuator/metrics`。当前没有预置登录账号，`IamApplicationTest` 使用模拟认证验证文档与指标。
 - Spring Authorization Server 使用 Spring Boot 自动配置。注册客户端后启用授权服务器端点。测试中通过 `spring.security.oauth2.authorizationserver.client` 注册临时客户端，验证 `/.well-known/openid-configuration`。正式客户端、登录流程与持久化签名密钥留待后续实现。

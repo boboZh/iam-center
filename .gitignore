@@ -3,7 +3,6 @@
 *.iml
 .env
 .env.*
-!.env.example
 *.pem
 *.key
 server/target/

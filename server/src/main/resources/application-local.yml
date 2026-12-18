@@ -1,0 +1,10 @@
+spring:
+  config:
+    import: "file:../.env[.properties]"
+  datasource:
+    url: jdbc:postgresql://127.0.0.1:${DB_PORT:15432}/iam_center
+    username: iam
+  data:
+    redis:
+      host: 127.0.0.1
+      username: iam

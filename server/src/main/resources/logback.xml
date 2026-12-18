@@ -1,0 +1,12 @@
+<configuration>
+    <conversionRule conversionWord="safeEvent" class="com.iam.common.LogSanitizer"/>
+    <appender name="CONSOLE" class="ch.qos.logback.core.ConsoleAppender">
+        <encoder>
+            <!-- nopex 禁用 Logback 自动追加的异常原文。 -->
+            <pattern>%d{yyyy-MM-dd HH:mm:ss.SSS} %-5level %class{48}.%method:%line %safeEvent%nopex%n</pattern>
+        </encoder>
+    </appender>
+    <root level="INFO">
+        <appender-ref ref="CONSOLE"/>
+    </root>
+</configuration>

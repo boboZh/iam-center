@@ -1,0 +1,3 @@
+user default off
+user iam on #__IAM_HASH__ ~iam:* +ping +info +hello +client|setname +client|setinfo +get +mget +set +mset +del +unlink +exists +expire +pexpire +ttl +pttl +incr +incrby +eval +evalsha +script|load
+user form_auth_reader on #__FORM_HASH__ ~iam:account:ver:* ~iam:tenant:* ~iam:membership:*:* ~iam:entitlement:*:FORM ~iam:session:state:* +get +mget

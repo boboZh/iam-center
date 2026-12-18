@@ -13,6 +13,7 @@
 ## 1. 范围基线与开发红线
 
 ### 1.1 V1 交付范围
+
 - **全局账号与凭证中心**：
   - `PLATFORM` / `TENANT_ADMIN` / `PERSONAL` 三类账号；`iam_account.platform_role` 承载平台级管理角色，`iam_account_tenant.iam_role` 承载租户内管理角色（管理权限严格按 IAM 角色判定）。
   - 密码采用 Argon2id/bcrypt 哈希存储。所有用户可凭旧密码自助改密。强制改密只适用于平台管理员和租户管理员，具体规则见 §1.3。改密或重置完成后递增 `account_token_version`，撤销全部 Refresh 会话及 Web SSO 会话。
@@ -22,7 +23,7 @@
   - 成员按手机号添加：已有个人账号直接复用（严禁重置密码）；新手机号直接创建有效个人账号（`status=ACTIVE`、`must_change_password=false`）并生成**单账号独立强随机初始密码**（一次性展示，PC 端与微信小程序立即可用，不再建设“待激活”复杂状态机）。
   - 支持 `member_name` 租户内称呼、成员禁用/恢复/软删除（重加已软删除成员走恢复更新并递增 `membership_version`）、租户管理员角色管理；硬性约束 `TENANT_ADMIN` 仅绑定单一租户且仅可访问 `IAM_ADMIN`。
 - **产品目录与订阅授权**：产品目录维护、租户产品订阅（永久/限期 `starts_at` & `expires_at`/手动停用）、按租户+产品维度的独立授权校验与失效。
-- **统一认证与会话安全（直接沿用 `iam-poc` 验证定型的 SAS 路线）**：
+- **统一认证与会话安全（直接沿用** `iam-poc` **验证定型的 SAS 路线）**：
   - **Web SSO**：正式采用 **Spring Authorization Server（SAS）+ Web BFF 机密客户端 + OIDC/OAuth2 Authorization Code + PKCE（S256）** + `state`/`nonce` + 精确 `redirect_uri` 白名单；公共管理平台登录支持 **用户名或手机号 + 密码**（具名管理员直接用本人手机号登录，无需另设全局用户名）。
   - **登录后的租户选择**　按 §1.3 分别处理平台管理、租户管理和业务产品。仅业务产品要求有效订阅。
   - **微信小程序登录**　服务端通过 `wx.login()` 的临时 `code` 换取 `openid`。首次绑定通过微信一键授权手机号匹配已有账号，后续登录复用绑定。两种情况均按 §1.3 校验可用租户后签发双 Token。
@@ -33,12 +34,13 @@
   - 《IAM 跨语言接入规范》+ 首个接入样板（**智能填报系统，NestJS 后端兼任 Web BFF 并承载 AI 能力**）联调与跨语言黑盒安全验收。
 
 ### 1.2 V1 明确非目标（开发红线）
+
 1. **不建设**跨业务系统统一 RBAC、菜单、数据权限，也不建设统一部门/门店/岗位主数据。
-2. **不向 `iam_account` 写入**任何业务扩展字段（如收银 PIN、督导片区、培训学分）。
+2. **不向** `iam_account` **写入**任何业务扩展字段（如收银 PIN、督导片区、培训学分）。
 3. **不建设**基于 MQ/CDC 或定时任务的全量用户表双边同步机制。
 4. **不开发、不开放** `POST /internal/iam/tenants/{tenant_id}/members/find-or-create`（业务端代理建号留作 V2+ 扩展）。
 5. **不接入短信验证码通道**（不做短信登录、短信绑定、短信找回密码）；仅预留 `PhoneVerifyProvider` 策略扩展口，V1 仅实现 `WECHAT_PHONE_CODE`。
-6. **V1 前期不建设跨语言通用业务 SDK（`iam-client-sdk`）**：多业务系统技术栈异构（如 IAM 为 Java、智能填报为 NestJS），前期复用率未验证，以《IAM 跨语言接入规范》+ 首个业务样板参考 + 黑盒安全验收脚本替代；待同语言接入方达到 2~3 个后再按需抽包。
+6. **V1 前期不建设跨语言通用业务 SDK（**`iam-client-sdk`**）**：多业务系统技术栈异构（如 IAM 为 Java、智能填报为 NestJS），前期复用率未验证，以《IAM 跨语言接入规范》+ 首个业务样板参考 + 黑盒安全验收脚本替代；待同语言接入方达到 2~3 个后再按需抽包。
 7. **不引入**微服务拆分、Kubernetes 与过度拆分的 11 模块 Maven 聚合工程；V1 采用单模块清晰分包的模块化单体 + Docker Compose + Nginx 标准 SaaS 部署。
 8. **不建设** POS 快捷登录/设备管理、成员邀请审核流、成员级集中产品授权、手机号变更、租户独立子域名、在线支付/自动续费及私有化专项交付。
 9. **暂不接入微信开放平台**。V1 无需注册微信开放平台账号或将小程序绑定到该平台。跨小程序自动关联不纳入本期开发、联调或验收。
@@ -105,9 +107,9 @@ iam-center/
 
 **目标**　核验微信接入条件，冻结跨语言接口契约与 IAM 数据库设计。各业务系统均在开发中，目前没有需要迁移的存量账号。V1 从公共管理平台录入首批用户，不依赖其他系统的用户表设计。
 
-- [ ] **0.1 微信小程序主体与手机号能力核验**
-  - 核验智能填报小程序的主体认证、AppID 与 AppSecret 配置，以及 `getPhoneNumber` 服务端接口权限和调用额度。
-- [ ] **0.2 三份核心契约冻结**
+- [x] **0.1 微信小程序主体与手机号能力核验**
+  - 核验智能填报小程序的主体认证、AppID 与 AppSecret 配置，以及 `getPhoneNumber` 服务端接口权限和调用额度。（调用额度：开发期间暂时使用免费额度，等实际使用达到阈值进行充值）
+- [x] **0.2 三份核心契约冻结**
   - `docs/openapi-v1.yaml`：冻结公开认证 API、改密/登出/微信绑定/多租户确认 API、管理端 API、内部协同 API（`/internal/iam/auth-state`、`/members`、`/members/batch`）及稳定错误码表。
   - `docs/iam-cross-language-integration-guide.md`（**《IAM 跨语言接入规范》**）冻结 Access Token 必校声明（`aud` 为单元素字符串数组）、Redis 5 类 Key 的 JSON Schema（含 `startsAt`/`expiresAt`、Unix 秒）、版本与时间窗口比对伪代码、内部回源 API 协议、错误码映射表、Web BFF Cookie/CSRF 要求与黑盒验收用例。
   - 冻结 PostgreSQL 正式物理 DDL 草案（在 POC Flyway 基线上补齐 SAS 持久化表、`platform_role`、双唯一外部身份约束、审计与密钥表）。
@@ -120,14 +122,15 @@ iam-center/
 
 **目标**：建立可运行的前后端骨架、测试基座与安全工程纪律（统一时钟、独立事务审计基座、脱敏、容器化环境）。
 
-- [ ] **1.1 后端基础骨架（`server/`）**
+- [ ] **1.1 后端基础骨架（**`server/`**）**
   - 初始化单模块分包 Maven 工程（Java 21 LTS + Spring Boot 3.4.x + SAS + MyBatis + PostgreSQL + Flyway + Spring Data Redis + Springdoc OpenAPI 3 + Actuator/Micrometer）。
-  - 落地 `common/`：统一响应体、与 POC 验证报告对齐的稳定错误码枚举、全局异常处理器、输入归一化工具（`username` 小写归一化且禁纯 11 位数字、`tenant_code` 小写正则校验、`phone` 标准化）、日志脱敏器（严禁输出密码、完整 JWT、RT、授权码、微信凭证）。
+  - 落地 `common/`：统一响应体、与 POC 验证报告对齐的稳定错误码枚举、全局异常处理器、输入归一化工具（`username` 小写归一化且禁纯 11 位数字、`tenant_code` 小写正则校验、`phone` 标准化）、日志脱敏器（严禁输出密码、完整 JWT、RT、授权码、客户端密钥、微信凭证）。
+  - 业务客户端的公开标识由 IAM 分配，管理端固定使用 `iam-admin-web`。配置模板区分公开标识和仅供 BFF 使用的密钥，生成规则见任务 2.5。
   - **强制工程纪律**：全项目统一注入 `java.time.Clock` Bean（禁止裸调 `Instant.now()` / `LocalDateTime.now()`），支撑阶段 5 时钟推进自动化测试；配置 ArchUnit 规则守护领域包边界。
-- [ ] **1.2 容器与安全部署模板（`deploy/`）**
+- [ ] **1.2 容器与安全部署模板（**`deploy/`**）**
   - 编写 `docker-compose.yml`：PostgreSQL 16、Redis 7（挂载 `users.acl`，按产品划分独立只读 ACL 账号如 `form_auth_reader`，仅开放 `GET`/`MGET` 5 类授权状态 Key 且订阅键限定 `*:FORM`，严禁写/Lua/管理命令）、Nginx（配置分离的 Auth Portal 与 Admin Origin 及 TLS/反向代理模板）。
   - 所有敏感配置外置（DB、Redis、JWK 主加密密钥 KEK、微信 AppSecret、内部服务认证密钥），仓库零密钥。
-- [ ] **1.3 前端双入口骨架（`web/`）**
+- [ ] **1.3 前端双入口骨架（**`web/`**）**
   - 初始化 Vue 3 + TypeScript + Vite 工作区，分离 `apps/portal`（登录/改密/选租户/OAuth 回跳）与 `apps/admin`（公共管理平台）构建配置与环境变量。
 - [ ] **1.4 测试基座与 CI**
   - 搭建 JUnit 5 + Spring Boot Test + Testcontainers（真实 PostgreSQL 16 + Redis 7 容器基类），接入健康检查与 CI 流水线。
@@ -148,7 +151,8 @@ iam-center/
     - `iam_product`：UUID PK；`product_code` UNIQUE；`product_name`、`status`。
     - `iam_tenant_subscription`：UUID PK；`UNIQUE(tenant_id, product_id)`；`status`、`entitlement_version`、`starts_at`、`expires_at`。
     - `iam_external_identity` 使用 UUID 主键。保留 `UNIQUE(provider, app_id, openid)` 和 `UNIQUE(provider, app_id, account_id)` 两个唯一约束。其余字段为 `account_id`、`unionid`、`created_at`、`updated_at`。`unionid` 允许为 `NULL`，V1 仅预留该列，不建专用索引。
-    - SAS 持久化标准表：`oauth2_registered_client`（扩展或关联客户端元数据：`product_code`、`client_type`、`status`）与 `oauth2_authorization`（持久化一次性授权码、PKCE、`tenant_id`、`sid`、`nonce` 等上下文，消除进程内限制与重复 Ticket 表）。
+    - SAS 持久化标准表：`oauth2_registered_client`（保留内部主键 `id`，为 `client_id` 建立唯一索引 `sas_client_identifier`）与 `oauth2_authorization`（持久化一次性授权码、PKCE、`tenant_id`、`sid`、`nonce` 等上下文，消除进程内限制与重复 Ticket 表）。
+    - `iam_client_metadata.registered_client_id` 作为主键引用 `oauth2_registered_client.id`。记录 `client_type` 和 `status`，业务客户端通过 `product_id` 关联产品并解析 `product_code`。
     - `iam_refresh_session`：`session_id` PK、`account_id`、`tenant_id`、`client_id`、`client_type`、`audience`、`status`、`created_at`、`last_refresh_at`、`idle_expires_at`、`absolute_expires_at`、`revoked_at`、`revoke_reason`、`device_info`。
       - **建议**　在会话创建时保存 `account_token_version`。租户管理和业务会话再保存 `tenant_version`、`membership_version`，仅业务会话保存 `entitlement_version`。不适用的版本列留空，适用的版本必须存在。每个 `sid` 只保存一份初始快照，刷新时不得覆盖。
     - `iam_refresh_token`：`token_hash` UNIQUE、`session_id`、`issued_at`、`expires_at`、`consumed_at`、`revoked_at`。
@@ -159,35 +163,37 @@ iam-center/
     - `iam_audit_log`（操作人、租户、动作、目标资源、结果、IP/设备、脱敏摘要、时间）。
     - `iam_jwk_key`（`kid` PK、状态 `ACTIVE`/`VERIFY_ONLY`/`RETIRED`、公钥 JWK、**KEK 加密后的私钥密文**、轮换时间窗，支持多实例平滑轮换）。
     - `iam_sso_session`（或 Redis + 按 `account_id` 索引集合）保存登录时的 `account_token_version`，用于 Web SSO 8h/24h 会话控制与改密、`logout-all` 全量撤销。
-  - `V3__seed_bootstrap_data.sql`（或启动引导器）：初始化 `iam-admin-web` 机密客户端与首个平台超级管理员（`must_change_password=true`）。
-- [ ] **2.2 生产级状态同步底座（`token/AuthStateService` + `infrastructure/`，修复 POC 5 项隐患）**
+  - `V3__seed_bootstrap_data.sql`（或启动引导器）：仅在系统引导时初始化固定标识的管理端 `iam-admin-web` 机密客户端与首个平台超级管理员（`must_change_password=true`）。
+- [ ] **2.2 生产级状态同步底座（**`token/AuthStateService` **+** `infrastructure/`**，修复 POC 5 项隐患）**
   - 沿用 POC 验证通过的“业务校验前置 → 持久化 `iam_auth_state_guard` → Redis `BLOCKED` → DB 变更 + `iam_auth_state_outbox` → 提交后 Lua（`RELEASE_GUARD`/`SAFE_SET`/`RECOVER_SET`）发布”模型，并完成以下 **5 项生产加固**：
     1. **细粒度锁 + 锁外 IO**：替换 POC 的单把全局锁 `pg_advisory_xact_lock(6201)` 为按 `state_key` 哈希的细粒度事务锁（多 Key 按字典序加锁防死锁），严禁持全局 DB 锁执行网络 Redis IO，并避免 `REQUIRES_NEW` 连接池嵌套耗尽。
-    2. **修复 `starts_at` 缓存生效 Bug**：`iam:entitlement:{tenant_id}:{product_code}` JSON **原样存储 `startsAt` 与 `expiresAt`**（Unix 秒），不在写缓存 SQL 中提前将未到生效期的订阅折算为 `DISABLED`。
-    3. **Redis TTL 治理与取消全表 `warmUp()`**：
+    2. **订阅时间窗**　`iam:entitlement:{tenant_id}:{product_code}` 在非保护态原样存储 `startsAt` 与 `expiresAt`（Unix 秒），不在写缓存 SQL 中提前将未到生效期的订阅折算为 `DISABLED`。保护态按 §4.1 单独处理。
+    3. **Redis TTL 治理与取消全表** `warmUp()`：
        - `iam:session:state:{sid}`：活跃态设 `TTL = (absolute_expires_at - now) + 1 小时缓冲`；撤销写为 `REVOKED` 后设 `TTL = min(剩余绝对有效期, 1 小时)` 覆盖 AT 最大剩余生命周期后自动释放；
-       - 其余 4 类主体 Key：正常态设长 TTL（7~30 天，过期按需回源），**`BLOCKED` 保护态不设短 TTL**；
+       - 账号、租户、成员和订阅键在非保护态设 7~30 天 TTL，过期按需回源。写入 `BLOCKED` 时清除原 TTL，保护态不设过期时间，按 `operationId` 核对后发布最新状态并恢复 TTL。
        - 移除启动全量历史会话 `warmUp()`，改为按需写入并配套定时归档清理历史过期会话。
-    4. **`guard` 残留保护与恢复**：所有参数和业务校验前置到写 `guard` 之前；提供 `iam_auth_state_guard` 超时残留指标告警与平台管理员运维恢复/重试接口。
+    4. `guard` **残留保护与恢复**：所有参数和业务校验前置到写 `guard` 之前；提供 `iam_auth_state_guard` 超时残留指标告警与平台管理员运维恢复/重试接口。
     5. **Outbox 指数退避与积压告警**：为 Outbox 重试增加指数退避、死信/积压告警指标。
-- [ ] **2.3 账号领域模块（`identity/`）**
+- [ ] **2.3 账号领域模块（**`identity/`**）**
   - 强哈希密码编码器（Argon2id/bcrypt，注意校验输入长度防静默截断）。
-  - 账号 CRUD、全局禁用/启用、`platform_role` 分配与撤销、微信外部身份查询与解绑。变更 `platform_role` 同步递增 `account_token_version` 并撤销既有 `IAM_ADMIN` 会话。
+  - 账号支持创建、查询、修改、全局停用和启用，不提供账号删除操作。支持 `platform_role` 分配与撤销、微信外部身份查询与解绑。变更 `platform_role` 同步递增 `account_token_version` 并撤销既有 `IAM_ADMIN` 会话。
   - 平台核验后重置密码，按 §1.3 设置目标账号的 `must_change_password`。无论目标账号是否为管理员，都执行阶段 3.2 的全账号会话撤销流程。本人凭旧密码自助改密走阶段 3.3。
   - 定义 `PhoneVerifyProvider` 策略接口（V1 仅实现 `WECHAT_PHONE_CODE`，预留 `SMS_CODE` 扩展点）。
-- [ ] **2.4 租户与成员领域模块（`tenant/`）**
+- [ ] **2.4 租户与成员领域模块（**`tenant/`**）**
   - **租户原子创建**：同一事务内生成不可变 `tenant_code`、初始 `TENANT_ADMIN` 账号（`{tenant_code}_admin` + 随机强密码哈希 + `must_change_password=true`）、成员关系与管理员 `iam_role`，一次性返回初始凭证。
   - **租户管理**：支持极简更正 `tenant_name`（`PATCH /api/admin/tenants/{tenant_id}`，禁止修改 `tenant_code`，不递增 `tenant_version`）；支持租户停用/恢复（递增 `tenant_version` 并通过受控保护同步 Redis）。
   - **成员生命周期**：
     - 按手机号添加成员：复用已有 `PERSONAL` 账号（严禁重置密码）；若不存在则直接创建 `status=ACTIVE`、`must_change_password=false` 的个人账号并生成**独立强随机初始密码**（一次性展示，PC 与小程序均立即可用）；若曾在该租户被软删除，执行 `UPDATE` 恢复记录、清空 `removed_at` 并递增 `membership_version`。
     - 支持修改 `member_name`（为空时回退 `iam_account.display_name`）；成员禁用/恢复/软删除均递增 `membership_version` 且仅影响该租户会话。
     - 硬性安全约束：`TENANT_ADMIN` 禁止加入第二个租户、初始专用管理员不可删除；任何操作后租户内至少保留 1 个有效管理员；租户管理员不得操作他人全局密码或其他租户数据。
-- [ ] **2.5 产品、订阅、客户端与独立事务审计（`product/`、`client/`、`audit/`）**
-  - 产品目录 CRUD 与租户订阅管理（永久/限期 `starts_at` & `expires_at`/手动停用，变更递增 `entitlement_version`）。
-  - OAuth 客户端注册与回调 URI 精确白名单管理（持久化到 SAS `oauth2_registered_client`）。
+- [ ] **2.5 产品、订阅、客户端与独立事务审计（**`product/`**、**`client/`**、**`audit/`**）**
+  - 产品目录支持创建、查询、修改、停用和启用，不提供产品删除操作。租户订阅支持永久、限期（`starts_at`、`expires_at`）和手动停用，变更递增 `entitlement_version`。
+  - [业务客户端登记](docs/openapi-v1.yaml#L1251)与回调 URI 精确白名单管理。WEB 和 WECHAT_MINI 均须关联产品。请求中出现 `client_id` 或 `client_secret` 即返回 400。
+    - IAM 生成 `cli_` 加去掉连字符的小写 UUID v4，作为独立于 SAS 主键且不可修改的 `client_id`。同一事务写入 SAS 注册表和客户端元数据，标识唯一索引冲突时回滚并重新生成。成功后通过 `client.client_id` 返回，启停、替换配置和轮换均沿用原标识及现有管理路径。
+    - WEB 登记和轮换时分别生成 32 字节安全随机值，以无填充 Base64URL 编码为 `client_secret`。IAM 只存单向哈希，明文仅在当次成功响应展示，交由 BFF 保管。WECHAT_MINI 不签发 IAM 客户端密钥，微信 AppSecret 仅保存服务端配置引用。
   - **独立事务安全审计**：所有敏感操作及失败/越权/重放安全事件采用 `REQUIRES_NEW` 独立事务（或异步独立落库），确保业务异常回滚不丢失安全审计记录。
-- [ ] **2.6 公共管理端 API（`admin/`，强制 `IAM_ADMIN` 版本与角色校验）**
-  - 平台管理员与租户管理员权限隔离：按 `platform_role` 与 `iam_account_tenant.iam_role` 鉴权；**IAM 管理端过滤器自身同样校验 `IAM_ADMIN` Token 的 `account_token_version`、`sid`（及租户管理 Token 的 `tenant_version`、`membership_version`）**，防止被封禁/改密管理员在 Token 有效期内继续操作。
+- [ ] **2.6 公共管理端 API（**`admin/`**，强制** `IAM_ADMIN` **版本与角色校验）**
+  - 平台管理员与租户管理员权限隔离：按 `platform_role` 与 `iam_account_tenant.iam_role` 鉴权；**IAM 管理端过滤器自身同样校验** `IAM_ADMIN` **Token 的** `account_token_version`**、**`sid`**（及租户管理 Token 的** `tenant_version`**、**`membership_version`**）**，防止被封禁/改密管理员在 Token 有效期内继续操作。
 - [ ] **2.7 面向业务后端的内部成员协同 API（V1 轻协同）**
   - **业务后端**负责判断操作者能否查成员，使用已验证的当前租户构造内部请求路径。禁止把浏览器提供的租户直接拼入路径。两租户订阅同一产品时，由业务后端拒绝当前租户之外的操作（AC-19）。
   - **IAM** 校验服务凭证（如 OAuth2 Client Credentials + IP 白名单），从服务身份解析 `product_code`，校验目标租户启用且订阅有效（不满足返回 `403`）。检索和批量查询均按路径 `tenant_id` 限定数据范围，即使批次混入其他租户的账号 ID 也不得返回其他租户的成员资料。记录审计上下文，实施限流和分页上限。服务凭证代表业务系统，个人的业务权限由该系统校验。
@@ -203,21 +209,21 @@ iam-center/
 
 **目标**　整合 SAS 认证引擎、改密与登出、智能填报小程序登录与手机号绑定、内部状态回源 API，并交付 Auth Portal 与公共管理平台前端。
 
-- [ ] **3.1 JWK 持久化密钥管理与 JWT RS256 引擎（`token/`）**
+- [ ] **3.1 JWK 持久化密钥管理与 JWT RS256 引擎（**`token/`**）**
   - 从 `iam_jwk_key` 加载（经外置 KEK 解密私钥）并定时刷新多版本 RSA 密钥对；实现管理端触发在线密钥轮换（新密钥 `ACTIVE` 签发，旧密钥降级 `VERIFY_ONLY` 保留过渡窗口直至旧 Token 全部自然过期后 `RETIRED`），多实例无需重启平滑一致。
   - 通过 SAS 暴露 `GET /.well-known/jwks.json` 与 `GET /.well-known/openid-configuration`。
   - 复用 POC `AccessTokenCustomizer`：
     - 所有 Access Token 的 `aud` 固定为单元素字符串数组。签发和验签均遵循 §1.3，拒绝标量字符串、空数组、多元素数组及错误受众。
     - 业务 Token 包含 `iss`、`sub`、`aud`（如 `["FORM"]`）、`jti`、`iat`、`exp`、`sid`、`tenant_id`、`client_id`、`client_type`、`account_token_version`、`membership_version`、`entitlement_version`、`tenant_version`。`exp` 取 `now + 30m`、会话空闲到期、会话绝对到期和订阅到期中的最早时间，永久订阅忽略订阅到期项。
     - 管理端 Token 使用 `aud=["IAM_ADMIN"]`，两类管理 Token 均含 `account_token_version`、`sid`。平台管理无租户和订阅声明。租户管理含 `tenant_id`、`tenant_version`、`membership_version`，无业务订阅声明。
-- [ ] **3.2 会话、Refresh Token 轮换重放与内部回源 API（`token/`）**
+- [ ] **3.2 会话、Refresh Token 轮换重放与内部回源 API（**`token/`**）**
   - 复用并持久化 POC 的 `RefreshTokenRotationAuthenticationProvider` 与 `RefreshTokenStore`：256 位随机 RT 仅存 SHA-256 哈希、空闲 7 天 / 绝对 30 天（可配置）、每次刷新重校全量权威状态、原子消费旧 RT、检测已消费 RT 重放时立即独立提交撤销整条 `sid` 再返回 `invalid_grant`。
   - **建议采用会话版本快照**　Web 与小程序共用刷新逻辑。在同一事务内校验 RT 所属客户端、会话期限、授权状态及阶段 2.1 的全部适用版本，和授权变更按相同的 `state_key` 加锁。状态无效、存在拒绝意图或版本不符时拒绝换发。只有全部通过才消费并轮换 RT，保留已消费哈希。成员重加、租户恢复、订阅重开后，旧会话仍因版本不符而失效。局部变更无需扫描并批量修改其他会话。
   - 实现 `POST /internal/iam/auth-state`：校验内部服务凭证与会话归属，从同一 PG 快照读取 5 类状态（合入 `iam_auth_state_guard`），经 Lua `RECOVER_SET` 回填 Redis（带 TTL）并返回 JSON 状态；Redis 故障时仍返回权威 PG 状态并登记 Outbox 补偿。
   - 实现退出接口：
     - `POST /api/auth/logout`：撤销当前 `sid`（同步写 Redis `REVOKED` + Outbox 补偿）；Web 端退出时同步提供 Auth Portal SSO Cookie 清理机制，防止跳转登录页后自动静默重登死循环。
     - `POST /api/auth/logout-all` 统一执行四步。① 递增 `account_token_version`。② 撤销该账号跨设备、租户和产品的全部 Refresh 会话。③ 撤销全部 Web SSO 会话。④ 发布最新账号和会话状态，清理当前浏览器会话。依照阶段 2.2 写入保护态、持久化撤销与 Outbox，提交后更新 Redis。若 SSO 存在 Redis，复用前必须核对账号版本，防止清理延迟导致静默重登。对并发刷新或切租户，旧版本不得换发新凭证。
-- [ ] **3.3 Web 登录、改密、SAS 授权流与租户切换（`auth/`）**
+- [ ] **3.3 Web 登录、改密、SAS 授权流与租户切换（**`auth/`**）**
   - `POST /api/auth/login` 业务入口支持手机号和密码，管理入口支持用户名或手机号和密码。按 §1.3 校验相应角色，登录限流同时覆盖账号与来源 IP（见 §4.3）。
   - `POST /api/auth/change-password` 支持已登录用户凭旧密码自助改密，以及管理员本人按 §1.3 完成强制改密。成功后更新密码哈希、清空 `must_change_password`，执行阶段 3.2 的全账号会话撤销流程并重新登录。
   - 复用并完善 POC `TenantAuthorizationFlow`（接入 SAS `GET /oauth2/authorize` 与 `POST /oauth2/token`）：
@@ -231,7 +237,7 @@ iam-center/
     2. BFF 携带当前会话调用 `POST /api/auth/switch-tenant`。IAM 校验来源会话、账号和客户端，沿用可信的 `sub`、`client_id` 和产品，重查目标租户启用状态、本人有效成员关系及该产品的订阅时间窗。无权限返回 `403`，不创建新会话。
     3. 成功时签发新 `sid` 和 AT/RT，按目标租户记录授权版本，绝对截止时间沿用原会话，空闲截止时间不晚于绝对截止时间。保留原 `sid`，两者可独立刷新和退出。
     4. BFF 成功后才切换当前会话，业务 Web 清空原租户数据并重新加载本地档案及权限。失败时保留原上下文。多标签页共用会话时，BFF 更新上下文版本并拒绝携带旧版本的写请求，提示旧页面重新加载。
-- [ ] **3.4 智能填报小程序登录与首次手机号绑定（`auth/` + `identity/`）**
+- [ ] **3.4 智能填报小程序登录与首次手机号绑定（**`auth/` **+** `identity/`**）**
   - 实现 `POST /api/auth/wechat/login` 及绑定、选租户接口。V1 全流程不依赖 `unionid`，即使微信返回该字段也不据此关联账号。
     1. 服务端使用智能填报小程序的配置，以 `wx.login()` 临时 `code` 换取 `openid`。
     2. 按 `(WECHAT_MINI, app_id, openid)` 查询绑定。命中则取出 `account_id`，直接进入第 4 步。
@@ -240,13 +246,13 @@ iam-center/
        - 手机号未匹配到已有个人账号时拒绝绑定，提示联系租户管理员添加成员。该账号在当前小程序已绑定其他微信号时返回 `409 IDENTITY_CONFLICT`。核验通过后保存绑定。
     4. 按 §1.3 校验账号及智能填报的可用租户。0 个返回 `403`，1 个直接签发双 Token，多个则发放短时选租户凭证，用户确认后重新校验并签发双 Token。
   - 实现小程序刷新接口：`POST /api/auth/refresh`（复用同一 RT 轮换与重放检测引擎）。
-- [ ] **3.5 Auth Portal 与公共管理平台前端（`web/`）**
-  - **Auth Portal（`apps/portal`）**：统一登录页（业务入口手机号登录、管理入口用户名/手机号登录）、强制改密页、已登录自助改密弹窗/页、多租户选择页、无可用租户（`403`）友好提示页、OAuth2 授权回跳页。
-  - **公共管理平台（`web/apps/admin`）**　Vue 页面经同源 BFF 发起登录、访问管理接口和退出。
-    - 平台管理员视图：租户列表与新建（一次性展示 `{tenant_code}_admin` 初始凭证）、更正 `tenant_name`、租户停用/启用、产品目录管理、租户订阅管理（含 `starts_at`/`expires_at`）、全局账号查询/禁用/重置密码/`platform_role` 分配/微信解绑、OAuth 客户端管理、JWK 密钥轮换、审计日志查询、Outbox/`guard` 异常状态查看与恢复。
+- [ ] **3.5 Auth Portal 与公共管理平台前端（**`web/`**）**
+  - **Auth Portal（**`apps/portal`**）**：统一登录页（业务入口手机号登录、管理入口用户名/手机号登录）、强制改密页、已登录自助改密弹窗/页、多租户选择页、无可用租户（`403`）友好提示页、OAuth2 授权回跳页。
+  - **公共管理平台（**`web/apps/admin`**）**　Vue 页面经同源 BFF 发起登录、访问管理接口和退出。
+    - 平台管理员视图：租户列表与新建（一次性展示 `{tenant_code}_admin` 初始凭证）、更正 `tenant_name`、租户停用/启用、产品目录管理、租户订阅管理（含 `starts_at`/`expires_at`）、全局账号查询/禁用/重置密码/`platform_role` 分配/微信解绑、OAuth 客户端管理（登记表单不提供凭证输入框，成功后可复制只读标识，WEB 登记或轮换时仅展示一次新密钥）、JWK 密钥轮换、审计日志查询、Outbox/`guard` 异常状态查看与恢复。
     - 租户管理员视图：本租户成员列表、按手机号添加成员（选填 `member_name`，新建账号一次性展示随机初始密码并提示已有账号沿用原密码）、成员禁用/恢复/软删除、租户管理员角色分配。
 
-- [ ] **3.6 管理端 BFF（建议放在 `server/src/main/java/com/iam/admin/bff/`）**
+- [ ] **3.6 管理端 BFF（建议放在** `server/src/main/java/com/iam/admin/bff/`**）**
   - 沿用现有 Spring Boot 应用和 `iam-admin-web` 机密客户端。Nginx 将管理站点的 `/bff/admin/*` 转至该包的控制器，无需新增部署单元。
   - 服务端发起 PKCE S256 授权，接收回调、校验 `state`、兑换授权码并校验 ID Token 的 `nonce`。客户端密钥及 AT/RT 仅由服务端持有。浏览器仅持管理站点的 `HttpOnly`、`Secure`、合理 `SameSite` 会话 Cookie，写请求校验 CSRF。
   - BFF 代理管理 API，保留阶段 2.6 的角色与会话校验。同会话并发刷新合并为一次，退出时按范围调用阶段 3.2 的接口，并清理 BFF 会话和 Cookie。
@@ -261,10 +267,10 @@ iam-center/
 
 - [ ] **4.1 智能填报后端（NestJS）鉴权守卫与 Web BFF 实现**
   - **Web BFF 机密客户端**：在 NestJS 中实现 `/auth/login`（生成 PKCE S256 + `state`/`nonce` 跳转 Auth Portal）、`/auth/callback`（持 `client_secret` + `code_verifier` 换取 AT/RT）、`/auth/refresh`（服务端会话锁 Single-Flight 彻底防止浏览器多 Tab 并发刷新触发重放误杀）、`/auth/switch-tenant`（代理调用 IAM 并更新 BFF 会话）、`/auth/logout`（撤销 IAM `sid` + 清理本地 Cookie 与 SSO 会话）；浏览器仅持 `HttpOnly` + `Secure` + 合理 `SameSite` Cookie 并配 CSRF 防护。
-  - **本地 JWT 验签（`jose`）**　拉取缓存 `/.well-known/jwks.json`（未知 `kid` 限频刷新），强制校验 `RS256`、`iss`、`exp`/`nbf`。FORM 仅接受 `Array.isArray(aud) && aud.length === 1 && aud[0] === "FORM"`。
-  - **Redis 只读 ACL 校验（`ioredis`）**　使用 `FORM` 专用只读 ACL 账号单次 `MGET` 读取 5 类 Key，严格校验 4 层版本号相等、账号/租户/成员/订阅/会话状态有效，按 §4.1 校验含永久订阅的时间窗口及会话空闲/绝对有效期。
-  - **缓存缺失回源与 Fail-Closed**：任一键缺失或读失败时，经进程内 Single-Flight 合并并发调用 `POST /internal/iam/auth-state`；双故障严格返回 `503 AUTH_STATE_UNAVAILABLE`，绝不放行。
-  - **`IamAuthGuard` 与 `@CurrentUser()`**：向业务接口及智能填报内部 AI 接口（含流式 SSE）统一注入可信 `UserContext`；禁止从请求 Body/Query 读取操作者 `account_id`/`tenant_id`。
+  - **本地 JWT 验签（**`jose`**）**　拉取缓存 `/.well-known/jwks.json`（未知 `kid` 限频刷新），强制校验 `RS256`、`iss`、`exp`/`nbf`。FORM 仅接受 `Array.isArray(aud) && aud.length === 1 && aud[0] === "FORM"`。
+  - **Redis 只读 ACL 校验（**`ioredis`**）**　使用 `FORM` 专用只读 ACL 账号单次 `MGET` 读取 5 类 Key，严格校验 4 层版本号相等、账号/租户/成员/订阅/会话状态有效，按 §4.1 校验含永久订阅的时间窗口及会话空闲/绝对有效期。
+  - **缓存缺失回源与 Fail-Closed**　已读到 `BLOCKED` 时按 §4.1 立即拒绝。未观察到拒绝状态且有键缺失或读取失败时，经进程内 Single-Flight 合并并发调用 `POST /internal/iam/auth-state`。回源仍为保护态或双故障时返回 `503 AUTH_STATE_UNAVAILABLE`。
+  - `IamAuthGuard` **与** `@CurrentUser()`：向业务接口及智能填报内部 AI 接口（含流式 SSE）统一注入可信 `UserContext`；禁止从请求 Body/Query 读取操作者 `account_id`/`tenant_id`。
 - [ ] **4.2 本地档案映射与跨系统成员协同落地**
   - **业务仓库负责**　智能填报依据可信 `UserContext` 判定产品准入、功能权限和数据范围，执行租户隔离。IAM 无需接收业务权限列表，也不参与单次业务请求的放行决策。业务 Web 按阶段 3.3 提供切换入口并验证会话独立性。
   - **首批用户录入**　公共底座可用后，平台管理员创建租户并开通智能填报（`FORM`），租户管理员在公共管理平台按手机号添加首批成员。智能填报负责为这些成员配置本地业务权限。
@@ -287,7 +293,7 @@ iam-center/
 
 - [ ] **5.1 并发、时钟推进与安全专项测试**
   - **并发授权码与 RT 重放测试**：多线程并发兑换同一授权码（仅 1 次成功）；跨客户端/篡改 `redirect_uri`/错误 `code_verifier` 拒绝；重放已消费 RT 立即撤销整条 `sid`；验证 BFF 服务端会话锁下浏览器多 Tab 并发刷新不误判重放。
-  - **时钟推进集成测试（基于注入的 `Clock`）**：验证 AT 30 分钟过期、RT 7 天空闲/30 天绝对过期、切租户不突破原绝对上限、订阅未来 `starts_at` 到点自动生效与 `expires_at` 到点实时拦截、JWK 公钥轮换过渡窗口与退役拦截。
+  - **时钟推进集成测试（基于注入的** `Clock`**）**：验证 AT 30 分钟过期、RT 7 天空闲/30 天绝对过期、切租户不突破原绝对上限、订阅未来 `starts_at` 到点自动生效与 `expires_at` 到点实时拦截、JWK 公钥轮换过渡窗口与退役拦截。
   - **凭证与会话回归**　验证缺失 `password_hash` 的账号无法入库。分别重置管理员与普通用户密码，验证仅管理员需要在 Web 强制改密。多次刷新延长空闲期，在最早的 RT 过期后、会话仍有效时运行清理任务，再重放该 RT，仍须识别并撤销整个 `sid`。并发刷新与全局退出完成后，原会话不可再用。
   - **越权与隔离渗透测试**：
     - `IAM_ADMIN` Token 访问业务 API / 业务 Token 访问管理 API / 产品 A Token 访问产品 B API / `TENANT_ADMIN` 登录业务产品 → 全部拒绝。
@@ -313,7 +319,7 @@ iam-center/
 - [ ] **6.1 生产部署与可观测性**
   - 按 §4.3 接入敏感操作告警，结合灰度期正常操作量调整限流和告警阈值。
   - 完成生产 Docker/Nginx/TLS（分离 Auth Portal 与 Admin Origin）、PostgreSQL 备份、Redis 独立实例与按产品独立 ACL 策略、KEK 主密钥安全挂载。
-  - 接入 Actuator/Micrometer 监控看板与告警：登录成功率与失败原因分布、RT 刷新与重放告警、授权码兑换失败、版本校验拒绝、Redis 故障/Fail-Closed 告警、**Outbox 积压告警与 `iam_auth_state_guard` 超时残留告警**。
+  - 接入 Actuator/Micrometer 监控看板与告警：登录成功率与失败原因分布、RT 刷新与重放告警、授权码兑换失败、版本校验拒绝、Redis 故障/Fail-Closed 告警、**Outbox 积压告警与** `iam_auth_state_guard` **超时残留告警**。
 - [ ] **6.2 后续业务系统按需接入**
   - 输出《业务系统接入检查清单》，覆盖客户端注册、JWKS 验证、按产品申请 Redis 只读 ACL、`(account_id, tenant_id)` 身份映射、租户隔离测试与黑盒验收脚本。
   - 各系统接入时再结合实际用户表和数据确定映射方式。若届时已有本地账号，单独评估是否需要迁移，核验账号归属后才能绑定，禁止仅凭手机号自动合并。
@@ -330,19 +336,20 @@ iam-center/
 
 ### 4.1 Redis 授权状态键、JSON Schema、TTL 与 ACL 边界
 
-所有 5 类授权状态 Key 统一使用纯 JSON 字符串，时间戳统一为 **Unix 秒（integer）**，作为 Java IAM 与 NestJS 等多语言业务端的刚性契约：
+所有 5 类授权状态键使用纯 JSON 字符串，时间戳为 **Unix 秒（整数）**。下表列出非保护态。账号、租户、成员、订阅共用独立的保护态格式。Redis 键值和 `POST /internal/iam/auth-state` 响应中对应的保护态对象都只含两个必填字段，例如 `{"status":"BLOCKED","operationId":"11111111-1111-4111-8111-111111111111"}`。
 
-| Redis Key 模式 | JSON 字段契约 | TTL 策略 | 业务只读 ACL |
+| Redis Key 模式 | 非保护态 JSON 字段契约 | 非保护态 TTL 策略 | 业务只读 ACL |
 | --- | --- | --- | --- |
-| `iam:account:ver:{account_id}` | `{"status":"ACTIVE\|DISABLED\|BLOCKED","version":1,"operationId?":"..."}` | 正常态 7~30 天（过期回源）；`BLOCKED` 不设短 TTL | 允许 GET/MGET |
-| `iam:tenant:{tenant_id}` | `{"status":"ACTIVE\|DISABLED\|BLOCKED","version":1,"operationId?":"..."}` | 正常态 7~30 天；`BLOCKED` 不设短 TTL | 允许 GET/MGET |
-| `iam:membership:{account_id}:{tenant_id}` | `{"status":"ACTIVE\|DISABLED\|REMOVED\|BLOCKED","version":1,"operationId?":"..."}` | 正常态 7~30 天；`BLOCKED` 不设短 TTL | 允许 GET/MGET |
-| `iam:entitlement:{tenant_id}:{product_code}` | `{"status":"ACTIVE\|DISABLED\|BLOCKED","version":1,"startsAt":1700000000,"expiresAt":1800000000\|null,"operationId?":"..."}` | 正常态 7~30 天；`BLOCKED` 不设短 TTL | 仅限本产品前缀 `*:PRODUCT_CODE` |
+| `iam:account:ver:{account_id}` | `{"status":"ACTIVE\|DISABLED","version":1}` | 7~30 天（过期回源） | 允许 GET/MGET |
+| `iam:tenant:{tenant_id}` | `{"status":"ACTIVE\|DISABLED","version":1}` | 7~30 天 | 允许 GET/MGET |
+| `iam:membership:{account_id}:{tenant_id}` | `{"status":"ACTIVE\|DISABLED\|REMOVED","version":1}` | 7~30 天 | 允许 GET/MGET |
+| `iam:entitlement:{tenant_id}:{product_code}` | `{"status":"ACTIVE\|DISABLED","version":1,"startsAt":1700000000,"expiresAt":1800000000\|null}` | 7~30 天 | 仅限本产品前缀 `*:PRODUCT_CODE` |
 | `iam:session:state:{sid}` | `{"status":"ACTIVE\|REVOKED","idleExpiresAt":...,"absoluteExpiresAt":...}` | 活跃态 `(absoluteExpiresAt - now) + 1h`；撤销态 `min(剩余绝对有效期, 1h)` | 允许 GET/MGET |
 | SSO 会话 / 微信 `409` 绑定凭证 / 限流键 | 内部秘密与短时状态 | 绑定凭证 5 分钟；SSO 按 8h/24h | **严禁业务端访问** |
 
-> **关键规则**：
-> 1. 业务侧必须实时校验 `startsAt <= now` 且（当 `expiresAt != null` 时）`now < expiresAt`，以及 `now < idleExpiresAt` 且 `now < absoluteExpiresAt`。
+> **保护态规则**　`status` 固定为 `BLOCKED`，`operationId` 为本次 guard 的 UUID。禁止附带 `version`、`startsAt`、`expiresAt` 或其他字段。保护态不设过期时间。会话键仅用 `ACTIVE` 和 `REVOKED`。
+>
+> 1. 业务端从 Redis 或回源结果读到任一 `BLOCKED` 时，立即拒绝并返回 `503 AUTH_STATE_UNAVAILABLE`，不得用其他快照放行。非保护态校验适用版本和状态。订阅须满足 `startsAt <= now && (expiresAt == null || now < expiresAt)`，会话须满足 `now < idleExpiresAt && now < absoluteExpiresAt`。
 > 2. 业务端自身成员展示短缓存（如 `biz:iam_profile:{tenant_id}:{account_id}`，TTL 3~5 分钟）必须存放在**业务独立 Redis** 中，严禁写入 IAM Redis。
 
 ### 4.2 稳定业务错误码基线（与 POC 验证报告对齐）
@@ -403,6 +410,12 @@ iam-center/
 | AC-19 | T1、T2 同时订阅 FORM。当前为 T1 的操作者请求检索或批量查询 T2 成员时，业务后端拒绝，且未向 IAM 发起 T2 查询 | 智能填报业务 API 端到端测试，检查下游调用记录（阶段 4/5） |
 | AC-21 | 全局退出后，全部设备、租户及产品的旧 AT 不能访问，旧 RT 不能刷新，旧 SSO 不能静默登录 | 多设备、跨产品和并发退出测试（阶段 3/5） |
 | AC-23 | 目标租户未加入、成员已禁用或移除、租户停用、产品未订阅或过期时，拒绝切换且原会话不变。成功切换后新旧 `sid` 可独立刷新、退出，新会话不延长绝对期限 | 业务 Web + BFF + IAM 联调，覆盖选项展示后授权变化（阶段 3/4/5） |
+
+### 客户端登记专项验收（任务 2.5，阶段 5 回归）
+
+- WEB 和 WECHAT_MINI 分别验证手填任一凭证字段返回 400 且不落库，包括指定 `iam-admin-web` 的请求。正常登记返回符合格式的业务标识，小程序响应不含 `client_secret`。
+- 并发登记时标识互异。注入一次标识冲突，验证回滚重试后原记录不变，元数据无孤行。
+- 使用返回的标识启停和替换配置，确认操作命中原客户端。WEB 轮换后标识不变，新密钥可用、旧密钥失效，列表和日志均不含明文。小程序不得轮换 IAM 密钥。
 
 ### 待讨论项（保留编号，不计入签收）
 

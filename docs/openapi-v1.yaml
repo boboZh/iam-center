@@ -1,0 +1,4227 @@
+openapi: 3.1.0
+info:
+  title: 统一身份认证与租户授权中心
+  version: 1.0.0
+  description: |
+    成功响应直接返回所列 JSON 或 204。时间为 Unix 秒。管理接口要求 IAM_ADMIN，管理端 members 路径限当前租户管理角色，其余限平台角色。
+    参数校验在写入前完成，非法输入返回 400 INVALID_REQUEST，回调白名单格式、总长或精确匹配失败返回 400 INVALID_REDIRECT_URI。
+    OAuth 端点遵循各自响应格式。详见同目录 IAM 跨语言接入规范。
+paths:
+  /.well-known/openid-configuration:
+    get:
+      operationId: readDiscovery
+      summary: 公开元数据 Discovery
+      security: []
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Discovery'
+        '503':
+          $ref: '#/components/responses/Error503'
+      tags:
+      - OAuth 与 OIDC
+  /.well-known/jwks.json:
+    get:
+      operationId: readJWKS
+      summary: 公开 ACTIVE 与 VERIFY_ONLY 的 RSA 公钥，禁止输出私钥参数
+      security: []
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/JWKS'
+        '503':
+          $ref: '#/components/responses/Error503'
+      tags:
+      - OAuth 与 OIDC
+  /oauth2/authorize:
+    get:
+      operationId: authorize
+      summary: 精确回调白名单，未认证进入 Portal，管理入口按 scope 区分
+      security: []
+      responses:
+        '400':
+          $ref: '#/components/responses/Error400'
+        '403':
+          $ref: '#/components/responses/Error403'
+        '429':
+          $ref: '#/components/responses/Error429'
+        '503':
+          $ref: '#/components/responses/Error503'
+        '302':
+          description: 进入 Portal 或回调携带 code 和原 state，拒绝携带 error 和原 state。非法 URI 禁止跳转
+          headers:
+            Location:
+              required: true
+              schema:
+                type: string
+                minLength: 1
+                format: uri
+      parameters:
+      - name: client_id
+        in: query
+        required: true
+        schema:
+          $ref: '#/components/schemas/ClientId'
+      - name: redirect_uri
+        in: query
+        required: true
+        schema:
+          type: string
+          minLength: 1
+          maxLength: 1000
+          format: uri
+      - name: response_type
+        in: query
+        required: true
+        schema:
+          type: string
+          enum:
+          - code
+      - name: scope
+        in: query
+        required: true
+        schema:
+          type: string
+          minLength: 1
+          description: openid，管理端追加 platform 或 tenant
+      - name: state
+        in: query
+        required: true
+        schema:
+          type: string
+          minLength: 1
+          maxLength: 500
+          description: BFF 为本次登录生成的一次性随机值，回调时须与服务端记录匹配。
+      - name: nonce
+        in: query
+        required: true
+        schema:
+          type: string
+          minLength: 1
+          description: 本次登录的随机值。BFF 校验 ID Token 中的 nonce 是否与之相同。
+      - name: code_challenge
+        in: query
+        required: true
+        schema:
+          type: string
+          minLength: 1
+          pattern: ^[A-Za-z0-9_-]{43}$
+      - name: code_challenge_method
+        in: query
+        required: true
+        schema:
+          type: string
+          enum:
+          - S256
+      tags:
+      - OAuth 与 OIDC
+  /oauth2/token:
+    post:
+      operationId: exchange
+      summary: 机密客户端兑换一次性 code（含 ID Token）或轮换 RT
+      description: |
+        授权码兑换必须返回 id_token，BFF 校验签名及本次登录的 nonce。刷新可省略 id_token，须核对原会话和全部适用版本，拒绝过期或失效的会话。
+        业务结果必须含 tenant_id 和 tenant_fallback，刷新时后者固定为 false。平台管理不含租户字段，租户管理只带 tenant_id。
+        重放已消费 RT 返回 400 invalid_grant 和 REFRESH_REPLAY_DETECTED，401 仅用于客户端认证失败。
+      security:
+      - Client: []
+      responses:
+        '200':
+          description: |
+            按请求 grant_type 选择授权码兑换或刷新 Schema，并按原授权或会话入口校验对应的租户字段。
+            刷新响应也可含 id_token，两种成功格式允许重叠。不能仅凭响应中的字段推断请求类型或入口。
+          content:
+            application/json:
+              schema:
+                anyOf:
+                - $ref: '#/components/schemas/AuthorizationCodeTokens'
+                - $ref: '#/components/schemas/RefreshTokens'
+        '429':
+          $ref: '#/components/responses/Error429'
+        '503':
+          $ref: '#/components/responses/Error503'
+        '400':
+          description: OAuth 错误，重放返回 invalid_grant 和 REFRESH_REPLAY_DETECTED
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required:
+                - error
+                - code
+                properties:
+                  error:
+                    type: string
+                    enum:
+                    - invalid_request
+                    - invalid_grant
+                    - unsupported_grant_type
+                    - unauthorized_client
+                    - invalid_scope
+                  code:
+                    type: string
+                    enum:
+                    - INVALID_REQUEST
+                    - INVALID_REDIRECT_URI
+                    - INVALID_PKCE
+                    - INVALID_AUTH_STATE_REQUEST
+                    - INVALID_CREDENTIALS
+                    - INVALID_TOKEN
+                    - TOKEN_EXPIRED
+                    - SESSION_REVOKED
+                    - ACCOUNT_DISABLED
+                    - ACCOUNT_VERSION_MISMATCH
+                    - TENANT_DISABLED
+                    - TENANT_VERSION_MISMATCH
+                    - MEMBERSHIP_REVOKED
+                    - MEMBERSHIP_VERSION_MISMATCH
+                    - ENTITLEMENT_VERSION_MISMATCH
+                    - REFRESH_REPLAY_DETECTED
+                    - PRODUCT_NOT_SUBSCRIBED
+                    - NO_AVAILABLE_TENANT
+                    - LOCAL_USER_NOT_AUTHORIZED
+                    - FORBIDDEN_ADMIN_SCOPE
+                    - ACCESS_DENIED
+                  error_description:
+                    type: string
+                    minLength: 1
+                    description: 供诊断的脱敏说明，程序按 error 和 code 处理。
+                if:
+                  properties:
+                    code:
+                      const: REFRESH_REPLAY_DETECTED
+                then:
+                  properties:
+                    error:
+                      const: invalid_grant
+        '401':
+          description: 机密客户端认证失败，返回 invalid_client。刷新凭证重放按 400 处理。
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required:
+                - error
+                - code
+                properties:
+                  error:
+                    type: string
+                    const: invalid_client
+                  code:
+                    type: string
+                    const: INVALID_CREDENTIALS
+                  error_description:
+                    type: string
+                    minLength: 1
+                    description: 供诊断的脱敏说明，程序按 error 和 code 处理。
+      requestBody:
+        required: true
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              oneOf:
+              - type: object
+                additionalProperties: false
+                required:
+                - grant_type
+                - code
+                - redirect_uri
+                - code_verifier
+                properties:
+                  grant_type:
+                    type: string
+                    enum:
+                    - authorization_code
+                  code:
+                    type: string
+                    minLength: 1
+                    description: 绑定本客户端、回调地址和 PKCE 的短时一次性授权码。
+                  redirect_uri:
+                    type: string
+                    minLength: 1
+                    maxLength: 1000
+                    format: uri
+                  code_verifier:
+                    type: string
+                    minLength: 1
+                    pattern: ^[A-Za-z0-9._~-]{43,128}$
+              - type: object
+                additionalProperties: false
+                required:
+                - grant_type
+                - refresh_token
+                properties:
+                  grant_type:
+                    type: string
+                    enum:
+                    - refresh_token
+                  refresh_token:
+                    type: string
+                    minLength: 1
+                    description: 当前会话的刷新凭证，成功刷新后用新值替换旧值，禁止重复提交。
+      tags:
+      - OAuth 与 OIDC
+  /api/auth/login:
+    post:
+      operationId: login
+      summary: Portal 预会话绑定授权请求，业务限手机号，管理可用用户名。按 next 分支继续原请求
+      security:
+      - Portal: []
+        CSRF: []
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                oneOf:
+                - type: object
+                  additionalProperties: false
+                  required:
+                  - next
+                  properties:
+                    next:
+                      type: string
+                      enum:
+                      - CONTINUE
+                - type: object
+                  additionalProperties: false
+                  required:
+                  - next
+                  properties:
+                    next:
+                      type: string
+                      enum:
+                      - CHANGE_PASSWORD
+                - type: object
+                  additionalProperties: false
+                  required:
+                  - next
+                  - tenants
+                  properties:
+                    next:
+                      type: string
+                      enum:
+                      - CONFIRM_TENANT
+                    tenants:
+                      type: array
+                      items:
+                        $ref: '#/components/schemas/TenantChoice'
+                      minItems: 2
+        '400':
+          $ref: '#/components/responses/Error400'
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+        '429':
+          $ref: '#/components/responses/Error429'
+        '503':
+          $ref: '#/components/responses/Error503'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required:
+              - identifier
+              - password
+              properties:
+                identifier:
+                  type: string
+                  minLength: 1
+                  description: 业务入口使用手机号，管理入口使用用户名或手机号。
+                password:
+                  type: string
+                  minLength: 1
+                  description: 本人当前密码，仅用于本次认证。
+      tags:
+      - 认证与会话
+  /api/auth/confirm-tenant:
+    post:
+      operationId: confirmTenant
+      summary: 仅租户管理多候选时确认，复核角色后继续原授权请求
+      security:
+      - Portal: []
+        CSRF: []
+      responses:
+        '204':
+          description: 成功，无正文
+        '400':
+          $ref: '#/components/responses/Error400'
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+        '429':
+          $ref: '#/components/responses/Error429'
+        '503':
+          $ref: '#/components/responses/Error503'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required:
+              - tenant_id
+              properties:
+                tenant_id:
+                  type: string
+                  minLength: 1
+                  format: uuid
+      tags:
+      - 认证与会话
+  /api/auth/change-password:
+    post:
+      operationId: changePassword
+      summary: 自助或强制改密，撤销全部会话与 SSO 后重新登录
+      security:
+      - AT: []
+      - Portal: []
+        CSRF: []
+      responses:
+        '204':
+          description: 成功，无正文
+        '400':
+          $ref: '#/components/responses/Error400'
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+        '429':
+          $ref: '#/components/responses/Error429'
+        '503':
+          $ref: '#/components/responses/Error503'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required:
+              - old_password
+              - new_password
+              properties:
+                old_password:
+                  type: string
+                  minLength: 1
+                  description: 本人当前密码，自助和强制改密均须验证。
+                new_password:
+                  type: string
+                  minLength: 1
+                  description: 本人设置的新密码。
+      tags:
+      - 认证与会话
+  /api/auth/wechat/login:
+    post:
+      operationId: wechatLogin
+      summary: 已绑定直接签发，未绑定返回 409 和一次性凭证
+      description: 仅接受启用的 WECHAT_MINI 客户端，按服务端登记解析产品和微信配置。V1 仅接入 FORM。
+      security: []
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BusinessTokens'
+        '400':
+          $ref: '#/components/responses/Error400'
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+        '409':
+          $ref: '#/components/responses/Error409'
+        '429':
+          $ref: '#/components/responses/Error429'
+        '503':
+          $ref: '#/components/responses/Error503'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required:
+              - client_id
+              - code
+              properties:
+                client_id:
+                  $ref: '#/components/schemas/BusinessClientId'
+                code:
+                  type: string
+                  minLength: 1
+                  description: 小程序通过 wx.login 获取的临时登录代码。
+      tags:
+      - 认证与会话
+  /api/auth/wechat/bind:
+    post:
+      operationId: wechatBind
+      summary: 凭证一次性消费，核验微信手机号并绑定已有个人账号
+      description: 签发前重新核验客户端、产品和微信映射。映射变化、失效、凭证过期或重用均拒绝并要求重新登录。
+      security: []
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BusinessTokens'
+        '400':
+          $ref: '#/components/responses/Error400'
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+        '409':
+          $ref: '#/components/responses/Error409'
+        '429':
+          $ref: '#/components/responses/Error429'
+        '503':
+          $ref: '#/components/responses/Error503'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required:
+              - binding_ticket
+              - phone_code
+              properties:
+                binding_ticket:
+                  type: string
+                  minLength: 1
+                  description: 微信登录未绑定时签发的一次性绑定凭证，5 分钟内有效。
+                phone_code:
+                  type: string
+                  minLength: 1
+                  description: 微信 getPhoneNumber 返回的手机号授权临时代码。
+      tags:
+      - 认证与会话
+  /api/auth/refresh:
+    post:
+      operationId: refreshMini
+      summary: 小程序刷新并轮换
+      description: 核对原会话及账号、租户、成员和订阅四项版本快照，任一状态无效或版本不符时拒绝刷新，禁止覆盖创建时快照。
+      security: []
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BusinessSessionTokens'
+        '400':
+          $ref: '#/components/responses/Error400'
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+        '429':
+          $ref: '#/components/responses/Error429'
+        '503':
+          $ref: '#/components/responses/Error503'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required:
+              - client_id
+              - refresh_token
+              properties:
+                client_id:
+                  $ref: '#/components/schemas/BusinessClientId'
+                refresh_token:
+                  type: string
+                  minLength: 1
+                  description: 当前会话的刷新凭证，成功刷新后用新值替换旧值，禁止重复提交。
+      tags:
+      - 认证与会话
+  /api/auth/switch-tenant:
+    post:
+      operationId: switchTenant
+      summary: 业务会话切换，复核原客户端，新 sid 继承绝对期限
+      security:
+      - AT: []
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BusinessSessionTokens'
+        '400':
+          $ref: '#/components/responses/Error400'
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+        '429':
+          $ref: '#/components/responses/Error429'
+        '503':
+          $ref: '#/components/responses/Error503'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required:
+              - target_tenant_id
+              properties:
+                target_tenant_id:
+                  type: string
+                  minLength: 1
+                  format: uuid
+      tags:
+      - 认证与会话
+      description: |
+        业务 Web 必须由 BFF 发起。重查原会话、账号及适用版本、客户端与产品，复核目标租户、本人关系和订阅时间窗。
+        目标不再可用返回 403，保留原会话与偏好。成功签发独立会话，业务后端另查新租户的本地权限。
+  /api/auth/logout:
+    post:
+      operationId: logout
+      summary: 撤销当前 sid，Portal 清理当前 SSO
+      security:
+      - AT: []
+      - Portal: []
+        CSRF: []
+      responses:
+        '204':
+          description: 成功，无正文
+        '400':
+          $ref: '#/components/responses/Error400'
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+        '429':
+          $ref: '#/components/responses/Error429'
+        '503':
+          $ref: '#/components/responses/Error503'
+      tags:
+      - 认证与会话
+  /api/auth/logout-all:
+    post:
+      operationId: logoutAll
+      summary: 递增账号版本，撤销全部 sid 与 SSO
+      security:
+      - AT: []
+      - Portal: []
+        CSRF: []
+      responses:
+        '204':
+          description: 成功，无正文
+        '400':
+          $ref: '#/components/responses/Error400'
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+        '429':
+          $ref: '#/components/responses/Error429'
+        '503':
+          $ref: '#/components/responses/Error503'
+      tags:
+      - 认证与会话
+  /api/iam/me:
+    get:
+      operationId: me
+      summary: 当前账号及当前入口可用租户，平台管理返回空列表
+      description: |
+        业务端打开租户切换入口时重新查询。按已验证会话的账号和产品列出启用、本人关系有效且订阅生效的租户。
+        IAM 不检查业务本地角色。列表仅供展示，提交切换时重新授权。租户管理仅列本人可管理的租户，无需订阅。
+      security:
+      - AT: []
+      - Portal: []
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required:
+                - account_id
+                - display_name
+                - tenant_id
+                - tenants
+                properties:
+                  account_id:
+                    type: string
+                    minLength: 1
+                    format: uuid
+                  display_name:
+                    type: string
+                    minLength: 1
+                    pattern: '\S'
+                    description: 全局展示名。个人账号没有姓名时展示脱敏手机号。
+                  tenant_id:
+                    anyOf:
+                    - type: string
+                      minLength: 1
+                      format: uuid
+                    - type: 'null'
+                  tenants:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/TenantChoice'
+        '400':
+          $ref: '#/components/responses/Error400'
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+        '429':
+          $ref: '#/components/responses/Error429'
+        '503':
+          $ref: '#/components/responses/Error503'
+      tags:
+      - 当前身份
+  /api/iam/tenants/{tenant_id}/products:
+    get:
+      operationId: productsForTenant
+      summary: 本人有权访问的租户的有效产品
+      security:
+      - AT: []
+      - Portal: []
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Product'
+        '400':
+          $ref: '#/components/responses/Error400'
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+        '429':
+          $ref: '#/components/responses/Error429'
+        '503':
+          $ref: '#/components/responses/Error503'
+      parameters:
+      - name: tenant_id
+        in: path
+        required: true
+        schema:
+          type: string
+          minLength: 1
+          format: uuid
+      tags:
+      - 当前身份
+  /api/iam/tenants/{tenant_id}/membership:
+    get:
+      operationId: myMembership
+      summary: 本人在指定租户的成员关系
+      security:
+      - AT: []
+      - Portal: []
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Membership'
+        '400':
+          $ref: '#/components/responses/Error400'
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+        '429':
+          $ref: '#/components/responses/Error429'
+        '503':
+          $ref: '#/components/responses/Error503'
+      parameters:
+      - name: tenant_id
+        in: path
+        required: true
+        schema:
+          type: string
+          minLength: 1
+          format: uuid
+      tags:
+      - 当前身份
+  /api/admin/tenants:
+    get:
+      operationId: listTenants
+      summary: 平台查询租户
+      security:
+      - AT: []
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required:
+                - items
+                - page
+                - size
+                - total
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/Tenant'
+                  page:
+                    type: integer
+                    minimum: 1
+                    maximum: 9007199254740991
+                  size:
+                    type: integer
+                    minimum: 1
+                    maximum: 9007199254740991
+                  total:
+                    type: integer
+                    minimum: 0
+                    maximum: 9007199254740991
+        '400':
+          $ref: '#/components/responses/Error400'
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+        '404':
+          $ref: '#/components/responses/Error404'
+        '429':
+          $ref: '#/components/responses/Error429'
+        '503':
+          $ref: '#/components/responses/Error503'
+      parameters:
+      - name: page
+        in: query
+        required: false
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 9007199254740991
+          default: 1
+      - name: size
+        in: query
+        required: false
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 100
+          default: 20
+      - name: keyword
+        in: query
+        required: false
+        schema:
+          type: string
+          minLength: 1
+          description: 租户检索关键词。
+      tags:
+      - 平台管理
+      description: IAM_ADMIN，平台管理会话。审计员仅可查审计，平台角色授撤仅超级管理员。
+    post:
+      operationId: createTenant
+      summary: 原子创建租户与专用管理员，一次展示密码
+      security:
+      - AT: []
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required:
+                - tenant
+                - account_id
+                - username
+                - initial_password
+                properties:
+                  tenant:
+                    $ref: '#/components/schemas/Tenant'
+                  account_id:
+                    type: string
+                    minLength: 1
+                    format: uuid
+                  username:
+                    type: string
+                    minLength: 1
+                    description: 随租户原子创建的专用管理员用户名，格式为 {tenant_code}_admin。
+                  initial_password:
+                    type: string
+                    minLength: 1
+                    description: 仅在本次成功响应中展示的随机初始密码，不得缓存或写日志。
+        '400':
+          $ref: '#/components/responses/Error400'
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+        '404':
+          $ref: '#/components/responses/Error404'
+        '409':
+          $ref: '#/components/responses/Error409'
+        '429':
+          $ref: '#/components/responses/Error429'
+        '503':
+          $ref: '#/components/responses/Error503'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required:
+              - tenant_name
+              properties:
+                tenant_name:
+                  type: string
+                  minLength: 1
+                  maxLength: 100
+                  pattern: '\S'
+                  description: 租户名称，最多 100 个字符，不能全为空白。
+      tags:
+      - 平台管理
+      description: IAM_ADMIN，平台管理会话。审计员仅可查审计，平台角色授撤仅超级管理员。
+  /api/admin/accounts:
+    get:
+      operationId: listAccounts
+      summary: 平台查询全局账号
+      security:
+      - AT: []
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required:
+                - items
+                - page
+                - size
+                - total
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/Account'
+                  page:
+                    type: integer
+                    minimum: 1
+                    maximum: 9007199254740991
+                  size:
+                    type: integer
+                    minimum: 1
+                    maximum: 9007199254740991
+                  total:
+                    type: integer
+                    minimum: 0
+                    maximum: 9007199254740991
+        '400':
+          $ref: '#/components/responses/Error400'
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+        '404':
+          $ref: '#/components/responses/Error404'
+        '429':
+          $ref: '#/components/responses/Error429'
+        '503':
+          $ref: '#/components/responses/Error503'
+      parameters:
+      - name: page
+        in: query
+        required: false
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 9007199254740991
+          default: 1
+      - name: size
+        in: query
+        required: false
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 100
+          default: 20
+      - name: keyword
+        in: query
+        required: false
+        schema:
+          type: string
+          minLength: 1
+          description: 全局账号检索关键词。
+      tags:
+      - 平台管理
+      description: IAM_ADMIN，平台管理会话。审计员仅可查审计，平台角色授撤仅超级管理员。
+    post:
+      operationId: createAccount
+      summary: 创建 PERSONAL，手机号重复报冲突
+      security:
+      - AT: []
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required:
+                - account
+                - initial_password
+                properties:
+                  account:
+                    $ref: '#/components/schemas/Account'
+                  initial_password:
+                    type: string
+                    minLength: 1
+                    description: 仅在本次成功响应中展示的随机初始密码，不得缓存或写日志。
+        '400':
+          $ref: '#/components/responses/Error400'
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+        '404':
+          $ref: '#/components/responses/Error404'
+        '409':
+          $ref: '#/components/responses/Error409'
+        '429':
+          $ref: '#/components/responses/Error429'
+        '503':
+          $ref: '#/components/responses/Error503'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required:
+              - phone
+              properties:
+                phone:
+                  type: string
+                  minLength: 1
+                  pattern: '^\s*(?:\+86\s*)?(?:[0-9]\s*){11}$'
+                  description: 大陆手机号，允许空白和可选 +86 前缀，服务端标准化为 11 位数字后唯一匹配。
+                display_name:
+                  type: string
+                  minLength: 1
+                  pattern: '\S'
+                  description: 个人账号的全局展示名。省略时由服务端写入脱敏手机号。
+      tags:
+      - 平台管理
+      description: IAM_ADMIN，平台管理会话。审计员仅可查审计，平台角色授撤仅超级管理员。
+  /api/admin/products:
+    get:
+      operationId: listProducts
+      summary: 平台查询产品
+      security:
+      - AT: []
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required:
+                - items
+                - page
+                - size
+                - total
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/Product'
+                  page:
+                    type: integer
+                    minimum: 1
+                    maximum: 9007199254740991
+                  size:
+                    type: integer
+                    minimum: 1
+                    maximum: 9007199254740991
+                  total:
+                    type: integer
+                    minimum: 0
+                    maximum: 9007199254740991
+        '400':
+          $ref: '#/components/responses/Error400'
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+        '404':
+          $ref: '#/components/responses/Error404'
+        '429':
+          $ref: '#/components/responses/Error429'
+        '503':
+          $ref: '#/components/responses/Error503'
+      parameters:
+      - name: page
+        in: query
+        required: false
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 9007199254740991
+          default: 1
+      - name: size
+        in: query
+        required: false
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 100
+          default: 20
+      - name: keyword
+        in: query
+        required: false
+        schema:
+          type: string
+          minLength: 1
+          description: 产品检索关键词。
+      tags:
+      - 平台管理
+      description: IAM_ADMIN，平台管理会话。审计员仅可查审计，平台角色授撤仅超级管理员。
+    post:
+      operationId: createProduct
+      summary: 新建业务产品
+      security:
+      - AT: []
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Product'
+        '400':
+          $ref: '#/components/responses/Error400'
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+        '404':
+          $ref: '#/components/responses/Error404'
+        '409':
+          $ref: '#/components/responses/Error409'
+        '429':
+          $ref: '#/components/responses/Error429'
+        '503':
+          $ref: '#/components/responses/Error503'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required:
+              - product_code
+              - product_name
+              properties:
+                product_code:
+                  type: string
+                  minLength: 1
+                  pattern: ^[A-Z][A-Z0-9_]{0,31}$
+                  not:
+                    const: IAM_ADMIN
+                product_name:
+                  type: string
+                  minLength: 1
+                  pattern: '\S'
+                  description: 业务产品名称。
+      tags:
+      - 平台管理
+      description: IAM_ADMIN，平台管理会话。审计员仅可查审计，平台角色授撤仅超级管理员。
+  /api/admin/clients:
+    get:
+      operationId: listClients
+      summary: 平台查询注册客户端
+      security:
+      - AT: []
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required:
+                - items
+                - page
+                - size
+                - total
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/Client'
+                  page:
+                    type: integer
+                    minimum: 1
+                    maximum: 9007199254740991
+                  size:
+                    type: integer
+                    minimum: 1
+                    maximum: 9007199254740991
+                  total:
+                    type: integer
+                    minimum: 0
+                    maximum: 9007199254740991
+        '400':
+          $ref: '#/components/responses/Error400'
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+        '404':
+          $ref: '#/components/responses/Error404'
+        '429':
+          $ref: '#/components/responses/Error429'
+        '503':
+          $ref: '#/components/responses/Error503'
+      parameters:
+      - name: page
+        in: query
+        required: false
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 9007199254740991
+          default: 1
+      - name: size
+        in: query
+        required: false
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 100
+          default: 20
+      - name: keyword
+        in: query
+        required: false
+        schema:
+          type: string
+          minLength: 1
+          description: 客户端检索关键词。
+      tags:
+      - 平台管理
+      description: IAM_ADMIN，平台管理会话。审计员仅可查审计，平台角色授撤仅超级管理员。
+    post:
+      operationId: registerClient
+      summary: 登记业务客户端，由 IAM 分配永久 client_id
+      security:
+      - AT: []
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                oneOf:
+                - type: object
+                  additionalProperties: false
+                  required: [client, client_secret]
+                  properties:
+                    client:
+                      allOf:
+                      - $ref: '#/components/schemas/Client'
+                      - type: object
+                        properties:
+                          client_id:
+                            $ref: '#/components/schemas/BusinessClientId'
+                          client_type:
+                            const: WEB
+                          product_id:
+                            type: string
+                            format: uuid
+                    client_secret:
+                      $ref: '#/components/schemas/ClientSecret'
+                - type: object
+                  additionalProperties: false
+                  required: [client]
+                  properties:
+                    client:
+                      allOf:
+                      - $ref: '#/components/schemas/Client'
+                      - type: object
+                        properties:
+                          client_id:
+                            $ref: '#/components/schemas/BusinessClientId'
+                          client_type:
+                            const: WECHAT_MINI
+        '400':
+          $ref: '#/components/responses/Error400'
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+        '404':
+          $ref: '#/components/responses/Error404'
+        '409':
+          $ref: '#/components/responses/Error409'
+        '429':
+          $ref: '#/components/responses/Error429'
+        '503':
+          $ref: '#/components/responses/Error503'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              oneOf:
+              - type: object
+                additionalProperties: false
+                required:
+                - client_name
+                - product_id
+                - client_type
+                - redirect_uris
+                properties:
+                  client_name:
+                    type: string
+                    minLength: 1
+                    maxLength: 200
+                    pattern: '\S'
+                    description: 客户端显示名称。
+                  product_id:
+                    type: string
+                    minLength: 1
+                    format: uuid
+                  client_type:
+                    type: string
+                    enum:
+                    - WEB
+                  redirect_uris:
+                    description: 精确回调白名单。按 SAS 写入格式拼接后总长含分隔符最多 1000 个字符，服务端须在写入前校验并保证读回集合完全一致。
+                    type: array
+                    items:
+                      type: string
+                      minLength: 1
+                      maxLength: 1000
+                      format: uri
+                    minItems: 1
+                    uniqueItems: true
+              - type: object
+                additionalProperties: false
+                required:
+                - client_name
+                - product_id
+                - client_type
+                - wechat_app_id
+                - wechat_app_secret_ref
+                properties:
+                  client_name:
+                    type: string
+                    minLength: 1
+                    maxLength: 200
+                    pattern: '\S'
+                    description: 客户端显示名称。
+                  product_id:
+                    type: string
+                    minLength: 1
+                    format: uuid
+                  client_type:
+                    type: string
+                    enum:
+                    - WECHAT_MINI
+                  wechat_app_id:
+                    type: string
+                    minLength: 1
+                    pattern: '\S'
+                    description: 注册小程序的 AppID。
+                  wechat_app_secret_ref:
+                    type: string
+                    minLength: 1
+                    pattern: '\S'
+                    description: 服务端密钥配置的名称或路径，禁止提交或返回明文 AppSecret。
+      tags:
+      - 平台管理
+      description: |
+        仅限平台管理员。WEB 和 WECHAT_MINI 均由 IAM 生成唯一且不可修改的 client_id，
+        通过 client.client_id 返回。请求指定 client_id 或 client_secret 时返回 400。
+        WEB 仅在登记和轮换成功时展示新密钥。小程序只提交微信密钥引用，不签发 client_secret。
+  /api/admin/keys:
+    get:
+      operationId: listKeys
+      summary: 平台查询签名密钥
+      security:
+      - AT: []
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required:
+                - items
+                - page
+                - size
+                - total
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/Key'
+                  page:
+                    type: integer
+                    minimum: 1
+                    maximum: 9007199254740991
+                  size:
+                    type: integer
+                    minimum: 1
+                    maximum: 9007199254740991
+                  total:
+                    type: integer
+                    minimum: 0
+                    maximum: 9007199254740991
+        '400':
+          $ref: '#/components/responses/Error400'
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+        '404':
+          $ref: '#/components/responses/Error404'
+        '429':
+          $ref: '#/components/responses/Error429'
+        '503':
+          $ref: '#/components/responses/Error503'
+      parameters:
+      - name: page
+        in: query
+        required: false
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 9007199254740991
+          default: 1
+      - name: size
+        in: query
+        required: false
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 100
+          default: 20
+      tags:
+      - 平台管理
+      description: IAM_ADMIN，平台管理会话。审计员仅可查审计，平台角色授撤仅超级管理员。
+  /api/admin/auth-state/guards:
+    get:
+      operationId: listGuards
+      summary: 平台查询残留保护记录
+      security:
+      - AT: []
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required:
+                - items
+                - page
+                - size
+                - total
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/Guard'
+                  page:
+                    type: integer
+                    minimum: 1
+                    maximum: 9007199254740991
+                  size:
+                    type: integer
+                    minimum: 1
+                    maximum: 9007199254740991
+                  total:
+                    type: integer
+                    minimum: 0
+                    maximum: 9007199254740991
+        '400':
+          $ref: '#/components/responses/Error400'
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+        '404':
+          $ref: '#/components/responses/Error404'
+        '429':
+          $ref: '#/components/responses/Error429'
+        '503':
+          $ref: '#/components/responses/Error503'
+      parameters:
+      - name: page
+        in: query
+        required: false
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 9007199254740991
+          default: 1
+      - name: size
+        in: query
+        required: false
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 100
+          default: 20
+      tags:
+      - 平台管理
+      description: IAM_ADMIN，平台管理会话。审计员仅可查审计，平台角色授撤仅超级管理员。
+  /api/admin/auth-state/outbox:
+    get:
+      operationId: listOutboxs
+      summary: 平台查询补偿队列
+      security:
+      - AT: []
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required:
+                - items
+                - page
+                - size
+                - total
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/Outbox'
+                  page:
+                    type: integer
+                    minimum: 1
+                    maximum: 9007199254740991
+                  size:
+                    type: integer
+                    minimum: 1
+                    maximum: 9007199254740991
+                  total:
+                    type: integer
+                    minimum: 0
+                    maximum: 9007199254740991
+        '400':
+          $ref: '#/components/responses/Error400'
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+        '404':
+          $ref: '#/components/responses/Error404'
+        '429':
+          $ref: '#/components/responses/Error429'
+        '503':
+          $ref: '#/components/responses/Error503'
+      parameters:
+      - name: page
+        in: query
+        required: false
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 9007199254740991
+          default: 1
+      - name: size
+        in: query
+        required: false
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 100
+          default: 20
+      tags:
+      - 平台管理
+      description: IAM_ADMIN，平台管理会话。审计员仅可查审计，平台角色授撤仅超级管理员。
+  /api/admin/audit-logs:
+    get:
+      operationId: listAudit
+      summary: 平台查询脱敏审计
+      security:
+      - AT: []
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required:
+                - items
+                - page
+                - size
+                - total
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/Audit'
+                  page:
+                    type: integer
+                    minimum: 1
+                    maximum: 9007199254740991
+                  size:
+                    type: integer
+                    minimum: 1
+                    maximum: 9007199254740991
+                  total:
+                    type: integer
+                    minimum: 0
+                    maximum: 9007199254740991
+        '400':
+          $ref: '#/components/responses/Error400'
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+        '404':
+          $ref: '#/components/responses/Error404'
+        '429':
+          $ref: '#/components/responses/Error429'
+        '503':
+          $ref: '#/components/responses/Error503'
+      parameters:
+      - name: page
+        in: query
+        required: false
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 9007199254740991
+          default: 1
+      - name: size
+        in: query
+        required: false
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 100
+          default: 20
+      - name: tenant_id
+        in: query
+        required: false
+        schema:
+          type: string
+          minLength: 1
+          format: uuid
+      - name: actor_id
+        in: query
+        required: false
+        schema:
+          type: string
+          minLength: 1
+          format: uuid
+      - name: request_id
+        in: query
+        required: false
+        schema:
+          type: string
+          minLength: 1
+          description: 用于关联脱敏审计记录的请求标识。
+      - name: action
+        in: query
+        required: false
+        schema:
+          type: string
+          minLength: 1
+          description: 审计事件的操作名称。
+      tags:
+      - 平台管理
+      description: IAM_ADMIN，平台管理会话。审计员仅可查审计，平台角色授撤仅超级管理员。
+  /api/admin/tenants/{tenant_id}:
+    patch:
+      operationId: renameTenant
+      summary: 仅更名，不递增版本
+      security:
+      - AT: []
+      responses:
+        '204':
+          description: 成功，无正文
+        '400':
+          $ref: '#/components/responses/Error400'
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+        '404':
+          $ref: '#/components/responses/Error404'
+        '409':
+          $ref: '#/components/responses/Error409'
+        '429':
+          $ref: '#/components/responses/Error429'
+        '503':
+          $ref: '#/components/responses/Error503'
+      parameters:
+      - name: tenant_id
+        in: path
+        required: true
+        schema:
+          type: string
+          minLength: 1
+          format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required:
+              - tenant_name
+              properties:
+                tenant_name:
+                  type: string
+                  minLength: 1
+                  maxLength: 100
+                  pattern: '\S'
+                  description: 租户名称，最多 100 个字符，不能全为空白。
+      tags:
+      - 平台管理
+      description: IAM_ADMIN，平台管理会话。审计员仅可查审计，平台角色授撤仅超级管理员。
+  /api/admin/tenants/{tenant_id}/status:
+    put:
+      operationId: setTenantStatus
+      summary: 启停 Tenant
+      security:
+      - AT: []
+      responses:
+        '204':
+          description: 成功，无正文
+        '400':
+          $ref: '#/components/responses/Error400'
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+        '404':
+          $ref: '#/components/responses/Error404'
+        '409':
+          $ref: '#/components/responses/Error409'
+        '429':
+          $ref: '#/components/responses/Error429'
+        '503':
+          $ref: '#/components/responses/Error503'
+      parameters:
+      - name: tenant_id
+        in: path
+        required: true
+        schema:
+          type: string
+          minLength: 1
+          format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required:
+              - status
+              properties:
+                status:
+                  type: string
+                  enum:
+                  - ACTIVE
+                  - DISABLED
+      tags:
+      - 平台管理
+      description: IAM_ADMIN，平台管理会话。审计员仅可查审计，平台角色授撤仅超级管理员。
+  /api/admin/accounts/{account_id}/status:
+    put:
+      operationId: setAccountStatus
+      summary: 全局停用或启用账号，停用时撤销全部会话
+      security:
+      - AT: []
+      responses:
+        '204':
+          description: 成功，无正文
+        '400':
+          $ref: '#/components/responses/Error400'
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+        '404':
+          $ref: '#/components/responses/Error404'
+        '409':
+          $ref: '#/components/responses/Error409'
+        '429':
+          $ref: '#/components/responses/Error429'
+        '503':
+          $ref: '#/components/responses/Error503'
+      parameters:
+      - name: account_id
+        in: path
+        required: true
+        schema:
+          type: string
+          minLength: 1
+          format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required:
+              - status
+              properties:
+                status:
+                  type: string
+                  enum:
+                  - ACTIVE
+                  - DISABLED
+      tags:
+      - 平台管理
+      description: |
+        IAM_ADMIN 平台管理会话，审计员不可操作。账号不可删除。
+        ACTIVE 转为 DISABLED 时递增 account_token_version，同一事务撤销该账号所有刷新会话和 Web SSO，
+        通过 guard 和 Outbox 发布账号与会话状态。重复停用不重复递增。
+        重新启用仅恢复登录资格，不回退版本、不恢复旧会话。旧 AT、RT、SSO 均失效，须重新登录。
+        并发刷新、切换及静默登录须重查账号状态和版本，禁止按旧快照签发。
+  /api/admin/clients/{client_id}/status:
+    put:
+      operationId: setClientStatus
+      summary: 启停 Client
+      security:
+      - AT: []
+      responses:
+        '204':
+          description: 成功，无正文
+        '400':
+          $ref: '#/components/responses/Error400'
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+        '404':
+          $ref: '#/components/responses/Error404'
+        '409':
+          $ref: '#/components/responses/Error409'
+        '429':
+          $ref: '#/components/responses/Error429'
+        '503':
+          $ref: '#/components/responses/Error503'
+      parameters:
+      - name: client_id
+        in: path
+        required: true
+        schema:
+          $ref: '#/components/schemas/ClientId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required:
+              - status
+              properties:
+                status:
+                  type: string
+                  enum:
+                  - ACTIVE
+                  - DISABLED
+      tags:
+      - 平台管理
+      description: IAM_ADMIN，平台管理会话。审计员仅可查审计，平台角色授撤仅超级管理员。
+  /api/admin/accounts/{account_id}:
+    patch:
+      operationId: renameAccount
+      summary: 更正账号显示名
+      security:
+      - AT: []
+      responses:
+        '204':
+          description: 成功，无正文
+        '400':
+          $ref: '#/components/responses/Error400'
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+        '404':
+          $ref: '#/components/responses/Error404'
+        '409':
+          $ref: '#/components/responses/Error409'
+        '429':
+          $ref: '#/components/responses/Error429'
+        '503':
+          $ref: '#/components/responses/Error503'
+      parameters:
+      - name: account_id
+        in: path
+        required: true
+        schema:
+          type: string
+          minLength: 1
+          format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required:
+              - display_name
+              properties:
+                display_name:
+                  type: string
+                  minLength: 1
+                  pattern: '\S'
+                  description: 更正后的全局展示名。
+      tags:
+      - 平台管理
+      description: IAM_ADMIN，平台管理会话。审计员仅可查审计，平台角色授撤仅超级管理员。
+  /api/admin/accounts/{account_id}/platform-role:
+    put:
+      operationId: assignPlatformRole
+      summary: 仅超级管理员，null 撤销，递增账号版本
+      security:
+      - AT: []
+      responses:
+        '204':
+          description: 成功，无正文
+        '400':
+          $ref: '#/components/responses/Error400'
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+        '404':
+          $ref: '#/components/responses/Error404'
+        '409':
+          $ref: '#/components/responses/Error409'
+        '429':
+          $ref: '#/components/responses/Error429'
+        '503':
+          $ref: '#/components/responses/Error503'
+      parameters:
+      - name: account_id
+        in: path
+        required: true
+        schema:
+          type: string
+          minLength: 1
+          format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required:
+              - platform_role
+              properties:
+                platform_role:
+                  anyOf:
+                  - type: string
+                    enum:
+                    - PLATFORM_SUPER_ADMIN
+                    - PLATFORM_ADMIN
+                    - PLATFORM_AUDITOR
+                  - type: 'null'
+      tags:
+      - 平台管理
+      description: IAM_ADMIN，平台管理会话。审计员仅可查审计，平台角色授撤仅超级管理员。
+  /api/admin/accounts/{account_id}/reset-password:
+    post:
+      operationId: resetPassword
+      summary: 平台核验后重置，撤销全部会话
+      security:
+      - AT: []
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              examples:
+                administrator:
+                  summary: 目标有管理角色，须在 Web 改密
+                  value:
+                    initial_password: '<仅示例，管理员的一次性展示值>'
+                    must_change_password: true
+                member:
+                  summary: 普通成员无需强制改密
+                  value:
+                    initial_password: '<仅示例，普通成员的一次性展示值>'
+                    must_change_password: false
+              schema:
+                type: object
+                additionalProperties: false
+                required:
+                - initial_password
+                - must_change_password
+                properties:
+                  initial_password:
+                    type: string
+                    minLength: 1
+                    description: 仅在本次成功响应中展示的随机初始密码，不得缓存或写日志。
+                  must_change_password:
+                    type: boolean
+                    description: 是否须由本人在 Web 完成强制改密。管理员重置后为 true，普通成员重置后为 false。
+        '400':
+          $ref: '#/components/responses/Error400'
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+        '404':
+          $ref: '#/components/responses/Error404'
+        '409':
+          $ref: '#/components/responses/Error409'
+        '429':
+          $ref: '#/components/responses/Error429'
+        '503':
+          $ref: '#/components/responses/Error503'
+      parameters:
+      - name: account_id
+        in: path
+        required: true
+        schema:
+          type: string
+          minLength: 1
+          format: uuid
+      tags:
+      - 平台管理
+      description: IAM_ADMIN，平台管理会话。审计员仅可查审计，平台角色授撤仅超级管理员。
+  /api/admin/accounts/{account_id}/identities:
+    get:
+      operationId: identities
+      summary: 平台查看微信绑定摘要
+      security:
+      - AT: []
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Identity'
+        '400':
+          $ref: '#/components/responses/Error400'
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+        '429':
+          $ref: '#/components/responses/Error429'
+        '503':
+          $ref: '#/components/responses/Error503'
+      parameters:
+      - name: account_id
+        in: path
+        required: true
+        schema:
+          type: string
+          minLength: 1
+          format: uuid
+      tags:
+      - 平台管理
+      description: IAM_ADMIN，平台管理会话。审计员仅可查审计，平台角色授撤仅超级管理员。
+  /api/admin/accounts/{account_id}/identities/{identity_id}:
+    delete:
+      operationId: unbind
+      summary: 核验归属后解绑微信
+      security:
+      - AT: []
+      responses:
+        '204':
+          description: 成功，无正文
+        '400':
+          $ref: '#/components/responses/Error400'
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+        '404':
+          $ref: '#/components/responses/Error404'
+        '409':
+          $ref: '#/components/responses/Error409'
+        '429':
+          $ref: '#/components/responses/Error429'
+        '503':
+          $ref: '#/components/responses/Error503'
+      parameters:
+      - name: account_id
+        in: path
+        required: true
+        schema:
+          type: string
+          minLength: 1
+          format: uuid
+      - name: identity_id
+        in: path
+        required: true
+        schema:
+          type: string
+          minLength: 1
+          format: uuid
+      tags:
+      - 平台管理
+      description: IAM_ADMIN，平台管理会话。审计员仅可查审计，平台角色授撤仅超级管理员。
+  /api/admin/tenants/{tenant_id}/members:
+    get:
+      operationId: listMembers
+      summary: 本租户成员管理列表
+      security:
+      - AT: []
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required:
+                - items
+                - page
+                - size
+                - total
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/Membership'
+                  page:
+                    type: integer
+                    minimum: 1
+                    maximum: 9007199254740991
+                  size:
+                    type: integer
+                    minimum: 1
+                    maximum: 9007199254740991
+                  total:
+                    type: integer
+                    minimum: 0
+                    maximum: 9007199254740991
+        '400':
+          $ref: '#/components/responses/Error400'
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+        '404':
+          $ref: '#/components/responses/Error404'
+        '429':
+          $ref: '#/components/responses/Error429'
+        '503':
+          $ref: '#/components/responses/Error503'
+      parameters:
+      - name: tenant_id
+        in: path
+        required: true
+        schema:
+          type: string
+          minLength: 1
+          format: uuid
+      - name: page
+        in: query
+        required: false
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 9007199254740991
+          default: 1
+      - name: size
+        in: query
+        required: false
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 100
+          default: 20
+      - name: keyword
+        in: query
+        required: false
+        schema:
+          type: string
+          minLength: 1
+          description: 本租户成员检索关键词。
+      tags:
+      - 租户成员管理
+      description: IAM_ADMIN，当前租户有效管理员，路径租户须与令牌一致。
+    post:
+      operationId: addMember
+      summary: 按手机号新建、复用或恢复，只有新建账号展示密码
+      security:
+      - AT: []
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                oneOf:
+                - type: object
+                  additionalProperties: false
+                  required:
+                  - member
+                  - created
+                  - initial_password
+                  properties:
+                    member:
+                      $ref: '#/components/schemas/Membership'
+                    created:
+                      const: true
+                    initial_password:
+                      type: string
+                      minLength: 1
+                      description: 仅在本次成功响应中展示的随机初始密码，不得缓存或写日志。
+                - type: object
+                  additionalProperties: false
+                  required:
+                  - member
+                  - created
+                  properties:
+                    member:
+                      $ref: '#/components/schemas/Membership'
+                    created:
+                      const: false
+        '400':
+          $ref: '#/components/responses/Error400'
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+        '404':
+          $ref: '#/components/responses/Error404'
+        '409':
+          $ref: '#/components/responses/Error409'
+        '429':
+          $ref: '#/components/responses/Error429'
+        '503':
+          $ref: '#/components/responses/Error503'
+      parameters:
+      - name: tenant_id
+        in: path
+        required: true
+        schema:
+          type: string
+          minLength: 1
+          format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required:
+              - phone
+              properties:
+                phone:
+                  type: string
+                  minLength: 1
+                  pattern: '^\s*(?:\+86\s*)?(?:[0-9]\s*){11}$'
+                  description: 大陆手机号，允许空白和可选 +86 前缀，服务端标准化为 11 位数字后唯一匹配。
+                member_name:
+                  type: string
+                  minLength: 1
+                  pattern: '\S'
+                  description: 本租户内的称呼，未设置时使用全局展示名。
+      tags:
+      - 租户成员管理
+      description: |
+        IAM_ADMIN，当前租户有效管理员，路径租户须与令牌一致。按标准化手机号复用 PERSONAL，禁止重置原密码或覆盖全局资料。
+        新建 PERSONAL 时 username 留空，display_name 默认写入脱敏手机号。member_name 仅用于当前租户，展示时优先使用。
+        初始专用管理员随租户创建，使用系统生成的用户名，不能通过此接口添加。
+  /api/admin/tenants/{tenant_id}/members/{account_id}:
+    patch:
+      operationId: updateMember
+      summary: 本租户更名、启停或授予管理角色，至少一项
+      security:
+      - AT: []
+      responses:
+        '204':
+          description: 成功，无正文
+        '400':
+          $ref: '#/components/responses/Error400'
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+        '404':
+          $ref: '#/components/responses/Error404'
+        '409':
+          $ref: '#/components/responses/Error409'
+        '429':
+          $ref: '#/components/responses/Error429'
+        '503':
+          $ref: '#/components/responses/Error503'
+      parameters:
+      - name: tenant_id
+        in: path
+        required: true
+        schema:
+          type: string
+          minLength: 1
+          format: uuid
+      - name: account_id
+        in: path
+        required: true
+        schema:
+          type: string
+          minLength: 1
+          format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                member_name:
+                  anyOf:
+                  - type: string
+                    minLength: 1
+                    pattern: '\S'
+                    description: 只修改本租户称呼，传 null 清除并回退到全局展示名。
+                  - type: 'null'
+                status:
+                  type: string
+                  enum:
+                  - ACTIVE
+                  - DISABLED
+                iam_role:
+                  type: string
+                  enum:
+                  - MEMBER
+                  - TENANT_ADMIN
+              minProperties: 1
+      tags:
+      - 租户成员管理
+      description: IAM_ADMIN，当前租户有效管理员，路径租户须与令牌一致。
+    delete:
+      operationId: removeMember
+      summary: 本租户软删除
+      security:
+      - AT: []
+      responses:
+        '204':
+          description: 成功，无正文
+        '400':
+          $ref: '#/components/responses/Error400'
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+        '404':
+          $ref: '#/components/responses/Error404'
+        '409':
+          $ref: '#/components/responses/Error409'
+        '429':
+          $ref: '#/components/responses/Error429'
+        '503':
+          $ref: '#/components/responses/Error503'
+      parameters:
+      - name: tenant_id
+        in: path
+        required: true
+        schema:
+          type: string
+          minLength: 1
+          format: uuid
+      - name: account_id
+        in: path
+        required: true
+        schema:
+          type: string
+          minLength: 1
+          format: uuid
+      tags:
+      - 租户成员管理
+      description: IAM_ADMIN，当前租户有效管理员，路径租户须与令牌一致。
+  /api/admin/products/{product_id}:
+    patch:
+      operationId: updateProduct
+      summary: 产品更名或启停，状态变化同步相关订阅版本
+      security:
+      - AT: []
+      responses:
+        '204':
+          description: 成功，无正文
+        '400':
+          $ref: '#/components/responses/Error400'
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+        '404':
+          $ref: '#/components/responses/Error404'
+        '409':
+          $ref: '#/components/responses/Error409'
+        '429':
+          $ref: '#/components/responses/Error429'
+        '503':
+          $ref: '#/components/responses/Error503'
+      parameters:
+      - name: product_id
+        in: path
+        required: true
+        schema:
+          type: string
+          minLength: 1
+          format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                product_name:
+                  type: string
+                  minLength: 1
+                  pattern: '\S'
+                  description: 业务产品名称。
+                status:
+                  type: string
+                  enum:
+                  - ACTIVE
+                  - DISABLED
+              minProperties: 1
+      tags:
+      - 平台管理
+      description: IAM_ADMIN，平台管理会话。审计员仅可查审计，平台角色授撤仅超级管理员。 产品只能修改、停用和启用，不提供删除操作。
+  /api/admin/tenants/{tenant_id}/subscriptions:
+    get:
+      operationId: subscriptions
+      summary: 平台查询租户订阅
+      security:
+      - AT: []
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required:
+                - items
+                - page
+                - size
+                - total
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/Subscription'
+                  page:
+                    type: integer
+                    minimum: 1
+                    maximum: 9007199254740991
+                  size:
+                    type: integer
+                    minimum: 1
+                    maximum: 9007199254740991
+                  total:
+                    type: integer
+                    minimum: 0
+                    maximum: 9007199254740991
+        '400':
+          $ref: '#/components/responses/Error400'
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+        '404':
+          $ref: '#/components/responses/Error404'
+        '429':
+          $ref: '#/components/responses/Error429'
+        '503':
+          $ref: '#/components/responses/Error503'
+      parameters:
+      - name: tenant_id
+        in: path
+        required: true
+        schema:
+          type: string
+          minLength: 1
+          format: uuid
+      - name: page
+        in: query
+        required: false
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 9007199254740991
+          default: 1
+      - name: size
+        in: query
+        required: false
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 100
+          default: 20
+      tags:
+      - 平台管理
+      description: IAM_ADMIN，平台管理会话。审计员仅可查审计，平台角色授撤仅超级管理员。
+  /api/admin/tenants/{tenant_id}/subscriptions/{product_id}:
+    put:
+      operationId: subscribe
+      summary: 开通、停用或续期，截止必须晚于开始
+      security:
+      - AT: []
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Subscription'
+        '400':
+          $ref: '#/components/responses/Error400'
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+        '404':
+          $ref: '#/components/responses/Error404'
+        '409':
+          $ref: '#/components/responses/Error409'
+        '429':
+          $ref: '#/components/responses/Error429'
+        '503':
+          $ref: '#/components/responses/Error503'
+      parameters:
+      - name: tenant_id
+        in: path
+        required: true
+        schema:
+          type: string
+          minLength: 1
+          format: uuid
+      - name: product_id
+        in: path
+        required: true
+        schema:
+          type: string
+          minLength: 1
+          format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required:
+              - status
+              - starts_at
+              - expires_at
+              properties:
+                status:
+                  type: string
+                  enum:
+                  - ACTIVE
+                  - DISABLED
+                starts_at:
+                  type: integer
+                  minimum: 0
+                  maximum: 253402300799
+                expires_at:
+                  anyOf:
+                  - type: integer
+                    minimum: 0
+                    maximum: 253402300799
+                  - type: 'null'
+      tags:
+      - 平台管理
+      description: IAM_ADMIN，平台管理会话。审计员仅可查审计，平台角色授撤仅超级管理员。 起止时间按 UTC Unix 秒传入，永久订阅的 expires_at 为 null。非空截止须晚于开始，越界或逆序返回 400 INVALID_REQUEST。
+  /api/admin/clients/{client_id}/configuration:
+    put:
+      operationId: configureClient
+      summary: 按已注册类型替换精确回调白名单或微信配置
+      security:
+      - AT: []
+      responses:
+        '204':
+          description: 成功，无正文
+        '400':
+          $ref: '#/components/responses/Error400'
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+        '404':
+          $ref: '#/components/responses/Error404'
+        '409':
+          $ref: '#/components/responses/Error409'
+        '429':
+          $ref: '#/components/responses/Error429'
+        '503':
+          $ref: '#/components/responses/Error503'
+      parameters:
+      - name: client_id
+        in: path
+        required: true
+        schema:
+          $ref: '#/components/schemas/ClientId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              oneOf:
+              - type: object
+                additionalProperties: false
+                required:
+                - redirect_uris
+                properties:
+                  redirect_uris:
+                    description: 精确回调白名单。按 SAS 写入格式拼接后总长含分隔符最多 1000 个字符，服务端须在写入前校验并保证读回集合完全一致。
+                    type: array
+                    items:
+                      type: string
+                      minLength: 1
+                      maxLength: 1000
+                      format: uri
+                    minItems: 1
+                    uniqueItems: true
+              - type: object
+                additionalProperties: false
+                required:
+                - wechat_app_id
+                - wechat_app_secret_ref
+                properties:
+                  wechat_app_id:
+                    type: string
+                    minLength: 1
+                    pattern: '\S'
+                    description: 注册小程序的 AppID。
+                  wechat_app_secret_ref:
+                    type: string
+                    minLength: 1
+                    pattern: '\S'
+                    description: 服务端密钥配置的名称或路径，禁止提交或返回明文 AppSecret。
+      tags:
+      - 平台管理
+      description: IAM_ADMIN，平台管理会话。审计员仅可查审计，平台角色授撤仅超级管理员。
+  /api/admin/clients/{client_id}/rotate-secret:
+    post:
+      operationId: rotateClientSecret
+      summary: 仅 WEB，一次展示新机密，保持 client_id 不变
+      security:
+      - AT: []
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required:
+                - client_secret
+                properties:
+                  client_secret:
+                    $ref: '#/components/schemas/ClientSecret'
+        '400':
+          $ref: '#/components/responses/Error400'
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+        '404':
+          $ref: '#/components/responses/Error404'
+        '409':
+          $ref: '#/components/responses/Error409'
+        '429':
+          $ref: '#/components/responses/Error429'
+        '503':
+          $ref: '#/components/responses/Error503'
+      parameters:
+      - name: client_id
+        in: path
+        required: true
+        schema:
+          $ref: '#/components/schemas/ClientId'
+      tags:
+      - 平台管理
+      description: IAM_ADMIN，平台管理会话。审计员仅可查审计，平台角色授撤仅超级管理员。
+  /api/admin/keys/rotate:
+    post:
+      operationId: rotateKey
+      summary: 切换 ACTIVE，旧公钥保留至令牌过期
+      security:
+      - AT: []
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Key'
+        '400':
+          $ref: '#/components/responses/Error400'
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+        '404':
+          $ref: '#/components/responses/Error404'
+        '409':
+          $ref: '#/components/responses/Error409'
+        '429':
+          $ref: '#/components/responses/Error429'
+        '503':
+          $ref: '#/components/responses/Error503'
+      tags:
+      - 平台管理
+      description: IAM_ADMIN，平台管理会话。审计员仅可查审计，平台角色授撤仅超级管理员。 切换前校验公钥结构、RSA 公私钥配对和试签验签，失败时保留原 ACTIVE 密钥。
+  /api/admin/auth-state/guards/recover:
+    post:
+      operationId: recoverGuard
+      summary: 核验 operation_id 与权威状态后条件释放
+      security:
+      - AT: []
+      responses:
+        '204':
+          description: 成功，无正文
+        '400':
+          $ref: '#/components/responses/Error400'
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+        '404':
+          $ref: '#/components/responses/Error404'
+        '409':
+          $ref: '#/components/responses/Error409'
+        '429':
+          $ref: '#/components/responses/Error429'
+        '503':
+          $ref: '#/components/responses/Error503'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required:
+              - state_key
+              - operation_id
+              properties:
+                state_key:
+                  type: string
+                  minLength: 1
+                  description: 需处理的 IAM 授权状态键。
+                operation_id:
+                  type: string
+                  minLength: 1
+                  format: uuid
+      tags:
+      - 平台管理
+      description: IAM_ADMIN，平台管理会话。审计员仅可查审计，平台角色授撤仅超级管理员。
+  /api/admin/auth-state/outbox/retry:
+    post:
+      operationId: retryOutbox
+      summary: 按当前状态重试补偿
+      security:
+      - AT: []
+      responses:
+        '204':
+          description: 成功，无正文
+        '400':
+          $ref: '#/components/responses/Error400'
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+        '404':
+          $ref: '#/components/responses/Error404'
+        '409':
+          $ref: '#/components/responses/Error409'
+        '429':
+          $ref: '#/components/responses/Error429'
+        '503':
+          $ref: '#/components/responses/Error503'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required:
+              - state_key
+              properties:
+                state_key:
+                  type: string
+                  minLength: 1
+                  description: 需处理的 IAM 授权状态键。
+      tags:
+      - 平台管理
+      description: IAM_ADMIN，平台管理会话。审计员仅可查审计，平台角色授撤仅超级管理员。
+  /internal/iam/auth-state:
+    post:
+      operationId: authState
+      summary: 校验服务产品及 sid 归属，返回同一快照的五项状态
+      security:
+      - Service: []
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuthState'
+              example:
+                account:
+                  status: ACTIVE
+                  version: 2
+                tenant:
+                  status: ACTIVE
+                  version: 1
+                membership:
+                  status: ACTIVE
+                  version: 4
+                entitlement:
+                  status: ACTIVE
+                  version: 7
+                  startsAt: 1800000000
+                  expiresAt: null
+                session:
+                  status: ACTIVE
+                  idleExpiresAt: 1800604800
+                  absoluteExpiresAt: 1802592000
+        '400':
+          $ref: '#/components/responses/Error400'
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+        '404':
+          $ref: '#/components/responses/Error404'
+        '429':
+          $ref: '#/components/responses/Error429'
+        '503':
+          $ref: '#/components/responses/Error503'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required:
+              - accountId
+              - tenantId
+              - productCode
+              - sid
+              properties:
+                accountId:
+                  type: string
+                  minLength: 1
+                  format: uuid
+                tenantId:
+                  type: string
+                  minLength: 1
+                  format: uuid
+                productCode:
+                  type: string
+                  minLength: 1
+                  pattern: ^[A-Z][A-Z0-9_]{0,31}$
+                  not:
+                    const: IAM_ADMIN
+                sid:
+                  type: string
+                  minLength: 1
+                  format: uuid
+            example:
+              accountId: 11111111-1111-4111-8111-111111111111
+              tenantId: 22222222-2222-4222-8222-222222222222
+              productCode: FORM
+              sid: 33333333-3333-4333-8333-333333333333
+      tags:
+      - 内部协同
+  /internal/iam/tenants/{tenant_id}/members:
+    get:
+      operationId: searchMembers
+      summary: 有效成员，姓名或手机号全号、后四位，校验服务产品订阅
+      security:
+      - Service: []
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required:
+                - items
+                - page
+                - size
+                - total
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/ActiveMember'
+                  page:
+                    type: integer
+                    minimum: 1
+                    maximum: 9007199254740991
+                  size:
+                    type: integer
+                    minimum: 1
+                    maximum: 9007199254740991
+                  total:
+                    type: integer
+                    minimum: 0
+                    maximum: 9007199254740991
+        '400':
+          $ref: '#/components/responses/Error400'
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+        '404':
+          $ref: '#/components/responses/Error404'
+        '429':
+          $ref: '#/components/responses/Error429'
+        '503':
+          $ref: '#/components/responses/Error503'
+      parameters:
+      - name: tenant_id
+        in: path
+        required: true
+        schema:
+          type: string
+          minLength: 1
+          format: uuid
+      - name: page
+        in: query
+        required: false
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 9007199254740991
+          default: 1
+      - name: size
+        in: query
+        required: false
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 100
+          default: 20
+      - name: keyword
+        in: query
+        required: false
+        schema:
+          type: string
+          minLength: 1
+          description: 按姓名、完整手机号或手机号后四位检索，不允许任意手机号子串。
+      tags:
+      - 内部协同
+  /internal/iam/tenants/{tenant_id}/members/batch:
+    post:
+      operationId: batchMembers
+      summary: 同租户历史回填，含停用与软删除，忽略非本租户 ID
+      security:
+      - Service: []
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Member'
+                maxItems: 200
+        '400':
+          $ref: '#/components/responses/Error400'
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+        '429':
+          $ref: '#/components/responses/Error429'
+        '503':
+          $ref: '#/components/responses/Error503'
+      parameters:
+      - name: tenant_id
+        in: path
+        required: true
+        schema:
+          type: string
+          minLength: 1
+          format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required:
+              - account_ids
+              properties:
+                account_ids:
+                  type: array
+                  items:
+                    type: string
+                    minLength: 1
+                    format: uuid
+                  minItems: 1
+                  maxItems: 200
+                  uniqueItems: true
+      tags:
+      - 内部协同
+components:
+  securitySchemes:
+    AT:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+    Client:
+      type: http
+      scheme: basic
+    Service:
+      type: mutualTLS
+      description: 证书映射到唯一产品，叠加来源白名单
+    Portal:
+      type: apiKey
+      in: cookie
+      name: __Host-iam
+    CSRF:
+      type: apiKey
+      in: header
+      name: X-CSRF-Token
+  schemas:
+    Error400:
+      type: object
+      additionalProperties: false
+      required:
+      - code
+      - message
+      - request_id
+      properties:
+        code:
+          type: string
+          enum:
+          - INVALID_REQUEST
+          - INVALID_REDIRECT_URI
+          - INVALID_PKCE
+          - INVALID_AUTH_STATE_REQUEST
+        message:
+          type: string
+          minLength: 1
+          description: 可供调用方展示的脱敏提示，业务分支按 code 判断。
+        request_id:
+          type: string
+          minLength: 1
+          description: 用于关联脱敏审计记录的请求标识。
+    Error401:
+      type: object
+      additionalProperties: false
+      required:
+      - code
+      - message
+      - request_id
+      properties:
+        code:
+          type: string
+          enum:
+          - INVALID_CREDENTIALS
+          - INVALID_TOKEN
+          - TOKEN_EXPIRED
+          - SESSION_REVOKED
+          - ACCOUNT_DISABLED
+          - ACCOUNT_VERSION_MISMATCH
+          - TENANT_DISABLED
+          - TENANT_VERSION_MISMATCH
+          - MEMBERSHIP_REVOKED
+          - MEMBERSHIP_VERSION_MISMATCH
+          - ENTITLEMENT_VERSION_MISMATCH
+          - REFRESH_REPLAY_DETECTED
+        message:
+          type: string
+          minLength: 1
+          description: 可供调用方展示的脱敏提示，业务分支按 code 判断。
+        request_id:
+          type: string
+          minLength: 1
+          description: 用于关联脱敏审计记录的请求标识。
+    Error403:
+      type: object
+      additionalProperties: false
+      required:
+      - code
+      - message
+      - request_id
+      properties:
+        code:
+          type: string
+          enum:
+          - PRODUCT_NOT_SUBSCRIBED
+          - NO_AVAILABLE_TENANT
+          - LOCAL_USER_NOT_AUTHORIZED
+          - FORBIDDEN_ADMIN_SCOPE
+          - ACCESS_DENIED
+        message:
+          type: string
+          minLength: 1
+          description: 可供调用方展示的脱敏提示，业务分支按 code 判断。
+        request_id:
+          type: string
+          minLength: 1
+          description: 用于关联脱敏审计记录的请求标识。
+    Error404:
+      type: object
+      additionalProperties: false
+      required:
+      - code
+      - message
+      - request_id
+      properties:
+        code:
+          type: string
+          enum:
+          - AUTH_CONTEXT_NOT_FOUND
+          - NOT_FOUND
+        message:
+          type: string
+          minLength: 1
+          description: 可供调用方展示的脱敏提示，业务分支按 code 判断。
+        request_id:
+          type: string
+          minLength: 1
+          description: 用于关联脱敏审计记录的请求标识。
+    Error409:
+      oneOf:
+      - type: object
+        additionalProperties: false
+        required:
+        - code
+        - message
+        - request_id
+        - binding_ticket
+        - expires_in
+        properties:
+          code:
+            type: string
+            enum:
+            - UNBOUND_EXTERNAL_IDENTITY
+          message:
+            type: string
+            minLength: 1
+            description: 可供调用方展示的脱敏提示，业务分支按 code 判断。
+          request_id:
+            type: string
+            minLength: 1
+            description: 用于关联脱敏审计记录的请求标识。
+          binding_ticket:
+            type: string
+            minLength: 1
+            description: 微信登录未绑定时签发的一次性绑定凭证，5 分钟内有效。
+          expires_in:
+            const: 300
+      - type: object
+        additionalProperties: false
+        required:
+        - code
+        - message
+        - request_id
+        properties:
+          code:
+            type: string
+            enum:
+            - IDENTITY_CONFLICT
+            - RESOURCE_CONFLICT
+          message:
+            type: string
+            minLength: 1
+            description: 可供调用方展示的脱敏提示，业务分支按 code 判断。
+          request_id:
+            type: string
+            minLength: 1
+            description: 用于关联脱敏审计记录的请求标识。
+    Error429:
+      type: object
+      additionalProperties: false
+      required:
+      - code
+      - message
+      - request_id
+      properties:
+        code:
+          type: string
+          enum:
+          - RATE_LIMITED
+        message:
+          type: string
+          minLength: 1
+          description: 可供调用方展示的脱敏提示，业务分支按 code 判断。
+        request_id:
+          type: string
+          minLength: 1
+          description: 用于关联脱敏审计记录的请求标识。
+    Error503:
+      type: object
+      additionalProperties: false
+      required:
+      - code
+      - message
+      - request_id
+      properties:
+        code:
+          type: string
+          enum:
+          - AUTH_STATE_UNAVAILABLE
+        message:
+          type: string
+          minLength: 1
+          description: 可供调用方展示的脱敏提示，业务分支按 code 判断。
+        request_id:
+          type: string
+          minLength: 1
+          description: 用于关联脱敏审计记录的请求标识。
+    Discovery:
+      type: object
+      additionalProperties: true
+      required:
+      - issuer
+      - authorization_endpoint
+      - token_endpoint
+      - jwks_uri
+      - response_types_supported
+      - subject_types_supported
+      - id_token_signing_alg_values_supported
+      properties:
+        issuer:
+          type: string
+          minLength: 1
+          format: uri
+        authorization_endpoint:
+          type: string
+          minLength: 1
+          format: uri
+        token_endpoint:
+          type: string
+          minLength: 1
+          format: uri
+        jwks_uri:
+          type: string
+          minLength: 1
+          format: uri
+        response_types_supported:
+          type: array
+          items:
+            type: string
+            minLength: 1
+            description: 授权端点支持的响应类型。
+        subject_types_supported:
+          type: array
+          items:
+            type: string
+            minLength: 1
+            description: 支持的 OIDC 主体标识类型。
+        id_token_signing_alg_values_supported:
+          type: array
+          items:
+            type: string
+            minLength: 1
+            description: 签发 ID Token 所支持的签名算法。
+    JWKS:
+      type: object
+      additionalProperties: false
+      required:
+      - keys
+      properties:
+        keys:
+          type: array
+          items:
+            type: object
+            propertyNames:
+              not:
+                enum: [d, p, q, dp, dq, qi, oth, k]
+            additionalProperties: true
+            required:
+            - kty
+            - kid
+            - n
+            - e
+            properties:
+              kty:
+                type: string
+                enum:
+                - RSA
+              kid:
+                type: string
+                minLength: 1
+                pattern: '\S'
+                description: 签名密钥的唯一标识。
+              n:
+                type: string
+                minLength: 1
+                not:
+                  pattern: '[^A-Za-z0-9_-]'
+                description: RSA 模数的无填充 Base64urlUInt 编码。
+              e:
+                type: string
+                minLength: 1
+                not:
+                  pattern: '[^A-Za-z0-9_-]'
+                description: RSA 公共指数的无填充 Base64urlUInt 编码。
+          minItems: 1
+    AuthorizationCodeTokens:
+      description: grant_type=authorization_code。三个 Web 入口均须返回 ID Token。
+      type: object
+      required: [id_token]
+      oneOf:
+      - $ref: '#/components/schemas/BusinessWebTokens'
+      - $ref: '#/components/schemas/PlatformAdminTokens'
+      - $ref: '#/components/schemas/TenantAdminTokens'
+    RefreshTokens:
+      description: grant_type=refresh_token。ID Token 可选，沿用原会话入口和租户，禁止自动回退。
+      type: object
+      properties:
+        tenant_fallback:
+          const: false
+      oneOf:
+      - $ref: '#/components/schemas/BusinessWebTokens'
+      - $ref: '#/components/schemas/PlatformAdminTokens'
+      - $ref: '#/components/schemas/TenantAdminTokens'
+    BusinessWebTokens:
+      description: 业务 Web 必须返回实际进入的租户及是否自动回退。
+      allOf:
+      - $ref: '#/components/schemas/WebTokenFields'
+      - type: object
+        required: [tenant_id, tenant_fallback]
+        properties:
+          scope:
+            const: openid
+    PlatformAdminTokens:
+      description: 平台管理不绑定租户，禁止返回两个租户字段。
+      allOf:
+      - $ref: '#/components/schemas/WebTokenFields'
+      - type: object
+        properties:
+          scope:
+            enum: [openid platform, platform openid]
+        not:
+          anyOf:
+          - required: [tenant_id]
+          - required: [tenant_fallback]
+    TenantAdminTokens:
+      description: 租户管理必须返回已确认的租户，禁止返回业务回退标志。
+      allOf:
+      - $ref: '#/components/schemas/WebTokenFields'
+      - type: object
+        required: [tenant_id]
+        properties:
+          scope:
+            enum: [openid tenant, tenant openid]
+        not:
+          required: [tenant_fallback]
+    WebTokenFields:
+      description: Web 兑换和刷新的字段定义。校验完整响应还须使用对应的请求类型和入口 Schema。
+      type: object
+      additionalProperties: false
+      required:
+      - access_token
+      - refresh_token
+      - expires_in
+      - token_type
+      properties:
+        access_token:
+          type: string
+          minLength: 1
+          description: 访问令牌，调用受保护 API 时使用 Bearer 认证。
+        refresh_token:
+          type: string
+          minLength: 1
+          description: 当前会话的刷新凭证，成功刷新后用新值替换旧值，禁止重复提交。
+        expires_in:
+          type: integer
+          minimum: 1
+          maximum: 9007199254740991
+        token_type:
+          type: string
+          enum:
+          - Bearer
+        tenant_id:
+          type: string
+          minLength: 1
+          format: uuid
+        tenant_fallback:
+          type: boolean
+          description: 业务 Web 必填。仅兑换时因历史租户失效而自动改选才为 true，刷新固定为 false。
+        id_token:
+          type: string
+          minLength: 1
+          description: OIDC 授权码兑换必填，刷新可选。兑换时 BFF 验签并校验 nonce，禁止用作 API 访问令牌。
+        scope:
+          type: string
+          minLength: 1
+          description: 可省略。返回时须匹配原授权入口，多个 scope 以空格分隔，顺序不限。
+    BusinessTokens:
+      type: object
+      additionalProperties: false
+      required:
+      - access_token
+      - refresh_token
+      - expires_in
+      - token_type
+      - tenant_id
+      - tenant_fallback
+      properties:
+        access_token:
+          type: string
+          minLength: 1
+          description: 访问令牌，调用受保护 API 时使用 Bearer 认证。
+        refresh_token:
+          type: string
+          minLength: 1
+          description: 当前会话的刷新凭证，成功刷新后用新值替换旧值，禁止重复提交。
+        expires_in:
+          type: integer
+          minimum: 1
+          maximum: 9007199254740991
+        token_type:
+          type: string
+          enum:
+          - Bearer
+        tenant_id:
+          type: string
+          minLength: 1
+          format: uuid
+        tenant_fallback:
+          type: boolean
+          description: 业务会话必填。历史偏好失效回退时为 true，刷新及主动切换为 false
+        scope:
+          type: string
+          minLength: 1
+          description: 本次授予的权限范围，多项以空格分隔。
+    BusinessSessionTokens:
+      description: 刷新业务会话或主动切换租户成功时，租户回退标志固定为 false。
+      allOf:
+      - $ref: '#/components/schemas/BusinessTokens'
+      - type: object
+        properties:
+          tenant_fallback:
+            const: false
+    TenantChoice:
+      type: object
+      additionalProperties: false
+      required:
+      - tenant_id
+      - tenant_name
+      properties:
+        tenant_id:
+          type: string
+          minLength: 1
+          format: uuid
+        tenant_name:
+          type: string
+          minLength: 1
+          maxLength: 100
+          pattern: '\S'
+          description: 租户名称，最多 100 个字符，不能全为空白。
+    Tenant:
+      type: object
+      additionalProperties: false
+      required:
+      - tenant_id
+      - tenant_code
+      - tenant_name
+      - status
+      properties:
+        tenant_id:
+          type: string
+          minLength: 1
+          format: uuid
+        tenant_code:
+          type: string
+          minLength: 1
+          pattern: ^[a-z][a-z0-9_]{0,31}$
+        tenant_name:
+          type: string
+          minLength: 1
+          maxLength: 100
+          pattern: '\S'
+          description: 租户名称，最多 100 个字符，不能全为空白。
+        status:
+          type: string
+          enum:
+          - ACTIVE
+          - DISABLED
+    Account:
+      type: object
+      additionalProperties: false
+      required:
+      - account_id
+      - username
+      - phone_masked
+      - display_name
+      - account_type
+      - platform_role
+      - status
+      - must_change_password
+      properties:
+        account_id:
+          type: string
+          minLength: 1
+          format: uuid
+        username:
+          anyOf:
+          - type: string
+            minLength: 1
+            description: 登录用户名。通过手机号创建的个人账号无需设置此字段。
+          - type: 'null'
+        phone_masked:
+          anyOf:
+          - type: string
+            minLength: 1
+            description: 脱敏手机号，例如 138****1234。无手机号的专用账号返回 null。
+          - type: 'null'
+        display_name:
+          type: string
+          minLength: 1
+          pattern: '\S'
+          description: 全局展示名。个人账号没有姓名时展示脱敏手机号。
+        account_type:
+          type: string
+          enum:
+          - PERSONAL
+          - TENANT_ADMIN
+          - PLATFORM
+        platform_role:
+          anyOf:
+          - type: string
+            enum:
+            - PLATFORM_SUPER_ADMIN
+            - PLATFORM_ADMIN
+            - PLATFORM_AUDITOR
+          - type: 'null'
+        status:
+          type: string
+          enum:
+          - ACTIVE
+          - DISABLED
+        must_change_password:
+          type: boolean
+          description: 是否须本人在 Web 强制改密。初始专用管理员及密码重置后的管理员为 true，普通成员为 false。
+    Member:
+      type: object
+      additionalProperties: false
+      required:
+      - account_id
+      - display_name
+      - phone_masked
+      - member_status
+      properties:
+        account_id:
+          type: string
+          minLength: 1
+          format: uuid
+        display_name:
+          type: string
+          minLength: 1
+          pattern: '\S'
+          description: 优先显示本租户的 member_name，再用全局展示名，无姓名的个人账号显示脱敏手机号。
+        phone_masked:
+          anyOf:
+          - type: string
+            minLength: 1
+            description: 脱敏手机号，例如 138****1234。无手机号的专用账号返回 null。
+          - type: 'null'
+        member_status:
+          type: string
+          enum:
+          - ACTIVE
+          - DISABLED
+          - REMOVED
+    Membership:
+      type: object
+      additionalProperties: false
+      required:
+      - account_id
+      - display_name
+      - phone_masked
+      - member_status
+      - member_name
+      - iam_role
+      - joined_at
+      properties:
+        account_id:
+          type: string
+          minLength: 1
+          format: uuid
+        display_name:
+          type: string
+          minLength: 1
+          pattern: '\S'
+          description: 优先显示本租户的 member_name，再用全局展示名，无姓名的个人账号显示脱敏手机号。
+        phone_masked:
+          anyOf:
+          - type: string
+            minLength: 1
+            description: 脱敏手机号，例如 138****1234。无手机号的专用账号返回 null。
+          - type: 'null'
+        member_status:
+          type: string
+          enum:
+          - ACTIVE
+          - DISABLED
+          - REMOVED
+        member_name:
+          anyOf:
+          - type: string
+            minLength: 1
+            pattern: '\S'
+            description: 本租户内的称呼，未设置时使用全局展示名。
+          - type: 'null'
+        iam_role:
+          type: string
+          enum:
+          - MEMBER
+          - TENANT_ADMIN
+        joined_at:
+          type: integer
+          minimum: 0
+          maximum: 9007199254740991
+    Product:
+      type: object
+      additionalProperties: false
+      required:
+      - product_id
+      - product_code
+      - product_name
+      - status
+      properties:
+        product_id:
+          type: string
+          minLength: 1
+          format: uuid
+        product_code:
+          type: string
+          minLength: 1
+          pattern: ^[A-Z][A-Z0-9_]{0,31}$
+          not:
+            const: IAM_ADMIN
+        product_name:
+          type: string
+          minLength: 1
+          pattern: '\S'
+          description: 业务产品名称。
+        status:
+          type: string
+          enum:
+          - ACTIVE
+          - DISABLED
+    Subscription:
+      type: object
+      additionalProperties: false
+      required:
+      - product_id
+      - status
+      - starts_at
+      - expires_at
+      properties:
+        product_id:
+          type: string
+          minLength: 1
+          format: uuid
+        status:
+          type: string
+          enum:
+          - ACTIVE
+          - DISABLED
+        starts_at:
+          type: integer
+          minimum: 0
+          maximum: 253402300799
+        expires_at:
+          anyOf:
+          - type: integer
+            minimum: 0
+            maximum: 253402300799
+          - type: 'null'
+    BusinessClientId:
+      type: string
+      minLength: 36
+      maxLength: 36
+      pattern: '^cli_[0-9a-f]{12}4[0-9a-f]{3}[89ab][0-9a-f]{15}$'
+      description: IAM 分配的公开标识，cli_ 后接去掉连字符的小写 UUID v4，与 SAS 内部主键独立。
+    ClientId:
+      type: string
+      oneOf:
+      - $ref: '#/components/schemas/BusinessClientId'
+      - const: iam-admin-web
+      description: 业务客户端标识或系统引导时预置的管理端标识。配置、启停和轮换均保持原值。
+    ClientSecret:
+      type: string
+      minLength: 43
+      maxLength: 43
+      pattern: '^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$'
+      description: WEB 登记或轮换时独立生成 32 个安全随机字节，无填充 Base64URL 编码。明文仅展示一次，交由 BFF 保管，IAM 仅存单向哈希。
+    Client:
+      type: object
+      additionalProperties: false
+      oneOf:
+      - properties:
+          client_type:
+            const: WEB
+          redirect_uris:
+            minItems: 1
+            uniqueItems: true
+          wechat_app_id:
+            type: 'null'
+          wechat_app_secret_ref:
+            type: 'null'
+        oneOf:
+        - properties:
+            client_id:
+              const: iam-admin-web
+            product_id:
+              type: 'null'
+        - properties:
+            client_id:
+              $ref: '#/components/schemas/BusinessClientId'
+            product_id:
+              type: string
+              format: uuid
+      - properties:
+          client_id:
+            $ref: '#/components/schemas/BusinessClientId'
+          client_type:
+            const: WECHAT_MINI
+          product_id:
+            type: string
+          wechat_app_id:
+            type: string
+          wechat_app_secret_ref:
+            type: string
+      required:
+      - client_id
+      - client_name
+      - client_type
+      - product_id
+      - status
+      - redirect_uris
+      - wechat_app_id
+      - wechat_app_secret_ref
+      properties:
+        client_id:
+          $ref: '#/components/schemas/ClientId'
+        client_name:
+          type: string
+          minLength: 1
+          maxLength: 200
+          pattern: '\S'
+          description: 客户端显示名称。
+        client_type:
+          type: string
+          enum:
+          - WEB
+          - WECHAT_MINI
+        product_id:
+          anyOf:
+          - type: string
+            minLength: 1
+            format: uuid
+          - type: 'null'
+        status:
+          type: string
+          enum:
+          - ACTIVE
+          - DISABLED
+        redirect_uris:
+          description: 精确回调白名单。按 SAS 写入格式拼接后总长含分隔符最多 1000 个字符，服务端须在写入前校验并保证读回集合完全一致。
+          type: array
+          items:
+            type: string
+            minLength: 1
+            maxLength: 1000
+            format: uri
+        wechat_app_id:
+          anyOf:
+          - type: string
+            minLength: 1
+            pattern: '\S'
+            description: 注册小程序的 AppID。
+          - type: 'null'
+        wechat_app_secret_ref:
+          anyOf:
+          - type: string
+            minLength: 1
+            pattern: '\S'
+            description: 服务端密钥配置的名称或路径，禁止提交或返回明文 AppSecret。
+          - type: 'null'
+    Identity:
+      type: object
+      additionalProperties: false
+      required:
+      - id
+      - provider
+      - app_id
+      - created_at
+      properties:
+        id:
+          type: string
+          minLength: 1
+          format: uuid
+        provider:
+          type: string
+          enum:
+          - WECHAT_MINI
+        app_id:
+          type: string
+          minLength: 1
+          description: 微信绑定所属小程序的 AppID。
+        created_at:
+          type: integer
+          minimum: 0
+          maximum: 9007199254740991
+    Key:
+      type: object
+      additionalProperties: false
+      required:
+      - kid
+      - status
+      - activated_at
+      - verify_until
+      properties:
+        kid:
+          type: string
+          minLength: 1
+          pattern: '\S'
+          description: 签名密钥的唯一标识。
+        status:
+          type: string
+          enum:
+          - ACTIVE
+          - VERIFY_ONLY
+          - RETIRED
+        activated_at:
+          type: integer
+          minimum: 0
+          maximum: 9007199254740991
+        verify_until:
+          anyOf:
+          - type: integer
+            minimum: 0
+            maximum: 9007199254740991
+          - type: 'null'
+    Audit:
+      type: object
+      additionalProperties: false
+      required:
+      - id
+      - request_id
+      - actor_id
+      - tenant_id
+      - action
+      - target
+      - result
+      - summary
+      - created_at
+      properties:
+        id:
+          type: string
+          minLength: 1
+          format: uuid
+        request_id:
+          type: string
+          minLength: 1
+          description: 用于关联脱敏审计记录的请求标识。
+        actor_id:
+          anyOf:
+          - type: string
+            minLength: 1
+            format: uuid
+          - type: 'null'
+        tenant_id:
+          anyOf:
+          - type: string
+            minLength: 1
+            format: uuid
+          - type: 'null'
+        action:
+          type: string
+          minLength: 1
+          description: 审计事件的操作名称。
+        target:
+          type: string
+          minLength: 1
+          description: 操作涉及的目标资源。
+        result:
+          type: string
+          minLength: 1
+          description: 审计事件的操作结果。
+        summary:
+          anyOf:
+          - type: string
+            minLength: 1
+            description: 不含凭证、密钥等敏感信息的审计摘要。
+          - type: 'null'
+        created_at:
+          type: integer
+          minimum: 0
+          maximum: 9007199254740991
+    Guard:
+      type: object
+      additionalProperties: false
+      required:
+      - state_key
+      - operation_id
+      - created_at
+      properties:
+        state_key:
+          type: string
+          minLength: 1
+          description: 需处理的 IAM 授权状态键。
+        operation_id:
+          type: string
+          minLength: 1
+          format: uuid
+        created_at:
+          type: integer
+          minimum: 0
+          maximum: 9007199254740991
+    Outbox:
+      type: object
+      additionalProperties: false
+      required:
+      - state_key
+      - guard_id
+      - retry_count
+      - next_retry_at
+      - last_error
+      properties:
+        state_key:
+          type: string
+          minLength: 1
+          description: 需处理的 IAM 授权状态键。
+        guard_id:
+          anyOf:
+          - type: string
+            minLength: 1
+            format: uuid
+          - type: 'null'
+        retry_count:
+          type: integer
+          minimum: 0
+          maximum: 9007199254740991
+        next_retry_at:
+          type: integer
+          minimum: 0
+          maximum: 9007199254740991
+        last_error:
+          anyOf:
+          - type: string
+            minLength: 1
+            description: 最近一次补偿失败的脱敏原因。
+          - type: 'null'
+    AccountState:
+      oneOf:
+      - type: object
+        additionalProperties: false
+        required:
+        - status
+        - version
+        properties:
+          status:
+            type: string
+            enum:
+            - ACTIVE
+            - DISABLED
+          version:
+            type: integer
+            minimum: 1
+            maximum: 9007199254740991
+      - type: object
+        additionalProperties: false
+        required:
+        - status
+        - operationId
+        properties:
+          status:
+            type: string
+            enum:
+            - BLOCKED
+          operationId:
+            type: string
+            minLength: 1
+            format: uuid
+    TenantState:
+      oneOf:
+      - type: object
+        additionalProperties: false
+        required:
+        - status
+        - version
+        properties:
+          status:
+            type: string
+            enum:
+            - ACTIVE
+            - DISABLED
+          version:
+            type: integer
+            minimum: 1
+            maximum: 9007199254740991
+      - type: object
+        additionalProperties: false
+        required:
+        - status
+        - operationId
+        properties:
+          status:
+            type: string
+            enum:
+            - BLOCKED
+          operationId:
+            type: string
+            minLength: 1
+            format: uuid
+    MembershipState:
+      oneOf:
+      - type: object
+        additionalProperties: false
+        required:
+        - status
+        - version
+        properties:
+          status:
+            type: string
+            enum:
+            - ACTIVE
+            - DISABLED
+            - REMOVED
+          version:
+            type: integer
+            minimum: 1
+            maximum: 9007199254740991
+      - type: object
+        additionalProperties: false
+        required:
+        - status
+        - operationId
+        properties:
+          status:
+            type: string
+            enum:
+            - BLOCKED
+          operationId:
+            type: string
+            minLength: 1
+            format: uuid
+    EntitlementState:
+      oneOf:
+      - type: object
+        additionalProperties: false
+        required:
+        - status
+        - version
+        - startsAt
+        - expiresAt
+        properties:
+          status:
+            type: string
+            enum:
+            - ACTIVE
+            - DISABLED
+          version:
+            type: integer
+            minimum: 1
+            maximum: 9007199254740991
+          startsAt:
+            type: integer
+            minimum: 0
+            maximum: 253402300799
+          expiresAt:
+            anyOf:
+            - type: integer
+              minimum: 0
+              maximum: 253402300799
+            - type: 'null'
+      - type: object
+        additionalProperties: false
+        required:
+        - status
+        - operationId
+        properties:
+          status:
+            type: string
+            enum:
+            - BLOCKED
+          operationId:
+            type: string
+            minLength: 1
+            format: uuid
+    SessionState:
+      type: object
+      additionalProperties: false
+      required:
+      - status
+      - idleExpiresAt
+      - absoluteExpiresAt
+      properties:
+        status:
+          type: string
+          enum:
+          - ACTIVE
+          - REVOKED
+        idleExpiresAt:
+          type: integer
+          minimum: 0
+          maximum: 9007199254740991
+        absoluteExpiresAt:
+          type: integer
+          minimum: 0
+          maximum: 9007199254740991
+    AuthState:
+      type: object
+      additionalProperties: false
+      required:
+      - account
+      - tenant
+      - membership
+      - entitlement
+      - session
+      properties:
+        account:
+          $ref: '#/components/schemas/AccountState'
+        tenant:
+          $ref: '#/components/schemas/TenantState'
+        membership:
+          $ref: '#/components/schemas/MembershipState'
+        entitlement:
+          $ref: '#/components/schemas/EntitlementState'
+        session:
+          $ref: '#/components/schemas/SessionState'
+    ActiveMember:
+      description: 有效成员检索仅返回有效账号下未移除的 ACTIVE 成员。
+      allOf:
+      - $ref: '#/components/schemas/Member'
+      - type: object
+        properties:
+          member_status:
+            type: string
+            const: ACTIVE
+  responses:
+    Error400:
+      description: INVALID_REQUEST INVALID_REDIRECT_URI INVALID_PKCE INVALID_AUTH_STATE_REQUEST
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error400'
+    Error401:
+      description: INVALID_CREDENTIALS INVALID_TOKEN TOKEN_EXPIRED SESSION_REVOKED ACCOUNT_DISABLED ACCOUNT_VERSION_MISMATCH
+        TENANT_DISABLED TENANT_VERSION_MISMATCH MEMBERSHIP_REVOKED MEMBERSHIP_VERSION_MISMATCH ENTITLEMENT_VERSION_MISMATCH
+        REFRESH_REPLAY_DETECTED
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error401'
+    Error403:
+      description: PRODUCT_NOT_SUBSCRIBED NO_AVAILABLE_TENANT LOCAL_USER_NOT_AUTHORIZED FORBIDDEN_ADMIN_SCOPE ACCESS_DENIED
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error403'
+    Error404:
+      description: AUTH_CONTEXT_NOT_FOUND NOT_FOUND
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error404'
+    Error409:
+      description: UNBOUND_EXTERNAL_IDENTITY IDENTITY_CONFLICT RESOURCE_CONFLICT
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error409'
+    Error429:
+      description: RATE_LIMITED
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error429'
+      headers:
+        Retry-After:
+          required: true
+          description: 等待秒数
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 9007199254740991
+    Error503:
+      description: AUTH_STATE_UNAVAILABLE
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error503'

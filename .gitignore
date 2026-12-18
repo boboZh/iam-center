@@ -7,3 +7,6 @@
 *.pem
 *.key
 server/target/
+
+/deploy/redis/users.acl
+/deploy/redis/users.acl.applied.sha256

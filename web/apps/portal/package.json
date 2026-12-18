@@ -1,0 +1,16 @@
+{
+  "name": "@iam/portal",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "typecheck": "vue-tsc --noEmit",
+    "build": "npm run typecheck && vite build",
+    "preview": "vite preview"
+  },
+  "dependencies": {
+    "@iam/shared": "*",
+    "vue": "^3.5.25",
+    "vue-router": "^4.6.4"
+  }
+}

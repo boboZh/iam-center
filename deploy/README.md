@@ -4,7 +4,7 @@
 
 ## HTTPS 双入口
 
-以下命令以 Docker Desktop、本机 8080 端口的 Spring Boot 和 OpenSSL 3 为例。先准备两个前端构建目录 `web/apps/portal/dist` 和 `web/apps/admin/dist`，分别包含自己的 `index.html`。阶段 1.3 前静态页面尚不可用。只在首次本地调试时生成自签证书。
+以下命令以 Docker Desktop、本机 8080 端口的 Spring Boot 和 OpenSSL 3 为例。先准备两个前端构建目录 `web/apps/portal/dist` 和 `web/apps/admin/dist`，分别包含自己的 `index.html`。在仓库根目录运行 `cd web && npm ci && npm run build` 后返回根目录，详见 [前端说明](../web/README.md)。只在首次本地调试时生成自签证书。
 
 ```sh
 mkdir -p deploy/tls

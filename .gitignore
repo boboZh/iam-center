@@ -12,3 +12,8 @@ server/target/
 /deploy/tls/
 !/deploy/.env.example
 !/deploy/clients/*/.env.example
+
+/web/node_modules/
+/web/**/node_modules/
+/web/apps/*/dist/
+!/web/apps/*/.env.example

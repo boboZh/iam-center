@@ -1,0 +1,20 @@
+{
+  "name": "iam-web",
+  "private": true,
+  "workspaces": ["apps/*", "packages/*"],
+  "engines": { "node": ">=22.12" },
+  "scripts": {
+    "dev:portal": "npm run dev -w @iam/portal",
+    "dev:admin": "npm run dev -w @iam/admin",
+    "build:portal": "npm run build -w @iam/portal",
+    "build:admin": "npm run build -w @iam/admin",
+    "build": "npm run build --workspaces --if-present",
+    "typecheck": "npm run typecheck --workspaces --if-present"
+  },
+  "devDependencies": {
+    "@vitejs/plugin-vue": "^6.0.2",
+    "typescript": "~5.9.3",
+    "vite": "^7.3.1",
+    "vue-tsc": "^3.2.2"
+  }
+}

@@ -122,7 +122,7 @@ iam-center/
 
 **目标**：建立可运行的前后端骨架、测试基座与安全工程纪律（统一时钟、独立事务审计基座、脱敏、容器化环境）。
 
-- [ ] **1.1 后端基础骨架（**`server/`**）**
+- [x] **1.1 后端基础骨架（**`server/`**）**
   - 初始化单模块分包 Maven 工程（Java 21 LTS + Spring Boot 3.4.x + SAS + MyBatis + PostgreSQL + Flyway + Spring Data Redis + Springdoc OpenAPI 3 + Actuator/Micrometer）。
   - 落地 `common/`：统一响应体、与 POC 验证报告对齐的稳定错误码枚举、全局异常处理器、输入归一化工具（`username` 小写归一化且禁纯 11 位数字、`tenant_code` 小写正则校验、`phone` 标准化）、日志脱敏器（严禁输出密码、完整 JWT、RT、授权码、客户端密钥、微信凭证）。
   - 业务客户端的公开标识由 IAM 分配，管理端固定使用 `iam-admin-web`。配置模板区分公开标识和仅供 BFF 使用的密钥，生成规则见任务 2.5。

@@ -9,3 +9,6 @@ server/target/
 
 /deploy/redis/users.acl
 /deploy/redis/users.acl.applied.sha256
+/deploy/tls/
+!/deploy/.env.example
+!/deploy/clients/*/.env.example

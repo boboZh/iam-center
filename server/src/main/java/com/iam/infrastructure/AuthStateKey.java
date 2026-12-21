@@ -59,6 +59,7 @@ public record AuthStateKey(String value) {
                     JOIN iam_account_tenant ON account_id = split_part(k.name, ':', 3)::uuid
                         AND tenant_id = split_part(k.name, ':', 4)::uuid
                     """;
+            // 读方按 [startsAt, expiresAt) 判定生效时间，跨越边界无需重新发布。
             case "entitlement" -> """
                     SELECT k.name, json_build_object(
                         'status', CASE WHEN p.status = 'DISABLED' THEN 'DISABLED' ELSE s.status END,

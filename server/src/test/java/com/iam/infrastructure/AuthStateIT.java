@@ -14,6 +14,9 @@ import com.iam.support.ContainerIntegrationTest;
 import com.iam.token.AuthStateService;
 import com.zaxxer.hikari.HikariDataSource;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.skyscreamer.jsonassert.JSONAssert;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.data.redis.RedisConnectionFailureException;
 import org.springframework.data.redis.core.StringRedisTemplate;
@@ -94,7 +97,7 @@ class AuthStateIT extends ContainerIntegrationTest {
     }
 
     @Test
-    void publishesAllGuardedKeysInOneChange() {
+    void publishesAllGuardedKeysInOneChange() throws Exception {
         var tenant = tenant();
         UUID tenantId = UUID.fromString(tenant.value().substring("iam:tenant:".length()));
         UUID accountId = jdbc.queryForObject("SELECT account_id FROM iam_account LIMIT 1", UUID.class);
@@ -117,7 +120,52 @@ class AuthStateIT extends ContainerIntegrationTest {
             assertRows(key, 0, 0);
             assertThat(redis.opsForValue().get(key.value())).contains("ACTIVE", "version");
         }
-        assertThat(redis.opsForValue().get(subscription.value())).contains("4102444800", "expiresAt", "null");
+        JSONAssert.assertEquals("""
+                {"status":"ACTIVE","version":1,"startsAt":4102444800,"expiresAt":null}
+                """, redis.opsForValue().get(subscription.value()), true);
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+            "ACTIVE,   ACTIVE,   4102444800, 4102448400, ACTIVE",
+            "ACTIVE,   ACTIVE,   0,          3600,       ACTIVE",
+            "ACTIVE,   DISABLED, 4102444800, 4102448400, DISABLED",
+            "DISABLED, ACTIVE,   4102444800, 4102448400, DISABLED"
+    })
+    void publishesSubscriptionWindowIndependentlyOfCurrentTime(
+            String productStatus, String subscriptionStatus, long start, long end, String expectedStatus)
+            throws Exception {
+        UUID tenantId = UUID.fromString(tenant().value().substring("iam:tenant:".length()));
+        UUID productId = UUID.randomUUID();
+        String code = "P" + productId.toString().substring(0, 8).toUpperCase();
+        jdbc.update("""
+                INSERT INTO iam_product(id, product_code, product_name, status)
+                VALUES (?, ?, 'test', ?::iam_status)
+                """, productId, code, productStatus);
+        var key = new AuthStateKey("iam:entitlement:" + tenantId + ":" + code);
+        redis.opsForValue().set(key.value(), """
+                {"status":"ACTIVE","version":6,"startsAt":0,"expiresAt":null}
+                """, Duration.ofDays(7));
+
+        var result = service.change(List.of(key), () -> {}, () -> {
+            UUID operation = jdbc.queryForObject("SELECT operation_id FROM iam_auth_state_guard WHERE state_key=?",
+                    UUID.class, key.value());
+            assertThatCode(() -> JSONAssert.assertEquals("""
+                    {"status":"BLOCKED","operationId":"%s"}
+                    """.formatted(operation), redis.opsForValue().get(key.value()), true)).doesNotThrowAnyException();
+            assertThat(redis.getExpire(key.value())).isEqualTo(-1);
+            jdbc.update("""
+                    INSERT INTO iam_tenant_subscription(tenant_id, product_id, status, entitlement_version,
+                                                        starts_at, expires_at)
+                    VALUES (?, ?, ?::iam_status, 7, to_timestamp(?), to_timestamp(?))
+                    """, tenantId, productId, subscriptionStatus, start, end);
+        });
+
+        assertThat(result).isEqualTo(AuthStateService.Result.PUBLISHED);
+        JSONAssert.assertEquals("""
+                {"status":"%s","version":7,"startsAt":%d,"expiresAt":%d}
+                """.formatted(expectedStatus, start, end), redis.opsForValue().get(key.value()), true);
+        assertThat(redis.getExpire(key.value())).isPositive();
     }
 
     @Test

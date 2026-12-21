@@ -116,10 +116,11 @@ public class AuthStateService {
             validate.run();
             mutate.run();
             jdbc.update("""
-                    INSERT INTO iam_auth_state_outbox(state_key, guard_id)
-                    SELECT k.name, ? FROM unnest(?::text[]) AS k(name)
+                    INSERT INTO iam_auth_state_outbox(state_key, guard_id, next_retry_at)
+                    SELECT k.name, ?, clock_timestamp() + interval '2 seconds' FROM unnest(?::text[]) AS k(name)
                     ON CONFLICT (state_key) DO UPDATE SET guard_id = excluded.guard_id,
-                        retry_count = 0, next_retry_at = now(), last_error = NULL, updated_at = now()
+                        retry_count = 0, next_retry_at = excluded.next_retry_at, last_error = NULL,
+                        created_at = excluded.created_at, updated_at = clock_timestamp()
                     """, operation, new SqlArrayValue("text", ordered.toArray()));
         });
 

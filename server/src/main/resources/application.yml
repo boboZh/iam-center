@@ -1,6 +1,10 @@
 spring:
   application:
     name: iam-center
+  task:
+    scheduling:
+      pool:
+        size: 3
   datasource:
     url: ${DB_URL:jdbc:postgresql://localhost:5432/iam_center}
     username: ${DB_USERNAME:iam}

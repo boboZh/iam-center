@@ -15,7 +15,7 @@ import org.testcontainers.junit.jupiter.Testcontainers;
 @Testcontainers
 // Each subclass restarts the containers and gets new mapped ports.
 @DirtiesContext
-@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
+@SpringBootTest(properties = "iam.outbox.retry-delay=PT1H", webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
 public abstract class ContainerIntegrationTest {
 
     protected static final String IAM_BOOTSTRAP_ADMIN_PASSWORD = randomCredential();

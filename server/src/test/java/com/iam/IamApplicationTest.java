@@ -21,6 +21,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 @SpringBootTest(properties = {
         "spring.flyway.enabled=false",
+        "iam.outbox.retry-delay=PT1H",
         "spring.security.oauth2.authorizationserver.client.test.registration.client-id=test",
         "spring.security.oauth2.authorizationserver.client.test.registration.client-authentication-methods=none",
         "spring.security.oauth2.authorizationserver.client.test.registration.authorization-grant-types=authorization_code",

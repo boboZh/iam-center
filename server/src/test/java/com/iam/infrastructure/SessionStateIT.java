@@ -7,6 +7,7 @@ import java.util.concurrent.CompletableFuture;
 
 import com.iam.support.ContainerIntegrationTest;
 import com.iam.token.AuthStateService;
+import com.iam.token.OutboxOperations;
 import org.junit.jupiter.api.Test;
 import org.skyscreamer.jsonassert.JSONAssert;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -20,6 +21,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 @TestPropertySource(properties = "iam.refresh-session.archive-cron=-")
 class SessionStateIT extends ContainerIntegrationTest {
     @Autowired AuthStateService service;
+    @Autowired OutboxOperations outbox;
     @Autowired AuthStateCache cache;
     @Autowired RefreshSessionArchive archive;
     @Autowired JdbcTemplate jdbc;
@@ -136,6 +138,19 @@ class SessionStateIT extends ContainerIntegrationTest {
         transaction.executeWithoutResult(status -> new RefreshSessionArchive(paused).archiveExpired());
         assertThat(jdbc.queryForList("SELECT session_id FROM iam_refresh_session", UUID.class))
                 .contains(pending).doesNotContain(first);
+    }
+
+    @Test
+    void retryReadsLatestRevocationAndRestoresTtl() {
+        UUID id = session(600, 7200);
+        String key = "iam:session:state:" + id;
+        assertThat(service.publishSession(id)).isTrue();
+        jdbc.update("INSERT INTO iam_auth_state_outbox(state_key) VALUES (?)", key);
+        revoke(id);
+        outbox.retry(key);
+        assertThat(redis.opsForValue().get(key)).contains("REVOKED");
+        assertThat(redis.getExpire(key)).isBetween(1L, 3600L);
+        assertThat(jdbc.queryForList("SELECT state_key FROM iam_auth_state_outbox", String.class)).doesNotContain(key);
     }
 
     private UUID session(int idle, int absolute) {

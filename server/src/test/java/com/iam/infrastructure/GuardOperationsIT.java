@@ -1,5 +1,6 @@
 package com.iam.infrastructure;
 
+import java.net.URI;
 import java.time.Clock;
 import java.util.Date;
 import java.util.List;
@@ -53,6 +54,22 @@ class GuardOperationsIT extends ContainerIntegrationTest {
         jdbc.update("DELETE FROM iam_auth_state_guard");
         jdbc.update("INSERT INTO iam_tenant(tenant_id,tenant_code,tenant_name) VALUES (?,?,'test')",
                 id, "t" + id.toString().substring(0, 8));
+    }
+
+    @Test
+    void rejectedRequestsAreAuditedByApplicationPath() throws Exception {
+        String count = "SELECT count(*) FROM iam_audit_log WHERE action=? AND target=? AND result='FAILURE'";
+        long outbox = jdbc.queryForObject(count, Long.class, "OUTBOX_LIST", "iam_auth_state_outbox");
+        long guards = jdbc.queryForObject(count, Long.class, "GUARD_LIST", "iam_auth_state_guard");
+
+        mvc.perform(get(URI.create("/api/admin/auth-state/%6Futbox"))).andExpect(status().isUnauthorized());
+        assertThat(jdbc.queryForObject(count, Long.class, "OUTBOX_LIST", "iam_auth_state_outbox"))
+                .isEqualTo(outbox + 1);
+
+        String context = "/auth-state/outbox";
+        mvc.perform(get(context + PATH).contextPath(context)).andExpect(status().isUnauthorized());
+        assertThat(jdbc.queryForObject(count, Long.class, "GUARD_LIST", "iam_auth_state_guard"))
+                .isEqualTo(guards + 1);
     }
 
     @Test
@@ -260,6 +277,7 @@ class GuardOperationsIT extends ContainerIntegrationTest {
                 AND result='SUCCESS' AND summary LIKE ? AND target='iam:tenant:' || tenant_id::text
                 """, String.class, actor, "%" + operation + "%")).containsExactlyInAnyOrder(key.value(), secondKey);
 
+        checkOutbox(bearer);
         checkNonCanonicalOperation(bearer);
         jdbc.update("UPDATE iam_account SET account_token_version=2 WHERE account_id=?", actor);
         mvc.perform(get(PATH).header("Authorization", bearer)).andExpect(status().isUnauthorized())
@@ -350,6 +368,24 @@ class GuardOperationsIT extends ContainerIntegrationTest {
 
     private String token(UUID actor, UUID sid, UUID tenant, int remaining, boolean business) throws Exception {
         return token(actor, sid, tenant, remaining, business, payload -> {});
+    }
+
+    private void checkOutbox(String bearer) throws Exception {
+        String path = "/api/admin/auth-state/outbox";
+        String json = "{\"state_key\":\"" + key.value() + "\"}";
+        jdbc.update("INSERT INTO iam_auth_state_outbox(state_key,retry_count) VALUES (?,12)", key.value());
+        mvc.perform(get(path)).andExpect(status().isUnauthorized());
+        mvc.perform(get(path).header("Authorization", bearer)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.items[0].retry_count").value(12));
+        mvc.perform(post(path + "/retry").header("Authorization", bearer).contentType("application/json")
+                .content(json.replace("iam:tenant:", "invalid:"))).andExpect(status().isBadRequest());
+        mvc.perform(post(path + "/retry").header("Authorization", bearer).contentType("application/json")
+                .content(json)).andExpect(status().isNoContent());
+        mvc.perform(post(path + "/retry").header("Authorization", bearer).contentType("application/json")
+                .content(json)).andExpect(status().isNotFound());
+        assertThat(jdbc.queryForList("""
+                SELECT result FROM iam_audit_log WHERE action='OUTBOX_RETRY' AND target=? AND tenant_id=?
+                """, String.class, key.value(), id)).containsExactlyInAnyOrder("SUCCESS", "FAILURE");
     }
 
     private void checkNonCanonicalOperation(String bearer) throws Exception {

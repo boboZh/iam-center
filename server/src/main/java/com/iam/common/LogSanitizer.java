@@ -14,6 +14,8 @@ import ch.qos.logback.classic.spi.StackTraceElementProxy;
 public final class LogSanitizer extends ClassicConverter {
     public record GuardAlert(long count, long oldestSeconds) {}
 
+    public record OutboxAlert(long backlog, long deadLetters, long oldestSeconds) {}
+
     @Override
     public String convert(ILoggingEvent event) {
         StringBuilder output = new StringBuilder();
@@ -23,6 +25,10 @@ public final class LogSanitizer extends ClassicConverter {
                     output.append(" id=").append(id);
                 } else if (value instanceof GuardAlert alert) {
                     output.append(" overdueGuards=").append(alert.count())
+                            .append(" oldestSeconds=").append(alert.oldestSeconds());
+                } else if (value instanceof OutboxAlert alert) {
+                    output.append(" outboxBacklog=").append(alert.backlog())
+                            .append(" deadLetters=").append(alert.deadLetters())
                             .append(" oldestSeconds=").append(alert.oldestSeconds());
                 } else if (value instanceof ErrorCode code) {
                     output.append(" code=").append(code.name());

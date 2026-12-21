@@ -29,8 +29,10 @@ import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.TransactionException;
 import org.springframework.transaction.support.TransactionTemplate;
+import org.springframework.security.web.servlet.util.matcher.MvcRequestMatcher;
 import org.springframework.web.filter.OncePerRequestFilter;
 import org.springframework.web.servlet.HandlerExceptionResolver;
+import org.springframework.web.servlet.handler.HandlerMappingIntrospector;
 
 // 在 Boot 默认链注册后追加专用链，保留 OIDC、Actuator 和其他路径的默认保护。
 @AutoConfiguration(after = {SecurityAutoConfiguration.class, ManagementWebSecurityAutoConfiguration.class})
@@ -39,10 +41,13 @@ public class GuardSecurity {
     @Order(1)
     SecurityFilterChain guardChain(HttpSecurity http, PlatformAccess access, JdbcTemplate jdbc,
             PlatformTransactionManager transactions,
+            @Qualifier("mvcHandlerMappingIntrospector") HandlerMappingIntrospector mappings,
             @Qualifier("handlerExceptionResolver") HandlerExceptionResolver errors) throws Exception {
+        var outboxRoute = new MvcRequestMatcher(mappings, "/api/admin/auth-state/outbox/**");
         var audit = new TransactionTemplate(transactions);
         audit.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
-        return http.securityMatcher("/api/admin/auth-state/guards", "/api/admin/auth-state/guards/**")
+        return http.securityMatcher("/api/admin/auth-state/guards", "/api/admin/auth-state/guards/**",
+                        "/api/admin/auth-state/outbox", "/api/admin/auth-state/outbox/**")
                 .sessionManagement(session -> session.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
                 .csrf(csrf -> csrf.disable())
                 .authorizeHttpRequests(auth -> auth.anyRequest().authenticated())
@@ -50,6 +55,8 @@ public class GuardSecurity {
                     @Override
                     protected void doFilterInternal(HttpServletRequest request, HttpServletResponse response,
                                                     FilterChain chain) throws IOException, ServletException {
+                        // 鉴权失败也要按 MVC 应用内路径审计，避免上下文前缀和路径编码干扰。
+                        boolean outbox = outboxRoute.matches(request);
                         PlatformAccess.Identity session = null;
                         try {
                             session = access.verifyToken(request.getHeader("Authorization"));
@@ -65,7 +72,7 @@ public class GuardSecurity {
                         } finally {
                             var identity = session;
                             try {
-                                audit.executeWithoutResult(status -> writeAudit(jdbc, request, response, identity));
+                                audit.executeWithoutResult(status -> writeAudit(jdbc, request, response, identity, outbox));
                             } catch (DataAccessException | TransactionException ex) {
                                 logger.error("Guard audit unavailable", ex);
                             }
@@ -75,14 +82,20 @@ public class GuardSecurity {
     }
 
     private static void writeAudit(JdbcTemplate jdbc, HttpServletRequest request, HttpServletResponse response,
-                                   PlatformAccess.Identity identity) {
+                                   PlatformAccess.Identity identity, boolean outbox) {
         var recovery = (GuardController.Recovery) request.getAttribute(GuardController.RECOVERY);
         UUID actor = identity == null ? null : identity.actor();
         UUID tenant = identity == null ? null : identity.tenant();
-        String target = "iam_auth_state_guard";
+        boolean post = "POST".equals(request.getMethod());
+        String action = outbox ? (post ? "OUTBOX_RETRY" : "OUTBOX_LIST") : (post ? "GUARD_RECOVER" : "GUARD_LIST");
+        String target = outbox ? "iam_auth_state_outbox" : "iam_auth_state_guard";
+        if (request.getAttribute(GuardController.RETRY) instanceof String name) {
+            target = name;
+            tenant = GuardController.tenantId(name);
+        }
         String summary = null;
         if (recovery != null) {
-            tenant = recovery.tenantId();
+            tenant = GuardController.tenantId(recovery.key().value());
             target = recovery.key().value();
             summary = "operation_id=" + recovery.operation();
         }
@@ -90,7 +103,7 @@ public class GuardSecurity {
                 INSERT INTO iam_audit_log(request_id, actor_id, tenant_id, action, target, result, ip, device_info, summary)
                 VALUES (?, ?, ?, ?, ?, ?, ?::inet, ?, ?)
                 """, GlobalExceptionHandler.requestId(request).toString(), actor, tenant,
-                "POST".equals(request.getMethod()) ? "GUARD_RECOVER" : "GUARD_LIST", target,
+                action, target,
                 response.getStatus() < 300 ? "SUCCESS" : "FAILURE", request.getRemoteAddr(),
                 deviceInfo(request.getHeader("User-Agent")), summary);
     }

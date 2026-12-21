@@ -1,6 +1,8 @@
 package com.iam.infrastructure;
 
+import java.time.Duration;
 import java.util.Map;
+import java.util.UUID;
 
 import com.iam.support.ContainerIntegrationTest;
 import org.apache.ibatis.annotations.Mapper;
@@ -12,9 +14,30 @@ import org.springframework.boot.actuate.health.Status;
 import org.springframework.boot.test.web.client.TestRestTemplate;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.http.HttpStatus;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.test.context.TestPropertySource;
+
+import static org.awaitility.Awaitility.await;
 import static org.assertj.core.api.Assertions.assertThat;
 
+@TestPropertySource(properties = "iam.outbox.retry-delay=PT0.2S")
 class InfrastructureIT extends ContainerIntegrationTest {
+
+    @Test
+    void scheduledRetryRestoresMissingCacheAndClearsOnlyCommittedGuard(
+            @Autowired JdbcTemplate jdbc, @Autowired StringRedisTemplate redis) {
+        String key = jdbc.queryForObject("SELECT 'iam:account:ver:' || account_id FROM iam_account LIMIT 1", String.class);
+        UUID operation = UUID.randomUUID();
+        jdbc.update("INSERT INTO iam_auth_state_guard(state_key,operation_id) VALUES (?,?)", key, operation);
+        jdbc.update("INSERT INTO iam_auth_state_outbox(state_key,guard_id) VALUES (?,?)", key, operation);
+        await().atMost(Duration.ofSeconds(5)).untilAsserted(() -> {
+            assertThat(redis.opsForValue().get(key)).contains("ACTIVE");
+            assertThat(jdbc.queryForObject("SELECT count(*) FROM iam_auth_state_outbox WHERE state_key=?",
+                    Long.class, key)).isZero();
+            assertThat(jdbc.queryForObject("SELECT count(*) FROM iam_auth_state_guard WHERE state_key=?",
+                    Long.class, key)).isZero();
+        });
+    }
 
     @Mapper
     interface MigrationMapper {

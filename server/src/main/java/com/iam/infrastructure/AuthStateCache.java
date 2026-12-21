@@ -86,12 +86,13 @@ public class AuthStateCache {
             if current then
                 local state = cjson.decode(current)
                 if state.status == 'BLOCKED' then
-                    if state.operationId ~= ARGV[2] then return 0 end
+                    if ARGV[2] == '' or state.operationId ~= ARGV[2] then return 0 end
                 elseif ARGV[5] == 'absent' or not state.version or state.version > cjson.decode(ARGV[3]).version then
                     return 0
                 end
             end
-            redis.call('DEL', KEYS[2], KEYS[3], KEYS[4])
+            redis.call('DEL', KEYS[2], KEYS[3])
+            if ARGV[2] ~= '' then redis.call('DEL', KEYS[4]) end
             if ARGV[5] == 'absent' then
                 redis.call('DEL', KEYS[1])
             else
@@ -146,10 +147,18 @@ public class AuthStateCache {
     }
 
     public boolean recover(AuthStateKey key, UUID operation, Supplier<String> claimAndRead) {
-        var keys = guardKeys(key.value(), operation);
+        return recoverState(operation.toString(), guardKeys(key.value(), operation), claimAndRead);
+    }
+
+    /** 无 guard 的补偿只允许更新普通状态，不能释放任何 BLOCKED 或撤销写入许可。 */
+    public boolean republish(AuthStateKey key, Supplier<String> readSnapshot) {
+        return recoverState("", stateKeys(key.value()), readSnapshot);
+    }
+
+    private boolean recoverState(String owner, List<String> keys, Supplier<String> claimAndRead) {
         String marker = beginRead(keys.get(2));
         String snapshot = claimAndRead.get();
-        return Long.valueOf(1).equals(redis.execute(RECOVER, keys, marker, operation.toString(),
+        return Long.valueOf(1).equals(redis.execute(RECOVER, keys, marker, owner,
                 snapshot, Long.toString(STATE_TTL.toSeconds()),
                 ABSENT_BEFORE_AND_AFTER.equals(snapshot) ? "absent" : "publish"));
     }

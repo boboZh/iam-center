@@ -133,3 +133,12 @@ V5 给 `iam_auth_state_guard` 增加 `recovering`。V6 增加可空的 `existed_
 - 配置 `IAM_ISSUER`（`iam.issuer`）为签发方的固定地址，未配置则拒绝请求。接口仅接受平台管理员或超级管理员的 IAM_ADMIN Bearer AT，实时检查账号、版本、平台会话和保护记录。审计动作是 `GUARD_LIST` 和 `GUARD_RECOVER`。
 - `GET /api/admin/auth-state/guards?page=1&size=20` 仅列出超时记录，按创建时间和键排序。逐条将返回的 `state_key`、`operation_id` 作为 JSON 对象提交到 `POST /api/admin/auth-state/guards/recover`。同一次操作涉及多个键时每个键分别恢复。
 - 204 表示已按数据库快照恢复并清理同一操作的记录。首次创建回滚时，仅在原先和当前都无权威行、无待发布记录且缓存缺键或为同主保护时，才撤销写入许可并恢复为缺键，此后可重新创建。404 时重新查列表，若保护仍在，核实权威业务行是否缺失。409 时核对操作归属、超时时间、Redis 保护和版本。503 时检查数据库、Redis，恢复依赖后可用原参数重试。禁止直接删保护键或重放业务变更。
+
+## Outbox 自动补偿与告警
+
+授权变更提交后先直写 Redis。写入 Outbox 时预留 2 秒给直写，补偿任务按 `iam.outbox.retry-delay`（默认 `PT1S`）间隔轮询，每轮最多处理 64 条。多实例用 PostgreSQL `SKIP LOCKED` 逐条领取，领取后即释放连接。进程中断后 30 秒可再次领取。新任务覆盖同键旧任务时须更新 `updated_at`、重置失败次数和错误，防止旧任务清理新记录。
+
+- 补偿按最新权威行发布。保护键核对操作号，普通回填不得覆盖 BLOCKED，会话复用撤销和 TTL 规则。失败只保存错误码，依次等待 1、2、4、8 秒，按两倍增长至最多 300 秒。
+- `retry_count >= iam.outbox.max-attempts`（默认 12）视为死信。停止自动领取，保留原记录和保护，手动失败仍保留。各实例应使用相同阈值，调高阈值会使符合条件的死信重新参与调度。
+- 每隔 `iam.outbox.scan-delay`（默认 `PT1M`）更新 Actuator 的 `iam.auth.state.outbox.backlog`（含死信的总量）、`iam.auth.state.outbox.dead.letters`（死信量）和 `iam.auth.state.outbox.oldest.seconds`（最老记录年龄）。存在死信、总量达到 `iam.outbox.backlog-limit`（默认 100）或年龄达到 `iam.outbox.age-limit-seconds`（默认 60）时输出脱敏 WARN。多实例取最大值。
+- 使用与 guard 运维相同的平台管理凭证，调用 `GET /api/admin/auth-state/outbox?page=1&size=20` 查询，按创建时间和键排序。`next_retry_at` 是 Unix 秒，死信不按此时间自动执行。修复依赖或排查状态冲突后，将单个 `{"state_key":"…"}` 提交至 `POST /api/admin/auth-state/outbox/retry`，立即重试。204 表示完成，404 时检查任务和权威行，409 时检查保护归属或并发更新，503 时检查依赖。审计动作是 `OUTBOX_LIST` 和 `OUTBOX_RETRY`。

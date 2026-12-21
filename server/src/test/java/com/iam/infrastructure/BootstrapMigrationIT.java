@@ -13,6 +13,7 @@ import javax.crypto.spec.GCMParameterSpec;
 import javax.crypto.spec.SecretKeySpec;
 import javax.sql.DataSource;
 
+import com.iam.identity.AccountPasswordEncoder;
 import com.iam.support.ContainerIntegrationTest;
 import com.nimbusds.jose.JOSEException;
 import com.nimbusds.jose.jwk.RSAKey;
@@ -44,14 +45,14 @@ class BootstrapMigrationIT extends ContainerIntegrationTest {
     private ConfigurableEnvironment environment;
 
     @Test
-    void seedsOnlyDedicatedSuperAdminAndConfidentialManagementClient() {
+    void seedsOnlyDedicatedSuperAdminAndConfidentialManagementClient(@Autowired AccountPasswordEncoder passwords) {
         var account = jdbc.queryForMap("SELECT * FROM iam_account");
         assertThat(account).containsEntry("username", "platform_admin")
                 .containsEntry("phone", null).containsEntry("account_type", "PLATFORM")
                 .containsEntry("platform_role", "PLATFORM_SUPER_ADMIN")
                 .containsEntry("status", "ACTIVE").containsEntry("must_change_password", true);
         var encoder = PasswordEncoderFactories.createDelegatingPasswordEncoder();
-        assertThat(encoder.matches(IAM_BOOTSTRAP_ADMIN_PASSWORD,
+        assertThat(passwords.matches(IAM_BOOTSTRAP_ADMIN_PASSWORD,
                 (String) account.get("password_hash"))).isTrue();
 
         var client = new JdbcRegisteredClientRepository(jdbc).findByClientId("iam-admin-web");
@@ -227,12 +228,20 @@ class BootstrapMigrationIT extends ContainerIntegrationTest {
     }
 
     @ParameterizedTest
-    @CsvSource({"ascii, A, 15, 16", "emoji, 😀, 8, 16", "emoji, 😀, 15, 16",
-            "emoji, 😀, 19, 18"})
-    void validatesPasswordLength(String kind, String symbol, int invalidLength, int validLength,
+    @CsvSource({"short, 15, 16", "long, 33, 32"})
+    void validatesPasswordLength(String kind, int invalidLength, int validLength,
             @Autowired DataSource source, @Autowired Clock clock) {
-        assertPasswordRejectedThenAccepted("password_" + kind + "_" + invalidLength,
-                symbol.repeat(invalidLength), symbol.repeat(validLength), source, clock);
+        String prefix = "Aa1!";
+        assertPasswordRejectedThenAccepted("password_" + kind,
+                prefix + "a".repeat(invalidLength - 4), prefix + "a".repeat(validLength - 4), source, clock);
+    }
+
+    @ParameterizedTest
+    @CsvSource({"missing_symbol, Abcdefgh12345678", "unicode, Abcdefgh1234567!密",
+            "emoji, Abcdefgh1234567!😀", "space, 'Abcdefgh1234567! '"})
+    void rejectsInvalidPlatformPassword(String kind, String invalid,
+            @Autowired DataSource source, @Autowired Clock clock) {
+        assertPasswordRejectedThenAccepted("password_" + kind, invalid, IAM_BOOTSTRAP_ADMIN_PASSWORD, source, clock);
     }
 
     @ParameterizedTest
@@ -241,21 +250,20 @@ class BootstrapMigrationIT extends ContainerIntegrationTest {
     void rejectsWhitespaceOnlyPassword(String kind, String pattern,
             @Autowired DataSource source, @Autowired Clock clock) {
         String blank = pattern.repeat(16 / pattern.length());
-        String corrected = blank.substring(0, 8) + "A" + blank.substring(9);
+        String corrected = IAM_BOOTSTRAP_ADMIN_PASSWORD;
         assertPasswordRejectedThenAccepted("password_" + kind, blank, corrected, source, clock);
     }
 
     @Test
     void rejectsUnpairedSurrogatesBeforeHashing(@Autowired DataSource source, @Autowired Clock clock) {
-        String prefix = "A".repeat(15);
-        String error = "IAM_BOOTSTRAP_ADMIN_PASSWORD 必须是有效的 Unicode 字符串";
-        assertPasswordRejectedThenAccepted("password_high", prefix + '\uD800', prefix + "😀", source, clock, error);
-        assertPasswordRejectedThenAccepted("password_low", prefix + '\uDC00', prefix + "😀", source, clock, error);
+        String prefix = "Aa1!" + "A".repeat(11);
+        assertPasswordRejectedThenAccepted("password_high", prefix + '\uD800', prefix + "a", source, clock);
+        assertPasswordRejectedThenAccepted("password_low", prefix + '\uDC00', prefix + "a", source, clock);
     }
 
     @Test
     void preservesLiteralPasswordAndRedactsInvalidPassword(@Autowired DataSource source, @Autowired Clock clock) {
-        String literal = "Test\\$${MISSING_KEY}${IAM_ADMIN_BFF_REDIRECT_URI}${ABSENT:default}";
+        String literal = "Test$Dollar$1234";
         assertPasswordRejectedThenAccepted("literal_password", "bad${NO_KEY}", literal, source, clock);
     }
 
@@ -279,12 +287,7 @@ class BootstrapMigrationIT extends ContainerIntegrationTest {
 
     private void assertPasswordRejectedThenAccepted(String schema, String invalid, String corrected,
             DataSource source, Clock clock) {
-        assertPasswordRejectedThenAccepted(schema, invalid, corrected, source, clock,
-                "IAM_BOOTSTRAP_ADMIN_PASSWORD 至少 16 个字符");
-    }
-
-    private void assertPasswordRejectedThenAccepted(String schema, String invalid, String corrected,
-            DataSource source, Clock clock, String expectedError) {
+        String expectedError = "IAM_BOOTSTRAP_ADMIN_PASSWORD PLATFORM 密码须为 16～32 位";
         Flyway.configure().dataSource(source).schemas(schema).target("2").load().migrate();
         var config = new MockEnvironment();
         config.merge(environment);

@@ -16,6 +16,7 @@ import javax.crypto.spec.SecretKeySpec;
 
 import com.iam.client.ClientIds;
 import com.iam.common.CredentialProperties;
+import com.iam.identity.AccountPasswordPolicy;
 import com.nimbusds.jose.JOSEException;
 import com.nimbusds.jose.JWSAlgorithm;
 import com.nimbusds.jose.jwk.KeyUse;
@@ -75,17 +76,10 @@ final class BootstrapMigration implements Callback {
         }
 
         String password = CredentialProperties.require(environment, "IAM_BOOTSTRAP_ADMIN_PASSWORD");
-        // 拒绝孤立代理项，避免 UTF-8 编码和 bcrypt 将其静默替换为问号。
-        if (!StandardCharsets.UTF_8.newEncoder().canEncode(password)) {
-            throw new IllegalStateException("IAM_BOOTSTRAP_ADMIN_PASSWORD 必须是有效的 Unicode 字符串");
-        }
-        int codePointCount = password.codePointCount(0, password.length());
-        int byteLength = password.getBytes(StandardCharsets.UTF_8).length;
-        // isWhitespace 不包含不换行空格，需同时检查 Unicode 空格分隔符。
-        boolean allWhitespace = password.codePoints()
-                .allMatch(cp -> Character.isWhitespace(cp) || Character.isSpaceChar(cp)|| cp == 0x0085);
-        if (allWhitespace || codePointCount < 16 || byteLength > 72) {
-            throw new IllegalStateException("IAM_BOOTSTRAP_ADMIN_PASSWORD 至少 16 个字符，最多 72 字节，且不能全为空白");
+        try {
+            AccountPasswordPolicy.PLATFORM.validate(password);
+        } catch (IllegalArgumentException invalid) {
+            throw new IllegalStateException("IAM_BOOTSTRAP_ADMIN_PASSWORD " + invalid.getMessage(), invalid);
         }
         String secret = randomValue("IAM_ADMIN_BFF_CLIENT_SECRET");
         String kek = randomValue(KEK_REF);

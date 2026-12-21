@@ -24,7 +24,15 @@ if [ ! -f .env ]; then
             printf '%s=%s\n' "$key" "$password"
         done
         echo 'IAM_ADMIN_BFF_REDIRECT_URI=https://admin.iam.test:8443/bff/admin/callback'
-        for key in IAM_BOOTSTRAP_ADMIN_PASSWORD IAM_ADMIN_BFF_CLIENT_SECRET IAM_JWK_KEK; do
+        # Keep 21 random bytes and ensure all four platform password categories.
+        random=$(openssl rand -base64 21)
+        suffix=$(printf '%s' "$random" | tr '/+' '_-')
+        if [ "${#suffix}" -ne 28 ] || ! printf '%s\n' "$suffix" | grep -Eq '^[A-Za-z0-9_-]{28}$'; then
+            echo "生成的 IAM_BOOTSTRAP_ADMIN_PASSWORD 格式无效。" >&2
+            exit 1
+        fi
+        printf 'IAM_BOOTSTRAP_ADMIN_PASSWORD=Aa1_%s\n' "$suffix"
+        for key in IAM_ADMIN_BFF_CLIENT_SECRET IAM_JWK_KEK; do
             random=$(openssl rand -base64 32)
             value=$(printf '%s' "$random" | tr '/+' '_-' | tr -d '=')
             if [ "${#value}" -ne 43 ] || ! printf '%s\n' "$value" | grep -Eq '^[A-Za-z0-9_-]{43}$'; then

@@ -3,6 +3,7 @@ package com.iam.support;
 import java.security.SecureRandom;
 import java.util.Base64;
 
+import com.iam.identity.AccountPasswordPolicy;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.test.annotation.DirtiesContext;
 import org.springframework.test.context.DynamicPropertyRegistry;
@@ -18,7 +19,7 @@ import org.testcontainers.junit.jupiter.Testcontainers;
 @SpringBootTest(properties = "iam.outbox.retry-delay=PT1H", webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
 public abstract class ContainerIntegrationTest {
 
-    protected static final String IAM_BOOTSTRAP_ADMIN_PASSWORD = randomCredential();
+    protected static final String IAM_BOOTSTRAP_ADMIN_PASSWORD = AccountPasswordPolicy.PLATFORM.generate();
     protected static final String IAM_ADMIN_BFF_CLIENT_SECRET = randomCredential();
     protected static final String IAM_JWK_KEK = randomCredential();
 

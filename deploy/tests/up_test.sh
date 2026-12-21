@@ -45,6 +45,10 @@ export REAL_OPENSSL="$(command -v openssl)"
 cat > bin/openssl <<'MOCK'
 #!/bin/sh
 set -eu
+if [ "$*" = "rand -base64 21" ] && [ "${SHORT_ADMIN:-}" = 1 ]; then
+    printf 'short\n'
+    exit 0
+fi
 if [ "$*" = "rand -base64 32" ]; then
     touch failed-base64
     exit 1
@@ -52,6 +56,11 @@ fi
 exec "$REAL_OPENSSL" "$@"
 MOCK
 chmod +x bin/openssl
+if SHORT_ADMIN=1 sh deploy/up.sh 2> admin-error; then exit 1; fi
+grep -q IAM_BOOTSTRAP_ADMIN_PASSWORD admin-error
+test ! -e .env
+test ! -e calls
+test -z "$(find . -name '.env.??????' -print)"
 if sh deploy/up.sh; then exit 1; fi
 test -f failed-base64
 test ! -e .env
@@ -62,7 +71,12 @@ rm bin/openssl
 sh deploy/up.sh
 check_calls recreate,up
 test -z "$(find . -name '.env.??????' -print)"
-for key in IAM_BOOTSTRAP_ADMIN_PASSWORD IAM_ADMIN_BFF_CLIENT_SECRET IAM_JWK_KEK; do
+admin=$(sed -n 's/^IAM_BOOTSTRAP_ADMIN_PASSWORD=//p' .env)
+printf '%s\n' "$admin" | grep -Eq '^[A-Za-z0-9_-]{16,32}$'
+for category in '[A-Z]' '[a-z]' '[0-9]' '[_-]'; do
+    printf '%s\n' "$admin" | grep -Eq "$category"
+done
+for key in IAM_ADMIN_BFF_CLIENT_SECRET IAM_JWK_KEK; do
     grep -Eq "^$key=[A-Za-z0-9_-]{43}$" .env
 done
 test "$(grep '^IAM_.*=' .env | cut -d= -f2 | sort -u | wc -l)" -eq 4

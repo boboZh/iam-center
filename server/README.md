@@ -67,18 +67,18 @@ docker compose down
 
 新版 `./deploy/up.sh` 仅在新建根目录 `.env` 时生成以下配置。外部部署或旧版 `.env` 需分别提供，已有值请保留。
 
-**本地补填凭证**　`local` 按 Java Properties 格式读取 `.env`，使用 ISO-8859-1 解码并处理反斜杠转义和前导空白。请在该文件中使用下方命令独立生成的 ASCII 凭证，直接写成 `变量名=值`，不加引号。若管理员密码含中文等非 ASCII 字符、空白或反斜杠，请通过启动后端的进程环境变量 `IAM_BOOTSTRAP_ADMIN_PASSWORD` 注入，避免首次引导保存错误密码的哈希。
+**本地补填凭证**　`local` 按 Java Properties 格式读取 `.env`，使用 ISO-8859-1 解码并处理反斜杠转义和前导空白。请在该文件中使用下方命令独立生成的 ASCII 凭证，直接写成 `变量名=值`，不加引号。若旧版 `.env` 尚未用于首次引导且密码不符合新规则，请只更新引导密码。已完成 V3 的数据库无需更换密码。
 
 | 配置 | 用途 |
 | --- | --- |
-| `IAM_BOOTSTRAP_ADMIN_PASSWORD` | 首次引导密码，至少 16 个字符（按 Unicode 码点计数）且不超过 72 个 UTF-8 字节，不能全为空白。引导成功后妥善交付并从启动配置移除 |
+| `IAM_BOOTSTRAP_ADMIN_PASSWORD` | 首次引导密码，16～32 位，必须包含英文大写、小写、数字及指定符号（见下方账号密码规则）。引导成功后妥善交付并从启动配置移除 |
 | `IAM_ADMIN_BFF_CLIENT_SECRET` | 管理端 BFF 持续使用的密钥 |
 | `IAM_JWK_KEK` | 签名私钥加密密钥，须安全备份，丢失后无法恢复私钥 |
 | `IAM_ADMIN_BFF_REDIRECT_URI` | 单个 HTTPS 回调地址，可省略端口，显式端口范围为 1～65535。本地为 `https://admin.iam.test:8443/bff/admin/callback` |
 
 前三项凭证按 Spring 配置源的优先级读取原始字符串，应用不会展开其中的 `${...}`。请直接提供凭证值，使用 YAML 时将纯数字等可能被识别为其他类型的值用引号包裹。通过 Shell 或 Compose 注入密码时，也要避免部署工具提前展开其中的美元符号。
 
-前三项请分别独立生成。BFF 密钥与 KEK 使用 32 字节随机值的无填充 Base64URL 编码，可每次执行一次 `openssl rand -base64 32 | tr '/+' '_-' | tr -d '='`。账号密码与客户端密钥仅保存带 `{bcrypt}` 前缀的哈希。私钥采用 AES-256-GCM 加密 PKCS#8，AAD 为 UTF-8 编码的 kid，依次存放 12 字节 nonce、密文、16 字节认证标签。再次启动不会重置账号、客户端或签名密钥，修改配置不会轮换数据库中的凭证。
+前三项请分别独立生成。引导密码可用 `openssl rand -base64 21 | tr '/+' '_-' | sed 's/^/Aa1_/'` 生成。BFF 密钥与 KEK 使用 32 字节随机值的无填充 Base64URL 编码，可每次执行一次 `openssl rand -base64 32 | tr '/+' '_-' | tr -d '='`。账号密码与客户端密钥仅保存带 `{bcrypt}` 前缀的哈希。私钥采用 AES-256-GCM 加密 PKCS#8，AAD 为 UTF-8 编码的 kid，依次存放 12 字节 nonce、密文、16 字节认证标签。再次启动不会重置账号、客户端或签名密钥，修改配置不会轮换数据库中的凭证。
 
 V3 保存管理客户端后，会在同一事务中通过 SAS 按内部 ID 读回客户端。若查不到客户端，或回调白名单与配置的单个地址不完全一致，迁移会回滚。遇到此类错误，请检查数据库触发器和 SAS 的读写映射。
 
@@ -114,6 +114,20 @@ SELECT redirect_uris FROM oauth2_registered_client WHERE client_id = 'iam-admin-
 - MyBatis 自动扫描 `com.iam` 下带 `@Mapper` 的接口。Flyway 在启动时扫描 `src/main/resources/db/migration/`。`V1__init_core_tables.sql` 用于空库初始化，创建 2 个共用域和 13 张核心表，覆盖账号、租户、成员、产品、订阅、最近租户、外部身份、SAS 授权、客户端配置和刷新会话及令牌。`V2__init_support_tables.sql` 创建状态保护、补偿队列、审计日志、JWK 密钥和 SSO 会话 5 张支撑表。已应用的迁移应保持不变，后续变更使用新版本脚本。
 - 默认配置保护 `/v3/api-docs`、`/swagger-ui.html` 和 `/actuator/metrics`。`IamApplicationTest` 使用模拟认证验证文档与指标。
 - Spring Authorization Server 使用 Spring Boot 自动配置。注册客户端后启用授权服务器端点。测试中通过 `spring.security.oauth2.authorizationserver.client` 注册临时客户端，验证 `/.well-known/openid-configuration`。V3 已写入管理客户端和签名密钥，运行时接入、登录流程及密钥轮换留待后续实现。
+
+## 账号密码
+
+新密码由 `AccountPasswordPolicy` 校验，只允许 ASCII 大写字母、小写字母、数字和 `!@#$%^&*()-_=+`。空格、控制字符、中文及 Emoji 均不允许。
+
+| 账号类型 | 长度 | 最少字符类别 |
+| --- | --- | --- |
+| PERSONAL | 8～32 位 | 3 类 |
+| TENANT_ADMIN | 12～32 位 | 3 类 |
+| PLATFORM | 16～32 位 | 4 类 |
+
+`AccountPasswordEncoder.encode` 需要指定账号策略，违规时抛出 `IllegalArgumentException`。每次调用 `generate()` 独立生成符合所选策略的 24 位随机密码。首次引导使用环境变量中的平台密码。
+
+`matches` 兼容既有 `{bcrypt}` 哈希，不对旧密码套用新规则，保留首尾空白。空串、无效 Unicode 或超过 72 个 UTF-8 字节的输入仍返回 `false`。
 
 ## 租户编码
 

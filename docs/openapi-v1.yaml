@@ -386,7 +386,7 @@ paths:
   /api/auth/change-password:
     post:
       operationId: changePassword
-      summary: 自助或强制改密，撤销全部会话与 SSO 后重新登录
+      summary: 自助或强制改密后撤销全部会话与 SSO 并重新登录，超级管理员仅可在数据库换密，应用请求返回 403 FORBIDDEN_ADMIN_SCOPE
       security:
       - AT: []
       - Portal: []
@@ -961,7 +961,7 @@ paths:
   /api/admin/accounts:
     get:
       operationId: listAccounts
-      summary: 平台查询全局账号
+      summary: 平台查询全局账号，列表和总数排除超级管理员
       security:
       - AT: []
       responses:
@@ -1876,7 +1876,7 @@ paths:
       tags:
       - 平台管理
       description: |
-        IAM_ADMIN 平台管理会话，审计员不可操作。账号不可删除。
+        IAM_ADMIN 平台管理会话，审计员不可操作。账号不可删除。禁止启停超级管理员。
         ACTIVE 转为 DISABLED 时递增 account_token_version，同一事务撤销该账号所有刷新会话和 Web SSO，
         通过 guard 和 Outbox 发布账号与会话状态。重复停用不重复递增。
         重新启用仅恢复登录资格，不回退版本、不恢复旧会话。旧 AT、RT、SSO 均失效，须重新登录。
@@ -1931,7 +1931,7 @@ paths:
   /api/admin/accounts/{account_id}:
     patch:
       operationId: renameAccount
-      summary: 更正账号显示名
+      summary: 更正账号显示名，禁止修改超级管理员
       security:
       - AT: []
       responses:
@@ -1980,7 +1980,7 @@ paths:
   /api/admin/accounts/{account_id}/platform-role:
     put:
       operationId: assignPlatformRole
-      summary: 仅超级管理员，null 撤销，递增账号版本
+      summary: 仅超级管理员可授撤普通平台角色，禁止修改超级管理员，null 撤销，变更递增账号版本
       security:
       - AT: []
       responses:
@@ -2021,8 +2021,8 @@ paths:
                 platform_role:
                   anyOf:
                   - type: string
+                    description: 超级管理员仅通过数据库创建，管理端不可授予。
                     enum:
-                    - PLATFORM_SUPER_ADMIN
                     - PLATFORM_ADMIN
                     - PLATFORM_AUDITOR
                   - type: 'null'
@@ -2032,7 +2032,7 @@ paths:
   /api/admin/accounts/{account_id}/reset-password:
     post:
       operationId: resetPassword
-      summary: 平台核验后重置，撤销全部会话
+      summary: 平台核验后重置并撤销全部会话，目标为超级管理员时返回 403 FORBIDDEN_ADMIN_SCOPE
       security:
       - AT: []
       responses:
@@ -2093,7 +2093,7 @@ paths:
   /api/admin/accounts/{account_id}/identities:
     get:
       operationId: identities
-      summary: 平台查看微信绑定摘要
+      summary: 平台查看微信绑定摘要，超级管理员返回空列表
       security:
       - AT: []
       responses:
@@ -2129,7 +2129,7 @@ paths:
   /api/admin/accounts/{account_id}/identities/{identity_id}:
     delete:
       operationId: unbind
-      summary: 核验归属后解绑微信
+      summary: 核验归属后解绑微信，禁止操作超级管理员
       security:
       - AT: []
       responses:
@@ -3632,7 +3632,7 @@ components:
           - DISABLED
         must_change_password:
           type: boolean
-          description: 是否须本人在 Web 强制改密。初始专用管理员及密码重置后的管理员为 true，普通成员为 false。
+          description: 超级管理员为 true 表示等待数据库换密，禁止进入 Web 改密。其他账号为 true 表示须本人在 Web 改密。
     Member:
       type: object
       additionalProperties: false

@@ -63,15 +63,15 @@ docker compose down
 
 ## 首次引导
 
-首次应用 `V3__seed_bootstrap_data.sql` 时，通过 Spring Boot 启动 Flyway。回调 `BootstrapMigration` 与 SQL 共用事务，直接执行 SQL 缺少回调准备的临时表。引导创建无手机号的平台超管 `platform_admin`（首次登录强制改密）、无产品的机密客户端 `iam-admin-web` 及一把 ACTIVE RS256 签名密钥。已有超管、同名账号、同标识客户端或 ACTIVE 密钥会导致迁移失败并回滚，请核实存量数据后再重试。
+首次应用 `V3__seed_bootstrap_data.sql` 时，通过 Spring Boot 启动 Flyway。回调 `BootstrapMigration` 与 SQL 共用事务，直接执行 SQL 缺少回调准备的临时表。引导创建无手机号的平台超管 `platform_admin`（首次使用前由运维在数据库换密）、无产品的机密客户端 `iam-admin-web` 及一把 ACTIVE RS256 签名密钥。已有超管、同名账号、同标识客户端或 ACTIVE 密钥会导致迁移失败并回滚，请核实存量数据后再重试。
 
 新版 `./deploy/up.sh` 仅在新建根目录 `.env` 时生成以下配置。外部部署或旧版 `.env` 需分别提供，已有值请保留。
 
-**本地补填凭证**　`local` 按 Java Properties 格式读取 `.env`，使用 ISO-8859-1 解码并处理反斜杠转义和前导空白。请在该文件中使用下方命令独立生成的 ASCII 凭证，直接写成 `变量名=值`，不加引号。若旧版 `.env` 尚未用于首次引导且密码不符合新规则，请只更新引导密码。已完成 V3 的数据库无需更换密码。
+**本地补填凭证**　`local` 按 Java Properties 格式读取 `.env`，使用 ISO-8859-1 解码并处理反斜杠转义和前导空白。请在该文件中使用下方命令独立生成的 ASCII 凭证，直接写成 `变量名=值`，不加引号。若旧版 `.env` 尚未用于首次引导且密码不符合新规则，请只更新引导密码。已完成 V3 的数据库不会重新读取引导密码。
 
 | 配置 | 用途 |
 | --- | --- |
-| `IAM_BOOTSTRAP_ADMIN_PASSWORD` | 首次引导密码，16～32 位，必须包含英文大写、小写、数字及指定符号（见下方账号密码规则）。引导成功后妥善交付并从启动配置移除 |
+| `IAM_BOOTSTRAP_ADMIN_PASSWORD` | 首次引导密码，16～32 位，必须包含英文大写、小写、数字及指定符号（见下方账号密码规则）。引导成功后从启动配置移除，首次使用前在数据库换密 |
 | `IAM_ADMIN_BFF_CLIENT_SECRET` | 管理端 BFF 持续使用的密钥 |
 | `IAM_JWK_KEK` | 签名私钥加密密钥，须安全备份，丢失后无法恢复私钥 |
 | `IAM_ADMIN_BFF_REDIRECT_URI` | 单个 HTTPS 回调地址，可省略端口，显式端口范围为 1～65535。本地为 `https://admin.iam.test:8443/bff/admin/callback` |
@@ -115,6 +115,24 @@ SELECT redirect_uris FROM oauth2_registered_client WHERE client_id = 'iam-admin-
 - 默认配置保护 `/v3/api-docs`、`/swagger-ui.html` 和 `/actuator/metrics`。`IamApplicationTest` 使用模拟认证验证文档与指标。
 - Spring Authorization Server 使用 Spring Boot 自动配置。注册客户端后启用授权服务器端点。测试中通过 `spring.security.oauth2.authorizationserver.client` 注册临时客户端，验证 `/.well-known/openid-configuration`。V3 已写入管理客户端和签名密钥，运行时接入、登录流程及密钥轮换留待后续实现。
 
+## 账号管理领域服务
+
+- `PLATFORM_SUPER_ADMIN` 账号只由数据库运维管理。应用内账号列表和计数排除超管，详情返回 `NOT_FOUND`，绑定查询返回空列表。本人和其他管理员均不得通过应用改密、重置密码、调整角色、改名、启停或变更绑定，写操作返回 `403 FORBIDDEN_ADMIN_SCOPE`。完成数据库换密后，超管仍可登录并管理其他账号。只能授撤 `PLATFORM_ADMIN` 和 `PLATFORM_AUDITOR`。
+
+### 超级管理员密码维护
+
+V3 的 `must_change_password=true` 表示等待数据库换密。此时禁止签发管理会话，不进入 Web 强制改密流程。已有数据库中仍为 true 的超管按相同方式处理，已完成换密的账号无需重复操作。
+
+首次启用前，在未对外开放且没有存量会话和缓存的环境下，由运维离线按 PLATFORM 策略生成新密码和兼容 `AccountPasswordEncoder` 的哈希。通过受控数据库客户端绑定参数，按目标账号 ID、超管角色和待换密标记匹配，在同一事务更新 `password_hash`、`must_change_password=false`、`account_token_version=account_token_version+1` 和 `updated_at`。核对只更新一行再提交。禁止只清标记或将明文密码写进 SQL 和日志。
+
+已上线账号轮换还须协调登录和刷新，按账号状态保护流程在同一事务撤销全部刷新会话、令牌和 Web SSO，登记 Outbox 并核实账号版本和撤销状态发布成功。不得只改密码哈希。修改启动配置不会轮换已有凭证。
+
+### 普通账号管理
+
+- `AccountService.createPersonal` 在独立的建号事务提交后返回初始密码，调用方不得缓存或记录该结果。已有手机号一律报冲突。账号列表按显示名、用户名、完整手机号或手机号后四位检索，手机号字段脱敏。微信绑定摘要不含 openid、unionid，解绑同时匹配账号和绑定 ID。
+- `AccountAccessService` 由管理端在完成会话鉴权后调用。授撤平台角色需传入已认证操作者 ID，领域服务复核超级管理员权限。角色变更递增账号版本并撤销 IAM_ADMIN 会话。全局停用前检查租户有效管理员，停用撤销所有刷新会话与 Web SSO，重新启用保留停用时的版本，不会恢复旧会话。
+- 账号状态和角色变更由 `GuardedAccountPublisher` 接入保护与补偿流程。返回 `COMMITTED_PENDING_PUBLICATION` 表示数据库已提交，等待 Outbox 补发，调用方不能重做业务写入。撤销单个会话时尝试即时发布。一次撤销多个会话时，账号版本和会话撤销在同一事务中提交，账号状态仍尝试即时发布，会话状态交由后台 Outbox 任务发布，返回上述待发布结果。
+
 ## 账号密码
 
 新密码由 `AccountPasswordPolicy` 校验，只允许 ASCII 大写字母、小写字母、数字和 `!@#$%^&*()-_=+`。空格、控制字符、中文及 Emoji 均不允许。
@@ -141,7 +159,11 @@ V4 新增 `iam_refresh_session_archive`。每个实例默认每分钟归档最�
 
 ## 授权保护残留告警与恢复
 
-V5 给 `iam_auth_state_guard` 增加 `recovering`。V6 增加可空的 `existed_before`，记录写入保护时权威行是否存在。旧记录保持 NULL，不推断历史状态。所有实例升级完成后再开放恢复操作。调用 `AuthStateService.change` 时，参数、权限、约束与影响集合检查都放在 `validate`，首次检查失败不会创建保护记录。业务事务重新检查归属和前置条件，`mutate` 只执行业务写入。
+V5 给 `iam_auth_state_guard` 增加 `recovering`。V6 增加可空的 `existed_before`，记录写入保护时权威行是否存在。旧记录保持 NULL，不推断历史状态。所有实例升级完成后再开放恢复操作。调用 `AuthStateService.change` 时，参数、权限、约束与影响集合检查都放在 `validate`，首次检查失败不会创建保护记录。业务事务重新检查归属和前置条件。`validate` 只读，可加行锁，所有业务写入放到 `mutate`。
+
+**二次校验拒绝**　只有在保护归属核验通过、尚未进入 `mutate` 时，`validate` 抛出的 `FORBIDDEN_ADMIN_SCOPE`、`ACCESS_DENIED` 或 `RESOURCE_CONFLICT` 才走自动补偿。服务回退到二次校验前的保存点，跳过业务写入，为有权威行的键在同一事务登记 Outbox。提交后重读最新状态，按操作号发布并释放保护。调用方收到原业务错误。Redis 发布失败由 Outbox 重试，不重放业务写入。
+
+缺少权威行的键保留保护，不新建补偿记录，按下方超时恢复流程处理。归属变化、其他校验异常、业务写入异常或事务失败不走上述拒绝分支，不能据此解除保护。事务提交结果未知时以数据库中已提交的 Outbox 和 guard 为准。
 
 - `iam.guard.timeout-seconds` 默认 300，必须为正。每隔 `iam.guard.scan-delay`（默认 `PT1M`）采样一次。通过受保护的 Actuator metrics 读取 `iam.auth.state.guard.overdue` 和 `iam.auth.state.guard.oldest.seconds`。前者大于零时每次采样输出 WARN，包含数量及最老记录年龄。多实例观察同一数据库，取最大值。
 - 配置 `IAM_ISSUER`（`iam.issuer`）为签发方的固定地址，未配置则拒绝请求。接口仅接受平台管理员或超级管理员的 IAM_ADMIN Bearer AT，实时检查账号、版本、平台会话和保护记录。审计动作是 `GUARD_LIST` 和 `GUARD_RECOVER`。

@@ -1,0 +1,135 @@
+package com.iam.identity;
+
+import java.util.List;
+import java.util.UUID;
+
+import com.iam.common.BusinessException;
+import com.iam.common.ErrorCode;
+import com.iam.common.InputNormalizer;
+import com.iam.common.LogSanitizer;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.core.RowMapper;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Isolation;
+import org.springframework.transaction.annotation.Propagation;
+import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
+
+@Service
+public class AccountService {
+    // 仅用于账号管理查询。没有平台角色的普通账号也必须可见。
+    private static final String MANAGEABLE = "platform_role IS DISTINCT FROM 'PLATFORM_SUPER_ADMIN'";
+    private static final String COLUMNS = """
+            account_id, username, phone, display_name, account_type, platform_role, status, must_change_password
+            """;
+    private static final RowMapper<Account> ACCOUNT = (row, index) -> {
+        String phone = row.getString("phone");
+        return new Account(row.getObject("account_id", UUID.class), row.getString("username"),
+                phone == null ? null : LogSanitizer.maskPhone(phone), row.getString("display_name"),
+                row.getString("account_type"), row.getString("platform_role"), row.getString("status"),
+                row.getBoolean("must_change_password"));
+    };
+
+    private final JdbcTemplate jdbc;
+    private final TransactionTemplate transaction;
+    private final AccountPasswordEncoder encoder;
+
+    public AccountService(JdbcTemplate jdbc, TransactionTemplate transaction, AccountPasswordEncoder encoder) {
+        this.jdbc = jdbc;
+        this.transaction = transaction;
+        this.encoder = encoder;
+    }
+
+    public record Account(UUID accountId, String username, String phoneMasked, String displayName,
+                          String accountType, String platformRole, String status, boolean mustChangePassword) {}
+    public record Created(Account account, String initialPassword) {
+        @Override
+        public String toString() {
+            return "Created[accountId=" + account.accountId() + "]";
+        }
+    }
+    public record Page(List<Account> items, long page, int size, long total) {}
+    public record Identity(UUID id, String provider, String appId, long createdAt) {}
+
+    /** 平台单独建号。手机号已存在时不复用，也不返回已有凭证。 */
+    @Transactional(propagation = Propagation.NEVER)
+    public Created createPersonal(String phone, String displayName) {
+        String normalized = InputNormalizer.phone(phone);
+        String name = displayName == null ? LogSanitizer.maskPhone(normalized) : requiredText(displayName);
+        String password = AccountPasswordPolicy.PERSONAL.generate();
+        String hash = encoder.encode(AccountPasswordPolicy.PERSONAL, password);
+        Account account = transaction.execute(status -> jdbc.query("""
+                INSERT INTO iam_account(phone, display_name, password_hash, account_type)
+                VALUES (?, ?, ?, 'PERSONAL') ON CONFLICT (phone) DO NOTHING RETURNING
+                """ + COLUMNS, ACCOUNT, normalized, name, hash).stream().findFirst()
+                .orElseThrow(() -> new BusinessException(ErrorCode.RESOURCE_CONFLICT)));
+        return new Created(account, password);
+    }
+
+    public Account get(UUID id) {
+        return jdbc.query("SELECT " + COLUMNS + " FROM iam_account WHERE account_id=? AND " + MANAGEABLE, ACCOUNT, id)
+                .stream().findFirst().orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND));
+    }
+
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
+    public Page list(long page, int size, String keyword) {
+        if (page < 1 || page > 9_007_199_254_740_991L || size < 1 || size > 100) {
+            throw new BusinessException(ErrorCode.INVALID_REQUEST);
+        }
+        String term = keyword == null ? "" : requiredText(keyword).strip();
+        String filter = """
+                FROM iam_account WHERE %s AND (strpos(lower(display_name), lower(?)) > 0
+                    OR strpos(username, lower(?)) > 0 OR phone = ? OR right(phone, 4) = ?)
+                """.formatted(MANAGEABLE);
+        long total = jdbc.queryForObject("SELECT count(*) " + filter, Long.class, term, term, term, term);
+        List<Account> items = jdbc.query("SELECT " + COLUMNS + filter
+                + " ORDER BY created_at DESC, account_id LIMIT ? OFFSET ?", ACCOUNT,
+                term, term, term, term, size, (page - 1) * size);
+        return new Page(items, page, size, total);
+    }
+
+    // 与角色授予共用账号行锁，持锁到资料或绑定写入完成。
+    private void lockEditableAccount(UUID id) {
+        String role = jdbc.query("SELECT platform_role FROM iam_account WHERE account_id=? FOR UPDATE",
+                rows -> {
+                    if (!rows.next()) {
+                        throw new BusinessException(ErrorCode.NOT_FOUND);
+                    }
+                    return rows.getString("platform_role");
+                }, id);
+        AccountAccessService.requireEditable(role);
+    }
+
+    @Transactional
+    public void rename(UUID id, String displayName) {
+        lockEditableAccount(id);
+        if (jdbc.update("UPDATE iam_account SET display_name=?, updated_at=now() WHERE account_id=?",
+                requiredText(displayName), id) == 0) {
+            throw new BusinessException(ErrorCode.NOT_FOUND);
+        }
+    }
+
+    public List<Identity> identities(UUID accountId) {
+        return jdbc.query("""
+                SELECT i.id, i.provider, i.app_id, i.created_at FROM iam_external_identity i
+                JOIN iam_account a USING (account_id)
+                WHERE account_id=? AND %s ORDER BY i.created_at, i.id
+                """.formatted(MANAGEABLE), (row, index) -> new Identity(row.getObject("id", UUID.class), row.getString("provider"),
+                row.getString("app_id"), row.getTimestamp("created_at").toInstant().getEpochSecond()), accountId);
+    }
+
+    @Transactional
+    public void unbind(UUID accountId, UUID identityId) {
+        lockEditableAccount(accountId);
+        if (jdbc.update("DELETE FROM iam_external_identity WHERE account_id=? AND id=?", accountId, identityId) == 0) {
+            throw new BusinessException(ErrorCode.NOT_FOUND);
+        }
+    }
+
+    private static String requiredText(String value) {
+        if (value == null || value.indexOf(0) >= 0 || value.matches("(?U)\\s*")) {
+            throw new BusinessException(ErrorCode.INVALID_REQUEST);
+        }
+        return value;
+    }
+}

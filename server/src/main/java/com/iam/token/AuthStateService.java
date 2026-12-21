@@ -1,5 +1,6 @@
 package com.iam.token;
 
+import java.sql.Savepoint;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Comparator;
@@ -15,6 +16,7 @@ import com.iam.infrastructure.AuthStateTransactions;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.dao.DataAccessException;
+import org.springframework.jdbc.core.ConnectionCallback;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.support.SqlArrayValue;
 import org.springframework.stereotype.Service;
@@ -57,7 +59,7 @@ public class AuthStateService {
     public enum Result { PUBLISHED, COMMITTED_PENDING_PUBLICATION }
 
     /**
-     * 两个回调只执行数据库操作。validate 校验权限、业务条件及影响集合，
+     * 两个回调只执行数据库操作。validate 只读校验权限、业务条件及影响集合，可加行锁，
      * 在准备和变更事务中各执行一次。提交后发布失败时不能重做业务变更。
      */
     public Result change(Collection<AuthStateKey> keys, Runnable validate, Runnable mutate) {
@@ -111,19 +113,66 @@ public class AuthStateService {
             throw new BusinessException(ErrorCode.AUTH_STATE_UNAVAILABLE);
         }
 
-        transactions.execute(names, ordered -> {
+        Publication publication = transactions.executeWithResult(names, ordered -> {
+            // 归属异常即使也是 RESOURCE_CONFLICT，也绝不能进入业务拒绝补偿。
             checkOwnership(ordered, operation);
-            validate.run();
-            mutate.run();
-            jdbc.update("""
-                    INSERT INTO iam_auth_state_outbox(state_key, guard_id, next_retry_at)
-                    SELECT k.name, ?, clock_timestamp() + interval '2 seconds' FROM unnest(?::text[]) AS k(name)
-                    ON CONFLICT (state_key) DO UPDATE SET guard_id = excluded.guard_id,
-                        retry_count = 0, next_retry_at = excluded.next_retry_at, last_error = NULL,
-                        created_at = excluded.created_at, updated_at = clock_timestamp()
-                    """, operation, new SqlArrayValue("text", ordered.toArray()));
+            BusinessException rejection = revalidate(validate);
+            List<AuthStateKey> publishable = orderedKeys;
+            if (rejection == null) {
+                mutate.run();
+            } else {
+                // 首次创建被拒时可能尚无权威行。不能用 Outbox 阻断缺键的受控恢复。
+                var snapshots = AuthStateKey.readSnapshots(jdbc, orderedKeys);
+                publishable = orderedKeys.stream().filter(key -> snapshots.containsKey(key.value())).toList();
+            }
+            if (!publishable.isEmpty()) {
+                enqueue(publishable, operation);
+            }
+            return new Publication(publishable, rejection);
         });
 
+        Result result = publish(publication.keys(), operation);
+        if (publication.rejection() != null) {
+            // 补偿已提交，发布失败由 Outbox 重试。调用方仍须收到原来的拒绝原因。
+            throw publication.rejection();
+        }
+        return result;
+    }
+
+    private record Publication(List<AuthStateKey> keys, BusinessException rejection) {}
+
+    private BusinessException revalidate(Runnable validate) {
+        return jdbc.execute((ConnectionCallback<BusinessException>) connection -> {
+            // 仅拒绝分支回退到校验前，避免误写随补偿提交。成功时行锁保留至业务提交。
+            Savepoint beforeValidation = connection.setSavepoint();
+            try {
+                validate.run();
+            } catch (BusinessException ex) {
+                if (ex.code() != ErrorCode.FORBIDDEN_ADMIN_SCOPE && ex.code() != ErrorCode.ACCESS_DENIED
+                        && ex.code() != ErrorCode.RESOURCE_CONFLICT) {
+                    throw ex;
+                }
+                connection.rollback(beforeValidation);
+                connection.releaseSavepoint(beforeValidation);
+                return ex;
+            }
+            connection.releaseSavepoint(beforeValidation);
+            return null;
+        });
+    }
+
+    private void enqueue(List<AuthStateKey> keys, UUID operation) {
+        String[] names = keys.stream().map(AuthStateKey::value).toArray(String[]::new);
+        jdbc.update("""
+                INSERT INTO iam_auth_state_outbox(state_key, guard_id, next_retry_at)
+                SELECT k.name, ?, clock_timestamp() + interval '2 seconds' FROM unnest(?::text[]) AS k(name)
+                ON CONFLICT (state_key) DO UPDATE SET guard_id = excluded.guard_id,
+                    retry_count = 0, next_retry_at = excluded.next_retry_at, last_error = NULL,
+                    created_at = excluded.created_at, updated_at = clock_timestamp()
+                """, operation, new SqlArrayValue("text", names));
+    }
+
+    private Result publish(List<AuthStateKey> orderedKeys, UUID operation) {
         boolean published = true;
         for (int start = 0; start < orderedKeys.size(); start += PUBLICATION_BATCH_SIZE) {
             int end = Math.min(start + PUBLICATION_BATCH_SIZE, orderedKeys.size());

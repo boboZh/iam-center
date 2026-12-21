@@ -20,7 +20,7 @@
 
 ### 平台引导、产品和客户端
 
-1. 引导器从外置凭证初始化 `iam-admin-web`、首个 PLATFORM 超管和 ACTIVE 签名密钥。专用账号有 username、无 phone，初始 `must_change_password=true`。只有管理客户端可无 product_id。普通注册接口只登记业务客户端。
+1. 引导器从外置凭证初始化 `iam-admin-web`、首个 PLATFORM 超管和 ACTIVE 签名密钥。专用账号有 username、无 phone，初始 `must_change_password=true`，须先由数据库运维换密并清除此标记，禁止进入应用改密流程。只有管理客户端可无 product_id。普通注册接口只登记业务客户端。
 2. [建产品](#createproduct)写 `iam_product(id,product_code,product_name,status)`。id 为生成的 UUID，对外称 product_id。编码唯一、符合 `^[A-Z][A-Z0-9_]{0,31}$`，保留 IAM_ADMIN。名称非空白，初始 ACTIVE。更名和启停用 [PATCH](#updateproduct)，无改码或删除入口。
 3. [登记客户端](#registerclient)按 product_id 查产品。同一事务插入 `oauth2_registered_client` 和 `iam_client_metadata`。请求不得携带 client_id 或 client_secret，否则返回 400。IAM 以 cli_ 加去掉连字符的小写 UUID v4 生成公开 client_id，由 sas_client_identifier 唯一索引兜底。冲突时回滚并重新生成，禁止覆盖已有记录。两类客户端均从响应 client.client_id 取得标识。client_name 最多 200 字符。扩展表主外键 registered_client_id 指向 SAS 内部 id。业务受众用扩展表 product_id 关联产品得到，不能由调用方临时指定。
 4. WEB 要求至少一个互异的 redirect_uris，单条和含分隔符的整列均 ≤1000 字符。按默认 SAS 映射拒绝原始逗号，回读集合须一致。配置 Basic、授权码与刷新、S256、openid。登记和轮换时分别用安全随机数生成器生成 32 字节，按无填充 Base64URL 编码为 client_secret。IAM 仅存单向哈希，明文一次交 BFF。扩展表两微信列为 NULL。
@@ -164,7 +164,8 @@ ORDER BY m.joined_at, t.tenant_id
 1. 校验权限、参数、约束和影响集合。按 state_key 字典序取得细粒度事务锁，持久化 `iam_auth_state_guard(state_key PK,operation_id UUID,recovering boolean,existed_before boolean,created_at)`。写入时逐键记录权威行是否存在，旧记录的 existed_before 为空，表示未知。随后在锁外把前四类受影响键置为仅含 status=BLOCKED、operationId 的 JSON，清 TTL。未完成保护时不能当作成功。
 2. 业务事务重核操作归属、recovering=false 和前置状态，更新权威行、版本、适用撤销记录，写 `iam_auth_state_outbox(state_key PK,guard_id,retry_count,next_retry_at,last_error,created_at,updated_at)`。guard_id 对应 operation_id。并发登录、刷新、切换及 SSO 复用同样检查保护和版本。
 3. 提交后重读最新值，用 Lua 核对 operationId 再发布并释放保护，防止旧操作覆盖新状态。前四类正常键 TTL 7–30 天。会话 ACTIVE 的 TTL 为绝对剩余时间加一小时，REVOKED 取剩余时间和一小时较小者，非正则清理。单次退出与重放提交后直接发布 REVOKED，由 Outbox 补偿，网络分区可能短暂延迟。
-4. 失败保留拒绝意图，指数退避并告警。平台按超时 [guard](#listguards) 的 state_key 和 operation_id [恢复](#recoverguard)。恢复先在同一状态锁下标记 recovering=true，阻止原变更继续提交，再在锁外按权威快照条件发布，失败保留记录供重试。仅当 existed_before=false、当前仍无权威行且该键无 Outbox 时，允许按首次创建回滚处理，原子撤销写入许可并仅移除同主保护，缺键时保持缺失。其他缺行保留保护。平台按 [Outbox](#listoutboxs) 的 state_key [重试](#retryoutbox)，复查库内状态，禁止直接删保护键。成功、失败、越权、重放均独立事务写 iam_audit_log，记录 request_id、actor_id 或 service_id、tenant_id、action、target、result、ip、device_info、脱敏 summary、created_at。
+4. 归属核验通过后，如果二次业务校验以 FORBIDDEN_ADMIN_SCOPE、ACCESS_DENIED 或 RESOURCE_CONFLICT 明确拒绝，回退到校验前的保存点，跳过业务写入。对有权威行的键提交 Outbox，按第 3 步恢复最新状态，向调用方返回原拒绝原因。缺行键保留保护，不新增 Outbox。归属异常、写入异常或事务结果不确定时不得主动解锁。
+5. 发布失败保留补偿记录，指数退避并告警。平台按超时 [guard](#listguards) 的 state_key 和 operation_id [恢复](#recoverguard)。恢复先在同一状态锁下标记 recovering=true，阻止原变更继续提交，再在锁外按权威快照条件发布，失败保留记录供重试。仅当 existed_before=false、当前仍无权威行且该键无 Outbox 时，允许按首次创建回滚处理，原子撤销写入许可并仅移除同主保护，缺键时保持缺失。其他缺行保留保护。平台按 [Outbox](#listoutboxs) 的 state_key [重试](#retryoutbox)，复查库内状态，禁止直接删保护键。成功、失败、越权、重放均独立事务写 iam_audit_log，记录 request_id、actor_id 或 service_id、tenant_id、action、target、result、ip、device_info、脱敏 summary、created_at。
 
 ## 会话与密码
 
@@ -188,6 +189,8 @@ ORDER BY m.joined_at, t.tenant_id
 4. [当前退出](#logout)带 AT 撤销当前 sid，BFF 清本站会话后顶层导航 Portal，以同源 CSRF POST 清当前 SSO，停留退出完成页。单用 Portal Cookie 仅清当前 SSO。[全部退出](#logoutall)增加账号版本，撤销所有 sid、SSO，发布状态并清当前 Cookie，不改变账号启停。
 
 ### 自助改密和平台重置
+
+超级管理员账号仅通过数据库维护。禁止应用内自助改密、强制改密及平台重置，按目标账号的实时角色拒绝，返回 403 FORBIDDEN_ADMIN_SCOPE。管理列表及总数排除超管，详情按未找到处理，绑定摘要为空。超管仍可登录及管理其他账号。以下流程仅适用于其他目标账号。
 
 - 本人凭 AT 或 Portal 预会话和 CSRF 交 old_password、new_password，两者均非空，强制改密也验旧密码。更新 password_hash、must_change_password=false，执行全账号撤销并重新登录。
 - 仅平台核验身份后[重置](#resetpassword)，无请求体，生成独立随机密码，仅本次返回 initial_password 和 must_change_password。按目标实际平台或租户管理角色判定，管理员 true，普通成员 false。两类均全账号撤销，保留微信绑定。租户管理员不能重置他人密码。V1 无短信找回。
@@ -610,7 +613,7 @@ ORDER BY m.joined_at, t.tenant_id
 [`PUT /api/admin/accounts/{account_id}/platform-role`](openapi-v1.yaml#L1982) · AT
 
 - path `account_id uuid(1..∞)`
-- JSON `{platform_role: (PLATFORM_SUPER_ADMIN/PLATFORM_ADMIN/PLATFORM_AUDITOR / null)}`
+- JSON `{platform_role: (PLATFORM_ADMIN/PLATFORM_AUDITOR / null)}`。超级管理员仅通过数据库创建，不能通过此接口授予或撤销。
 - 204 成功，无正文
 - 错误 HTTP 400、401、403、404、409、429、503
 

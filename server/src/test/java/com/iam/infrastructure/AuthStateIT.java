@@ -10,12 +10,16 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import com.iam.common.BusinessException;
+import com.iam.common.ErrorCode;
 import com.iam.support.ContainerIntegrationTest;
 import com.iam.token.AuthStateService;
+import com.iam.token.GuardOperations;
+import com.iam.token.OutboxOperations;
 import com.zaxxer.hikari.HikariDataSource;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.skyscreamer.jsonassert.JSONAssert;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.data.redis.RedisConnectionFailureException;
@@ -205,6 +209,156 @@ class AuthStateIT extends ContainerIntegrationTest {
                 {"status":"%s","version":7,"startsAt":%d,"expiresAt":%d}
                 """.formatted(expectedStatus, start, end), redis.opsForValue().get(key.value()), true);
         assertThat(redis.getExpire(key.value())).isPositive();
+    }
+
+    private Runnable rejectOnRecheck(BusinessException rejection) {
+        var checks = new AtomicInteger();
+        return () -> {
+            if (checks.incrementAndGet() == 2) {
+                throw rejection;
+            }
+        };
+    }
+
+    @ParameterizedTest
+    @EnumSource(value = ErrorCode.class, names = {"FORBIDDEN_ADMIN_SCOPE", "ACCESS_DENIED", "RESOURCE_CONFLICT"})
+    void rejectedRecheckRestoresEveryExistingKeyAndReturnsOriginalError(ErrorCode code) {
+        var first = tenant();
+        var second = tenant();
+        var rejection = new BusinessException(code);
+        assertThatThrownBy(() -> service.change(List.of(first, second), rejectOnRecheck(rejection),
+                () -> fail("rejected operation must not mutate"))).isSameAs(rejection);
+        for (var key : List.of(first, second)) {
+            assertRows(key, 0, 0);
+            assertThat(key.readSnapshot(jdbc)).contains("ACTIVE");
+            assertThat(redis.opsForValue().get(key.value())).isEqualTo(key.readSnapshot(jdbc));
+            assertThat(redis.getExpire(key.value())).isPositive();
+        }
+    }
+
+    @Test
+    void actorDemotedBetweenChecksDoesNotBlockTargetMembership() {
+        UUID tenantId = UUID.fromString(tenant().value().substring("iam:tenant:".length()));
+        UUID actor = addMember(tenantId, "13810000001", "TENANT_ADMIN");
+        addMember(tenantId, "13810000002", "TENANT_ADMIN");
+        UUID target = addMember(tenantId, "13810000003", "MEMBER");
+        var actorKey = new AuthStateKey("iam:membership:" + actor + ":" + tenantId);
+        var targetKey = new AuthStateKey("iam:membership:" + target + ":" + tenantId);
+
+        // 在目标已保护、第二次校验尚未开始时，独立提交操作者的降级。
+        var cache = new AuthStateCache(redis) {
+            @Override
+            public boolean block(String name, UUID operation) {
+                boolean blocked = super.block(name, operation);
+                assertThat(service.change(List.of(actorKey), () -> {}, () -> jdbc.update("""
+                        UPDATE iam_account_tenant SET iam_role='MEMBER', membership_version=membership_version+1
+                        WHERE account_id=? AND tenant_id=?
+                        """, actor, tenantId))).isEqualTo(AuthStateService.Result.PUBLISHED);
+                return blocked;
+            }
+        };
+        Runnable validate = () -> {
+            String role = jdbc.queryForObject("""
+                    SELECT iam_role FROM iam_account_tenant WHERE account_id=? AND tenant_id=? FOR UPDATE
+                    """, String.class, actor, tenantId);
+            if (!"TENANT_ADMIN".equals(role)) {
+                throw new BusinessException(ErrorCode.FORBIDDEN_ADMIN_SCOPE);
+            }
+        };
+        var isolated = new AuthStateService(transactions, jdbc, cache);
+        assertThatThrownBy(() -> isolated.change(List.of(targetKey), validate, () -> fail("mutation")))
+                .isInstanceOf(BusinessException.class).hasMessage("FORBIDDEN_ADMIN_SCOPE");
+        assertRows(actorKey, 0, 0);
+        assertRows(targetKey, 0, 0);
+        assertThat(redis.opsForValue().get(actorKey.value())).isEqualTo(actorKey.readSnapshot(jdbc)).contains("2");
+        assertThat(redis.opsForValue().get(targetKey.value())).isEqualTo(targetKey.readSnapshot(jdbc)).contains("ACTIVE", "1");
+    }
+
+    private UUID addMember(UUID tenantId, String phone, String role) {
+        UUID accountId = jdbc.queryForObject("""
+                INSERT INTO iam_account(phone, display_name, password_hash, account_type)
+                VALUES (?, 'test', 'test', 'PERSONAL') RETURNING account_id
+                """, UUID.class, phone);
+        jdbc.update("INSERT INTO iam_account_tenant(account_id, tenant_id, iam_role) VALUES (?, ?, ?)",
+                accountId, tenantId, role);
+        return accountId;
+    }
+
+    @Test
+    void rejectedRecheckRollsBackAccidentalValidationWrites() {
+        var key = tenant();
+        var checks = new AtomicInteger();
+        var rejection = new BusinessException(ErrorCode.RESOURCE_CONFLICT);
+        assertThatThrownBy(() -> service.change(List.of(key), () -> {
+            if (checks.incrementAndGet() == 2) {
+                disable(key);
+                throw rejection;
+            }
+        }, () -> fail("mutation"))).isSameAs(rejection);
+        assertThat(key.readSnapshot(jdbc)).contains("ACTIVE");
+        assertThat(redis.opsForValue().get(key.value())).contains("ACTIVE");
+        assertRows(key, 0, 0);
+    }
+
+    @Test
+    void failedReleaseAfterRejectionCanBeRetriedWithoutMutation(@Autowired OutboxOperations outbox) {
+        var key = tenant();
+        var rejection = new BusinessException(ErrorCode.FORBIDDEN_ADMIN_SCOPE);
+        var cache = new AuthStateCache(redis) {
+            @Override
+            public boolean release(String name, UUID operation, String snapshot) {
+                assertThat(TransactionSynchronizationManager.isActualTransactionActive()).isFalse();
+                assertRows(key, 1, 1);
+                throw new RedisConnectionFailureException("unavailable");
+            }
+        };
+        var isolated = new AuthStateService(transactions, jdbc, cache);
+        assertThatThrownBy(() -> isolated.change(List.of(key), rejectOnRecheck(rejection),
+                () -> fail("mutation"))).isSameAs(rejection);
+        assertRows(key, 1, 1);
+        assertThat(redis.opsForValue().get(key.value())).contains("BLOCKED");
+        outbox.retry(key.value());
+        assertRows(key, 0, 0);
+        assertThat(redis.opsForValue().get(key.value())).contains("ACTIVE");
+    }
+
+    @Test
+    void rejectedCreationKeepsMissingKeyEligibleForManualRecovery(@Autowired GuardOperations guards) {
+        var existing = tenant();
+        var missing = new AuthStateKey("iam:tenant:" + UUID.randomUUID());
+        var rejection = new BusinessException(ErrorCode.RESOURCE_CONFLICT);
+        assertThatThrownBy(() -> service.change(List.of(existing, missing), rejectOnRecheck(rejection),
+                () -> fail("mutation"))).isSameAs(rejection);
+        assertRows(existing, 0, 0);
+        assertRows(missing, 1, 0);
+        assertThat(redis.opsForValue().get(missing.value())).contains("BLOCKED");
+        UUID operation = jdbc.queryForObject("""
+                UPDATE iam_auth_state_guard SET created_at=now()-interval '6 minutes'
+                WHERE state_key=? RETURNING operation_id
+                """, UUID.class, missing.value());
+        guards.recover(missing, operation);
+        assertRows(missing, 0, 0);
+        assertThat(redis.hasKey(missing.value())).isFalse();
+    }
+
+    @Test
+    void unavailableStateAndMutationConflictRemainProtected() {
+        var key = tenant();
+        var unavailable = new BusinessException(ErrorCode.AUTH_STATE_UNAVAILABLE);
+        assertThatThrownBy(() -> service.change(List.of(key), rejectOnRecheck(unavailable),
+                () -> fail("mutation"))).isSameAs(unavailable);
+        assertRows(key, 1, 0);
+        assertThat(redis.opsForValue().get(key.value())).contains("BLOCKED");
+
+        var other = tenant();
+        var conflict = new BusinessException(ErrorCode.RESOURCE_CONFLICT);
+        assertThatThrownBy(() -> change(other, () -> {
+            disable(other);
+            throw conflict;
+        })).isSameAs(conflict);
+        assertRows(other, 1, 0);
+        assertThat(other.readSnapshot(jdbc)).contains("ACTIVE");
+        assertThat(redis.opsForValue().get(other.value())).contains("BLOCKED");
     }
 
     @Test

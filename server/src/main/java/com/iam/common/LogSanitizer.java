@@ -12,6 +12,8 @@ import ch.qos.logback.classic.spi.StackTraceElementProxy;
  * 仅允许显式安全类型，禁止拼接消息、参数 toString、MDC 和异常消息进入输出。
  */
 public final class LogSanitizer extends ClassicConverter {
+    public record GuardAlert(long count, long oldestSeconds) {}
+
     @Override
     public String convert(ILoggingEvent event) {
         StringBuilder output = new StringBuilder();
@@ -19,6 +21,9 @@ public final class LogSanitizer extends ClassicConverter {
             for (Object value : event.getArgumentArray()) {
                 if (value instanceof UUID id) {
                     output.append(" id=").append(id);
+                } else if (value instanceof GuardAlert alert) {
+                    output.append(" overdueGuards=").append(alert.count())
+                            .append(" oldestSeconds=").append(alert.oldestSeconds());
                 } else if (value instanceof ErrorCode code) {
                     output.append(" code=").append(code.name());
                 }

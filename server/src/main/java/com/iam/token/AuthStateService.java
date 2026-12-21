@@ -62,6 +62,7 @@ public class AuthStateService {
      */
     public Result change(Collection<AuthStateKey> keys, Runnable validate, Runnable mutate) {
         Assert.notEmpty(keys, "Missing guarded keys");
+        Assert.noNullElements(keys, "Missing guarded key");
         Assert.notNull(validate, "Missing validation");
         Assert.notNull(mutate, "Missing mutation");
         List<AuthStateKey> orderedKeys = keys.stream().distinct()
@@ -72,8 +73,22 @@ public class AuthStateService {
         transactions.execute(names, ordered -> {
             validate.run();
             int inserted = jdbc.update("""
-                    INSERT INTO iam_auth_state_guard(state_key, operation_id)
-                    SELECT k.name, ? FROM unnest(?::text[]) AS k(name)
+                    INSERT INTO iam_auth_state_guard(state_key, operation_id, existed_before)
+                    SELECT k.name, ?, CASE split_part(k.name, ':', 2)
+                        WHEN 'account' THEN EXISTS (
+                            SELECT FROM iam_account WHERE account_id=split_part(k.name, ':', 4)::uuid)
+                        WHEN 'tenant' THEN EXISTS (
+                            SELECT FROM iam_tenant WHERE tenant_id=split_part(k.name, ':', 3)::uuid)
+                        WHEN 'membership' THEN EXISTS (
+                            SELECT FROM iam_account_tenant
+                            WHERE account_id=split_part(k.name, ':', 3)::uuid
+                              AND tenant_id=split_part(k.name, ':', 4)::uuid)
+                        WHEN 'entitlement' THEN EXISTS (
+                            SELECT FROM iam_tenant_subscription s JOIN iam_product p ON p.id=s.product_id
+                            WHERE s.tenant_id=split_part(k.name, ':', 3)::uuid
+                              AND p.product_code=split_part(k.name, ':', 4))
+                    END
+                    FROM unnest(?::text[]) AS k(name)
                     ON CONFLICT DO NOTHING
                     """, operation, new SqlArrayValue("text", ordered.toArray()));
             if (inserted != ordered.size()) {
@@ -83,6 +98,8 @@ public class AuthStateService {
         });
 
         try {
+            cache.prepareBlock(operation);
+            checkOwnership(names, operation);
             for (String key : names) {
                 if (!cache.block(key, operation)) {
                     throw new BusinessException(ErrorCode.AUTH_STATE_UNAVAILABLE);
@@ -95,14 +112,7 @@ public class AuthStateService {
         }
 
         transactions.execute(names, ordered -> {
-            // ordered 已去重，guard 以 state_key 为主键，计数相等即全部归属本操作。
-            Long owned = jdbc.queryForObject("""
-                    SELECT count(*) FROM iam_auth_state_guard
-                    WHERE state_key = ANY (?) AND operation_id = ?
-                    """, Long.class, new SqlArrayValue("text", ordered.toArray()), operation);
-            if (owned == null || owned != ordered.size()) {
-                throw new BusinessException(ErrorCode.RESOURCE_CONFLICT);
-            }
+            checkOwnership(ordered, operation);
             validate.run();
             mutate.run();
             jdbc.update("""
@@ -127,6 +137,17 @@ public class AuthStateService {
             }
         }
         return published ? Result.PUBLISHED : Result.COMMITTED_PENDING_PUBLICATION;
+    }
+
+    private void checkOwnership(List<String> ordered, UUID operation) {
+        // ordered 已去重，guard 以 state_key 为主键，计数相等即全部归属本操作。
+        Long owned = jdbc.queryForObject("""
+                SELECT count(*) FROM iam_auth_state_guard
+                WHERE state_key = ANY (?) AND operation_id = ? AND NOT recovering
+                """, Long.class, new SqlArrayValue("text", ordered.toArray()), operation);
+        if (owned == null || owned != ordered.size()) {
+            throw new BusinessException(ErrorCode.RESOURCE_CONFLICT);
+        }
     }
 
     private boolean publishBatch(List<AuthStateKey> batch, UUID operation) {

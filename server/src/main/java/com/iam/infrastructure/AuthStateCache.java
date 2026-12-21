@@ -1,6 +1,7 @@
 package com.iam.infrastructure;
 
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
@@ -49,17 +50,19 @@ public class AuthStateCache {
     private static final DefaultRedisScript<Long> FILL_MISSING = new DefaultRedisScript<>("""
             if redis.call('GET', KEYS[2]) ~= ARGV[2] then return 0 end
             redis.call('DEL', KEYS[2])
-            if redis.call('SET', KEYS[1], ARGV[1], 'NX', 'EX', ARGV[3]) then return 1 end
-            return 0
+            if not redis.call('SET', KEYS[1], ARGV[1], 'NX', 'EX', ARGV[3]) then return 0 end
+            redis.call('DEL', KEYS[3])
+            return 1
             """, Long.class);
 
     private static final DefaultRedisScript<Long> BLOCK = new DefaultRedisScript<>("""
+            if redis.call('GET', KEYS[4]) ~= ARGV[1] then return 0 end
             local current = redis.call('GET', KEYS[1])
             if current then
                 local state = cjson.decode(current)
                 if state.status == 'BLOCKED' and state.operationId ~= ARGV[1] then return 0 end
             end
-            redis.call('DEL', KEYS[2])
+            redis.call('DEL', KEYS[2], KEYS[3])
             redis.call('SET', KEYS[1], cjson.encode({status='BLOCKED', operationId=ARGV[1]}))
             return 1
             """, Long.class);
@@ -70,6 +73,30 @@ public class AuthStateCache {
             local state = cjson.decode(current)
             if state.status ~= 'BLOCKED' or state.operationId ~= ARGV[1] then return 0 end
             redis.call('SET', KEYS[1], ARGV[2], 'EX', ARGV[3])
+            redis.call('DEL', KEYS[2], KEYS[3])
+            return 1
+            """, Long.class);
+
+    // 仅在锁内确认创建回滚后使用。独立于 JSON 快照，绝不写入状态键。
+    public static final String ABSENT_BEFORE_AND_AFTER = "ABSENT_BEFORE_AND_AFTER";
+
+    private static final DefaultRedisScript<Long> RECOVER = new DefaultRedisScript<>("""
+            if redis.call('GET', KEYS[3]) ~= ARGV[1] then return 0 end
+            local current = redis.call('GET', KEYS[1])
+            if current then
+                local state = cjson.decode(current)
+                if state.status == 'BLOCKED' then
+                    if state.operationId ~= ARGV[2] then return 0 end
+                elseif ARGV[5] == 'absent' or not state.version or state.version > cjson.decode(ARGV[3]).version then
+                    return 0
+                end
+            end
+            redis.call('DEL', KEYS[2], KEYS[3], KEYS[4])
+            if ARGV[5] == 'absent' then
+                redis.call('DEL', KEYS[1])
+            else
+                redis.call('SET', KEYS[1], ARGV[3], 'EX', ARGV[4])
+            end
             return 1
             """, Long.class);
 
@@ -79,39 +106,62 @@ public class AuthStateCache {
         this.redis = redis;
     }
 
-    private static List<String> publicationKeys(String key) {
-        return List.of(key, "iam:pending-read:" + key);
+    // guard 存在时普通回填会读空，登记回填不能使正在进行的恢复失效。
+    private static List<String> stateKeys(String key) {
+        return List.of(key, "iam:pending-read:" + key, "iam:pending-recovery:" + key);
     }
 
-    private String beginRead(List<String> keys) {
+    private String beginRead(String markerKey) {
         AuthStateTransactions.requireOutsideTransaction();
         String marker = UUID.randomUUID().toString();
-        redis.opsForValue().set(keys.get(1), marker, READ_TTL);
+        redis.opsForValue().set(markerKey, marker, READ_TTL);
         return marker;
     }
 
     public boolean publishSession(UUID sessionId, Supplier<String> readSnapshot) {
-        var keys = publicationKeys("iam:session:state:" + sessionId);
-        String marker = beginRead(keys);
+        String key = "iam:session:state:" + sessionId;
+        var keys = List.of(key, "iam:pending-read:" + key);
+        String marker = beginRead(keys.get(1));
         return Long.valueOf(1).equals(redis.execute(SAFE_SET_SESSION, keys, readSnapshot.get(), marker));
     }
 
     public boolean fillMissing(AuthStateKey key, Supplier<Optional<String>> readSnapshot) {
-        var keys = publicationKeys(key.value());
-        String marker = beginRead(keys);
+        var keys = stateKeys(key.value());
+        String marker = beginRead(keys.get(1));
         return readSnapshot.get().map(snapshot -> Long.valueOf(1).equals(redis.execute(
                 FILL_MISSING, keys, snapshot, marker, Long.toString(STATE_TTL.toSeconds()))))
                 .orElse(false);
     }
 
+    private static List<String> guardKeys(String key, UUID operation) {
+        var keys = new ArrayList<>(stateKeys(key));
+        keys.add("iam:pending-block:" + operation);
+        return keys;
+    }
+
+    // 先登记再查库。恢复时原子撤销整个操作的写入许可，阻止暂停中的旧请求重新保护。
+    public void prepareBlock(UUID operation) {
+        AuthStateTransactions.requireOutsideTransaction();
+        redis.opsForValue().set("iam:pending-block:" + operation, operation.toString(), Duration.ofMinutes(5));
+    }
+
+    public boolean recover(AuthStateKey key, UUID operation, Supplier<String> claimAndRead) {
+        var keys = guardKeys(key.value(), operation);
+        String marker = beginRead(keys.get(2));
+        String snapshot = claimAndRead.get();
+        return Long.valueOf(1).equals(redis.execute(RECOVER, keys, marker, operation.toString(),
+                snapshot, Long.toString(STATE_TTL.toSeconds()),
+                ABSENT_BEFORE_AND_AFTER.equals(snapshot) ? "absent" : "publish"));
+    }
+
     public boolean block(String key, UUID operation) {
         AuthStateTransactions.requireOutsideTransaction();
-        return Long.valueOf(1).equals(redis.execute(BLOCK, publicationKeys(key), operation.toString()));
+        return Long.valueOf(1).equals(redis.execute(BLOCK, guardKeys(key, operation), operation.toString()));
     }
 
     public boolean release(String key, UUID operation, String snapshot) {
         AuthStateTransactions.requireOutsideTransaction();
-        return Long.valueOf(1).equals(redis.execute(RELEASE_GUARD, List.of(key),
+        return Long.valueOf(1).equals(redis.execute(RELEASE_GUARD, stateKeys(key),
                 operation.toString(), snapshot, Long.toString(STATE_TTL.toSeconds())));
     }
 }

@@ -124,3 +124,12 @@ SELECT redirect_uris FROM oauth2_registered_client WHERE client_id = 'iam-admin-
 V4 新增 `iam_refresh_session_archive`。每个实例默认每分钟归档最多 500 条空闲期限已到的刷新会话（空闲期限不晚于绝对期限）。通过 `iam.refresh-session.archive-cron` 调整 Spring 六段 cron 表达式，设为 `-` 可停用。正在加锁或仍有会话状态待发布的记录留待后续处理。
 
 归档和删除会话及其全部 RT 哈希在同一事务内完成。单个 RT 到期不会触发清理。归档表仅保留会话标识、账号、租户、客户端、状态和时间信息，目前不自动删除归档摘要。
+
+## 授权保护残留告警与恢复
+
+V5 给 `iam_auth_state_guard` 增加 `recovering`。V6 增加可空的 `existed_before`，记录写入保护时权威行是否存在。旧记录保持 NULL，不推断历史状态。所有实例升级完成后再开放恢复操作。调用 `AuthStateService.change` 时，参数、权限、约束与影响集合检查都放在 `validate`，首次检查失败不会创建保护记录。业务事务重新检查归属和前置条件，`mutate` 只执行业务写入。
+
+- `iam.guard.timeout-seconds` 默认 300，必须为正。每隔 `iam.guard.scan-delay`（默认 `PT1M`）采样一次。通过受保护的 Actuator metrics 读取 `iam.auth.state.guard.overdue` 和 `iam.auth.state.guard.oldest.seconds`。前者大于零时每次采样输出 WARN，包含数量及最老记录年龄。多实例观察同一数据库，取最大值。
+- 配置 `IAM_ISSUER`（`iam.issuer`）为签发方的固定地址，未配置则拒绝请求。接口仅接受平台管理员或超级管理员的 IAM_ADMIN Bearer AT，实时检查账号、版本、平台会话和保护记录。审计动作是 `GUARD_LIST` 和 `GUARD_RECOVER`。
+- `GET /api/admin/auth-state/guards?page=1&size=20` 仅列出超时记录，按创建时间和键排序。逐条将返回的 `state_key`、`operation_id` 作为 JSON 对象提交到 `POST /api/admin/auth-state/guards/recover`。同一次操作涉及多个键时每个键分别恢复。
+- 204 表示已按数据库快照恢复并清理同一操作的记录。首次创建回滚时，仅在原先和当前都无权威行、无待发布记录且缓存缺键或为同主保护时，才撤销写入许可并恢复为缺键，此后可重新创建。404 时重新查列表，若保护仍在，核实权威业务行是否缺失。409 时核对操作归属、超时时间、Redis 保护和版本。503 时检查数据库、Redis，恢复依赖后可用原参数重试。禁止直接删保护键或重放业务变更。

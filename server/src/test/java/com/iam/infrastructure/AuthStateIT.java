@@ -42,6 +42,7 @@ class AuthStateIT extends ContainerIntegrationTest {
             UUID operation = UUID.randomUUID();
             jdbc.update("INSERT INTO iam_auth_state_guard(state_key, operation_id) VALUES (?, ?)",
                     key.value(), operation);
+            cache.prepareBlock(operation);
             assertThat(cache.block(key.value(), operation)).isTrue();
             assertThat(redis.delete(key.value())).isTrue();
             return stale;
@@ -57,6 +58,7 @@ class AuthStateIT extends ContainerIntegrationTest {
         assertThat(service.refillMissing(key)).isFalse();
 
         UUID operation = UUID.randomUUID();
+        new AuthStateCache(redis).prepareBlock(operation);
         assertThat(new AuthStateCache(redis).block(key.value(), operation)).isTrue();
         assertThat(service.refillMissing(key)).isFalse();
         assertThat(redis.getExpire(key.value())).isEqualTo(-1);
@@ -284,7 +286,7 @@ class AuthStateIT extends ContainerIntegrationTest {
                 super.applyStatementSettings(statement);
                 if (!TransactionSynchronizationManager.isActualTransactionActive()) {
                     reads.incrementAndGet();
-                } else if (reads.get() > 0) {
+                } else if (reads.get() > 1) {
                     cleanupStatements.incrementAndGet();
                 } else {
                     beforePublication.incrementAndGet();
@@ -314,7 +316,7 @@ class AuthStateIT extends ContainerIntegrationTest {
         }
         // 此 JdbcTemplate 仅计服务 SQL，不含事务组件取锁和业务回调。
         assertThat(beforePublication).hasValue(3);
-        assertThat(reads).hasValue(1);
+        assertThat(reads).hasValue(2); // 保护许可登记后复核归属一次，发布快照一次
         assertThat(cleanupStatements).hasValue(2);
     }
 

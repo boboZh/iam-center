@@ -240,6 +240,8 @@ CREATE UNIQUE INDEX rt_current ON iam_refresh_token(session_id) WHERE consumed_a
 CREATE TABLE iam_auth_state_guard (
     state_key text PRIMARY KEY,
     operation_id uuid NOT NULL,
+    recovering boolean NOT NULL DEFAULT false,
+    existed_before boolean,
     created_at timestamptz NOT NULL DEFAULT now()
 );
 CREATE INDEX guard_age ON iam_auth_state_guard(created_at);

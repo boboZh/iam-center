@@ -161,10 +161,10 @@ ORDER BY m.joined_at, t.tenant_id
 
 **授权变更的提交顺序**
 
-1. 校验权限、参数、约束和影响集合。按 state_key 字典序取得细粒度事务锁，持久化 `iam_auth_state_guard(state_key PK,operation_id UUID,created_at)`。随后在锁外把前四类受影响键置为仅含 status=BLOCKED、operationId 的 JSON，清 TTL。未完成保护时不能当作成功。
-2. 业务事务重核操作归属和前置状态，更新权威行、版本、适用撤销记录，写 `iam_auth_state_outbox(state_key PK,guard_id,retry_count,next_retry_at,last_error,created_at,updated_at)`。guard_id 对应 operation_id。并发登录、刷新、切换及 SSO 复用同样检查保护和版本。
+1. 校验权限、参数、约束和影响集合。按 state_key 字典序取得细粒度事务锁，持久化 `iam_auth_state_guard(state_key PK,operation_id UUID,recovering boolean,existed_before boolean,created_at)`。写入时逐键记录权威行是否存在，旧记录的 existed_before 为空，表示未知。随后在锁外把前四类受影响键置为仅含 status=BLOCKED、operationId 的 JSON，清 TTL。未完成保护时不能当作成功。
+2. 业务事务重核操作归属、recovering=false 和前置状态，更新权威行、版本、适用撤销记录，写 `iam_auth_state_outbox(state_key PK,guard_id,retry_count,next_retry_at,last_error,created_at,updated_at)`。guard_id 对应 operation_id。并发登录、刷新、切换及 SSO 复用同样检查保护和版本。
 3. 提交后重读最新值，用 Lua 核对 operationId 再发布并释放保护，防止旧操作覆盖新状态。前四类正常键 TTL 7–30 天。会话 ACTIVE 的 TTL 为绝对剩余时间加一小时，REVOKED 取剩余时间和一小时较小者，非正则清理。单次退出与重放提交后直接发布 REVOKED，由 Outbox 补偿，网络分区可能短暂延迟。
-4. 失败保留拒绝意图，指数退避并告警。平台按 [guard](#listguards) 的 state_key 和 operation_id [恢复](#recoverguard)，按 [Outbox](#listoutboxs) 的 state_key [重试](#retryoutbox)，复查库内状态，禁止直接删保护键。成功、失败、越权、重放均独立事务写 iam_audit_log，记录 request_id、actor_id 或 service_id、tenant_id、action、target、result、ip、device_info、脱敏 summary、created_at。
+4. 失败保留拒绝意图，指数退避并告警。平台按超时 [guard](#listguards) 的 state_key 和 operation_id [恢复](#recoverguard)。恢复先在同一状态锁下标记 recovering=true，阻止原变更继续提交，再在锁外按权威快照条件发布，失败保留记录供重试。仅当 existed_before=false、当前仍无权威行且该键无 Outbox 时，允许按首次创建回滚处理，原子撤销写入许可并仅移除同主保护，缺键时保持缺失。其他缺行保留保护。平台按 [Outbox](#listoutboxs) 的 state_key [重试](#retryoutbox)，复查库内状态，禁止直接删保护键。成功、失败、越权、重放均独立事务写 iam_audit_log，记录 request_id、actor_id 或 service_id、tenant_id、action、target、result、ip、device_info、脱敏 summary、created_at。
 
 ## 会话与密码
 
@@ -276,7 +276,7 @@ ORDER BY m.joined_at, t.tenant_id
 
 **[iam_auth_state_guard](iam-v1.sql#L240)**　主键 `state_key`
 
-`state_key text`、`operation_id uuid`、`created_at timestamptz`
+`state_key text`、`operation_id uuid`、`recovering boolean`、`existed_before boolean?`、`created_at timestamptz`
 
 **[iam_auth_state_outbox](iam-v1.sql#L246)**　主键 `state_key`
 

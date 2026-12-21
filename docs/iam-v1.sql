@@ -311,3 +311,18 @@ CREATE TABLE iam_sso_session (
 CREATE INDEX sso_owner ON iam_sso_session(account_id) WHERE revoked_at IS NULL;
 CREATE INDEX sso_expiry ON iam_sso_session(idle_expires_at);
 -- V3 另由引导器读取外置凭证，初始化 iam-admin-web、首位强制改密的超级管理员及签名密钥。
+
+-- V4 刷新会话归档
+-- 只留会话生命周期摘要，不复制令牌哈希、设备信息或 OIDC 凭证。
+CREATE TABLE iam_refresh_session_archive (
+    session_id uuid PRIMARY KEY,
+    account_id uuid NOT NULL,
+    tenant_id uuid,
+    client_id varchar(100) NOT NULL,
+    status text NOT NULL,
+    created_at timestamptz NOT NULL,
+    idle_expires_at timestamptz NOT NULL,
+    absolute_expires_at timestamptz NOT NULL,
+    revoked_at timestamptz,
+    archived_at timestamptz NOT NULL DEFAULT now()
+);

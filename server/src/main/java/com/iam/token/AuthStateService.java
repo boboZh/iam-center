@@ -35,6 +35,25 @@ public class AuthStateService {
         this.cache = cache;
     }
 
+    /** 建会话、续期或撤销提交后按 sid 重读，不在启动时扫描历史会话。 */
+    public boolean publishSession(UUID sessionId) {
+        AuthStateTransactions.requireOutsideTransaction();
+        Assert.notNull(sessionId, "Missing session id");
+        return cache.publishSession(sessionId, () -> jdbc.queryForObject("""
+                SELECT json_build_object(
+                    'status', status,
+                    'idleExpiresAt', floor(extract(epoch FROM idle_expires_at))::bigint,
+                    'absoluteExpiresAt', floor(extract(epoch FROM absolute_expires_at))::bigint)::text
+                FROM iam_refresh_session WHERE session_id = ?
+                """, String.class, sessionId));
+    }
+
+    /** 仅在缺键时调用。若 Redis 丢失保护记录，也不能把受保护的数据库快照写回。 */
+    public boolean refillMissing(AuthStateKey key) {
+        AuthStateTransactions.requireOutsideTransaction();
+        return cache.fillMissing(key, () -> key.readUnguardedSnapshot(jdbc));
+    }
+
     public enum Result { PUBLISHED, COMMITTED_PENDING_PUBLICATION }
 
     /**

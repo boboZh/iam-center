@@ -126,7 +126,7 @@ class BootstrapMigrationIT extends ContainerIntegrationTest {
         };
         String schema = "invalid_key_" + fault.name().toLowerCase(java.util.Locale.ROOT);
         Flyway.configure().dataSource(source).schemas(schema).target("2").load().migrate();
-        var migration = Flyway.configure().dataSource(source).schemas(schema)
+        var migration = Flyway.configure().target("3").dataSource(source).schemas(schema)
                 .callbacks(new BootstrapMigration(environment, clock, verifier)).load();
 
         assertThatThrownBy(migration::migrate).hasStackTraceContaining(fault.expectedError);
@@ -175,7 +175,7 @@ class BootstrapMigrationIT extends ContainerIntegrationTest {
                 CREATE TRIGGER change_client BEFORE INSERT ON %1$s.oauth2_registered_client
                 FOR EACH ROW EXECUTE FUNCTION %1$s.change_client()
                 """.formatted(schema));
-        var migration = Flyway.configure().dataSource(source).schemas(schema).callbacks(bootstrap).load();
+        var migration = Flyway.configure().target("3").dataSource(source).schemas(schema).callbacks(bootstrap).load();
 
         assertThatThrownBy(migration::migrate).hasStackTraceContaining(expectedError);
         assertBootstrapNotApplied(migration, schema);
@@ -214,7 +214,7 @@ class BootstrapMigrationIT extends ContainerIntegrationTest {
         var config = new MockEnvironment();
         config.merge(environment);
         config.setProperty("IAM_ADMIN_BFF_REDIRECT_URI", invalid);
-        var migration = Flyway.configure().dataSource(source).schemas(schema)
+        var migration = Flyway.configure().target("3").dataSource(source).schemas(schema)
                 .callbacks(new BootstrapMigration(config, clock, new SigningKeyVerifier())).load();
 
         assertThatThrownBy(migration::migrate).hasStackTraceContaining("IAM_ADMIN_BFF_REDIRECT_URI");
@@ -268,7 +268,7 @@ class BootstrapMigrationIT extends ContainerIntegrationTest {
         config.merge(environment);
         config.setProperty("OTHER_KEY", "A".repeat(43));
         config.setProperty(name, "${OTHER_KEY}");
-        var migration = Flyway.configure().dataSource(source).schemas(schema)
+        var migration = Flyway.configure().target("3").dataSource(source).schemas(schema)
                 .callbacks(new BootstrapMigration(config, clock, new SigningKeyVerifier())).load();
 
         assertThatThrownBy(migration::migrate)
@@ -289,7 +289,7 @@ class BootstrapMigrationIT extends ContainerIntegrationTest {
         var config = new MockEnvironment();
         config.merge(environment);
         config.setProperty("IAM_BOOTSTRAP_ADMIN_PASSWORD", invalid);
-        var migration = Flyway.configure().dataSource(source).schemas(schema)
+        var migration = Flyway.configure().target("3").dataSource(source).schemas(schema)
                 .callbacks(new BootstrapMigration(config, clock, new SigningKeyVerifier())).load();
 
         assertThatThrownBy(migration::migrate).hasStackTraceContaining(expectedError)
@@ -319,7 +319,7 @@ class BootstrapMigrationIT extends ContainerIntegrationTest {
                 CREATE TRIGGER skip_insert BEFORE INSERT ON %1$s.%2$s
                 FOR EACH ROW EXECUTE FUNCTION %1$s.skip_insert()
                 """.formatted(schema, table));
-        var migration = Flyway.configure().dataSource(source).schemas(schema).callbacks(bootstrap).load();
+        var migration = Flyway.configure().target("3").dataSource(source).schemas(schema).callbacks(bootstrap).load();
 
         assertThatThrownBy(migration::migrate).hasStackTraceContaining("V3 引导校验失败，" + table);
         assertBootstrapNotApplied(migration, schema);
@@ -345,7 +345,7 @@ class BootstrapMigrationIT extends ContainerIntegrationTest {
     void upgradeRollsBackOnConflictAndNeverResetsCredentials(@Autowired DataSource source,
             @Autowired BootstrapMigration bootstrap, @Autowired Clock clock) {
         Flyway.configure().dataSource(source).schemas("upgrade").target("2").load().migrate();
-        var withoutCredentials = Flyway.configure().dataSource(source).schemas("upgrade")
+        var withoutCredentials = Flyway.configure().target("3").dataSource(source).schemas("upgrade")
                 .callbacks(new BootstrapMigration(new MockEnvironment(), clock, new SigningKeyVerifier())).load();
         assertThatThrownBy(withoutCredentials::migrate).hasStackTraceContaining("IAM_BOOTSTRAP_ADMIN_PASSWORD");
 
@@ -353,7 +353,7 @@ class BootstrapMigrationIT extends ContainerIntegrationTest {
                 INSERT INTO upgrade.iam_account (username, display_name, password_hash, account_type, platform_role)
                 VALUES ('existing', 'Existing', 'old', 'PLATFORM', 'PLATFORM_SUPER_ADMIN')
                 """);
-        var migration = Flyway.configure().dataSource(source).schemas("upgrade").callbacks(bootstrap).load();
+        var migration = Flyway.configure().target("3").dataSource(source).schemas("upgrade").callbacks(bootstrap).load();
         assertThatThrownBy(migration::migrate).isInstanceOf(FlywayException.class)
                 .hasStackTraceContaining("Platform super administrator already exists");
         assertThat(jdbc.queryForObject("SELECT count(*) FROM upgrade.oauth2_registered_client", Integer.class)).isZero();

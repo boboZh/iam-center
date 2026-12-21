@@ -3,6 +3,7 @@ package com.iam.infrastructure;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.stream.Collectors;
 
 import org.springframework.dao.EmptyResultDataAccessException;
@@ -28,6 +29,17 @@ public record AuthStateKey(String value) {
             throw new EmptyResultDataAccessException(1);
         }
         return snapshot;
+    }
+
+    /** 回填时用同一条语句核对 guard 和业务状态，缺行或处于保护期均不回填。 */
+    public Optional<String> readUnguardedSnapshot(JdbcTemplate jdbc) {
+        String sql = """
+                SELECT s.snapshot
+                FROM (%s) AS s(name, snapshot)
+                WHERE NOT EXISTS (SELECT 1 FROM iam_auth_state_guard WHERE state_key = s.name)
+                """.formatted(snapshotSql(value.split(":", 3)[1]));
+        return jdbc.queryForList(sql, String.class, new SqlArrayValue("text", value))
+                .stream().findFirst();
     }
 
     /** 每种键一次集合查询。缺行的键不发布，保留 guard 和 Outbox。 */

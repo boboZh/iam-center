@@ -33,6 +33,43 @@ class AuthStateIT extends ContainerIntegrationTest {
     @Autowired HikariDataSource pool;
 
     @Test
+    void delayedRefillCannotRestoreStateAfterProtectionKeyIsLost() {
+        var key = tenant();
+        var cache = new AuthStateCache(redis);
+        assertThat(cache.fillMissing(key, () -> {
+            var stale = key.readUnguardedSnapshot(jdbc);
+            assertThat(stale).isPresent();
+            UUID operation = UUID.randomUUID();
+            jdbc.update("INSERT INTO iam_auth_state_guard(state_key, operation_id) VALUES (?, ?)",
+                    key.value(), operation);
+            assertThat(cache.block(key.value(), operation)).isTrue();
+            assertThat(redis.delete(key.value())).isTrue();
+            return stale;
+        })).isFalse();
+        assertThat(redis.hasKey(key.value())).isFalse();
+    }
+
+    @Test
+    void missingStateRefillsWithTtlButNeverBypassesProtection() {
+        var key = tenant();
+        assertThat(service.refillMissing(key)).isTrue();
+        assertThat(redis.getExpire(key.value())).isBetween(604790L, 604800L);
+        assertThat(service.refillMissing(key)).isFalse();
+
+        UUID operation = UUID.randomUUID();
+        assertThat(new AuthStateCache(redis).block(key.value(), operation)).isTrue();
+        assertThat(service.refillMissing(key)).isFalse();
+        assertThat(redis.getExpire(key.value())).isEqualTo(-1);
+        assertThat(redis.opsForValue().get(key.value())).contains(operation.toString());
+
+        jdbc.update("INSERT INTO iam_auth_state_guard(state_key, operation_id) VALUES (?, ?)",
+                key.value(), operation);
+        redis.delete(key.value());
+        assertThat(service.refillMissing(key)).isFalse();
+        assertThat(redis.hasKey(key.value())).isFalse();
+    }
+
+    @Test
     void sortedLocksExcludeOnlyOverlappingKeysAndReleaseOnRollback() {
         try (var executor = Executors.newSingleThreadExecutor()) {
             assertThatThrownBy(() -> transactions.execute(List.of("b", "a", "a"), ordered -> {

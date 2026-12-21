@@ -118,3 +118,9 @@ SELECT redirect_uris FROM oauth2_registered_client WHERE client_id = 'iam-admin-
 ## 租户编码
 
 平台管理员手填编码。[TenantCodeService](src/main/java/com/iam/tenant/TenantCodeService.java) 的 `check` 归一化后查询编码及派生用户名，包含停用记录。创建事务内调用 `requireAvailable` 复查，仍须捕获这两项唯一约束冲突并回滚，返回 409。详见[创建流程](../docs/iam-v1-business-flows.md#租户和初始管理员)。当前仅实现校验和查重，HTTP 入口及创建事务待接入。
+
+## 刷新会话归档
+
+V4 新增 `iam_refresh_session_archive`。每个实例默认每分钟归档最多 500 条空闲期限已到的刷新会话（空闲期限不晚于绝对期限）。通过 `iam.refresh-session.archive-cron` 调整 Spring 六段 cron 表达式，设为 `-` 可停用。正在加锁或仍有会话状态待发布的记录留待后续处理。
+
+归档和删除会话及其全部 RT 哈希在同一事务内完成。单个 RT 到期不会触发清理。归档表仅保留会话标识、账号、租户、客户端、状态和时间信息，目前不自动删除归档摘要。

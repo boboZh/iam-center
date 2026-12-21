@@ -14,6 +14,7 @@ cat > bin/docker <<'MOCK'
 #!/bin/sh
 set -eu
 case "$*" in
+    "volume ls --filter label=com.docker.compose.project=iam-center -q") exit 0 ;;
     "compose up -d --wait --force-recreate redis")
         echo recreate >> calls
         if [ "${FAIL_AT:-}" = before_stop ]; then exit 1; fi
@@ -38,6 +39,37 @@ check_calls() {
     fi
     : > calls
 }
+
+# Fail after the hex passwords have been written, then retry from scratch.
+export REAL_OPENSSL="$(command -v openssl)"
+cat > bin/openssl <<'MOCK'
+#!/bin/sh
+set -eu
+if [ "$*" = "rand -base64 32" ]; then
+    touch failed-base64
+    exit 1
+fi
+exec "$REAL_OPENSSL" "$@"
+MOCK
+chmod +x bin/openssl
+if sh deploy/up.sh; then exit 1; fi
+test -f failed-base64
+test ! -e .env
+test ! -e calls
+test -z "$(find . -name '.env.??????' -print)"
+rm bin/openssl
+
+sh deploy/up.sh
+check_calls recreate,up
+test -z "$(find . -name '.env.??????' -print)"
+for key in IAM_BOOTSTRAP_ADMIN_PASSWORD IAM_ADMIN_BFF_CLIENT_SECRET IAM_JWK_KEK; do
+    grep -Eq "^$key=[A-Za-z0-9_-]{43}$" .env
+done
+test "$(grep '^IAM_.*=' .env | cut -d= -f2 | sort -u | wc -l)" -eq 4
+cp .env original.env
+sh deploy/up.sh
+check_calls up
+cmp .env original.env
 
 set_passwords 2
 sh deploy/up.sh

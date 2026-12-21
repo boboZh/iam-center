@@ -25,7 +25,7 @@ curl --cacert deploy/tls/fullchain.pem --resolve admin.iam.test:8443:127.0.0.1 h
 
 ## 配置边界
 
-[空模板](.env.example)列出变量名。启动脚本只生成数据库和 Redis 的本地凭证。Compose 按服务注入，Nginx 仅挂载证书、配置和静态产物。FORM 业务端只领取 `FORM_AUTH_READER_PASSWORD`，新增产品须单独分配账号、随机密码及对应订阅后缀，并同步扩展 ACL 渲染和测试。
+[空模板](.env.example)列出基础服务和预留变量。启动脚本新建 `.env` 时还会生成 IAM 引导凭证并写入管理端回调地址。旧环境补填和密码编码要求见[首次引导](../server/README.md#首次引导)。Compose 按服务注入，Nginx 仅挂载证书、配置和静态产物。FORM 业务端只领取 `FORM_AUTH_READER_PASSWORD`，新增产品须单独分配账号、随机密码及对应订阅后缀，并同步扩展 ACL 渲染和测试。
 
 以下变量为后续业务实现预留，当前模板不执行解密或认证。由部署环境单独注入 IAM 进程，不传给前端构建工具。
 

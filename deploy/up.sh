@@ -9,14 +9,36 @@ if [ ! -f .env ]; then
         echo "已有 IAM 数据或 ACL，请先恢复原来的 .env。" >&2
         exit 1
     fi
+    env_tmp=$(mktemp .env.XXXXXX)
+    trap 'rm -f "$env_tmp"' EXIT
+    trap 'exit 1' HUP INT TERM
     {
         echo 'DB_PORT=15432'
         echo 'REDIS_PORT=16379'
         for key in POSTGRES_PASSWORD DB_PASSWORD REDIS_PASSWORD FORM_AUTH_READER_PASSWORD; do
             password=$(openssl rand -hex 32)
+            if [ "${#password}" -ne 64 ] || ! printf '%s\n' "$password" | grep -Eq '^[0-9a-f]{64}$'; then
+                echo "生成的 $key 格式无效。" >&2
+                exit 1
+            fi
             printf '%s=%s\n' "$key" "$password"
         done
-    } > .env
+        echo 'IAM_ADMIN_BFF_REDIRECT_URI=https://admin.iam.test:8443/bff/admin/callback'
+        for key in IAM_BOOTSTRAP_ADMIN_PASSWORD IAM_ADMIN_BFF_CLIENT_SECRET IAM_JWK_KEK; do
+            random=$(openssl rand -base64 32)
+            value=$(printf '%s' "$random" | tr '/+' '_-' | tr -d '=')
+            if [ "${#value}" -ne 43 ] || ! printf '%s\n' "$value" | grep -Eq '^[A-Za-z0-9_-]{43}$'; then
+                echo "生成的 $key 格式无效。" >&2
+                exit 1
+            fi
+            printf '%s=%s\n' "$key" "$value"
+        done
+    } > "$env_tmp"
+    # Publish the complete file without overwriting a concurrent installation.
+    [ ! -d .env ] || exit 1
+    ln "$env_tmp" .env
+    rm -f "$env_tmp"
+    trap - EXIT HUP INT TERM
 fi
 
 sha256_hex() {

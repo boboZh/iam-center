@@ -17,7 +17,7 @@ mvn -Pintegration clean verify
 
 ## 使用 Docker Compose 启动本地环境
 
-先启动 Docker，在仓库根目录执行以下命令。首次启动需要 OpenSSL 生成随机密码。
+先启动 Docker，在仓库根目录执行以下命令。首次启动需要 OpenSSL 生成随机凭证。已有旧版 `.env` 时，请先按下文「首次引导」补齐配置。
 
 ```sh
 ./deploy/up.sh
@@ -61,28 +61,59 @@ docker compose down
 | `REDIS_HOST` / `REDIS_PORT` | `localhost` / `6379` |
 | `REDIS_USERNAME` / `REDIS_PASSWORD` | 空，按 Redis ACL 设置 |
 
+## 首次引导
+
+首次应用 `V3__seed_bootstrap_data.sql` 时，通过 Spring Boot 启动 Flyway。回调 `BootstrapMigration` 与 SQL 共用事务，直接执行 SQL 缺少回调准备的临时表。引导创建无手机号的平台超管 `platform_admin`（首次登录强制改密）、无产品的机密客户端 `iam-admin-web` 及一把 ACTIVE RS256 签名密钥。已有超管、同名账号、同标识客户端或 ACTIVE 密钥会导致迁移失败并回滚，请核实存量数据后再重试。
+
+新版 `./deploy/up.sh` 仅在新建根目录 `.env` 时生成以下配置。外部部署或旧版 `.env` 需分别提供，已有值请保留。
+
+**本地补填凭证**　`local` 按 Java Properties 格式读取 `.env`，使用 ISO-8859-1 解码并处理反斜杠转义和前导空白。请在该文件中使用下方命令独立生成的 ASCII 凭证，直接写成 `变量名=值`，不加引号。若管理员密码含中文等非 ASCII 字符、空白或反斜杠，请通过启动后端的进程环境变量 `IAM_BOOTSTRAP_ADMIN_PASSWORD` 注入，避免首次引导保存错误密码的哈希。
+
+| 配置 | 用途 |
+| --- | --- |
+| `IAM_BOOTSTRAP_ADMIN_PASSWORD` | 首次引导密码，至少 16 个字符（按 Unicode 码点计数）且不超过 72 个 UTF-8 字节，不能全为空白。引导成功后妥善交付并从启动配置移除 |
+| `IAM_ADMIN_BFF_CLIENT_SECRET` | 管理端 BFF 持续使用的密钥 |
+| `IAM_JWK_KEK` | 签名私钥加密密钥，须安全备份，丢失后无法恢复私钥 |
+| `IAM_ADMIN_BFF_REDIRECT_URI` | 单个 HTTPS 回调地址，可省略端口，显式端口范围为 1～65535。本地为 `https://admin.iam.test:8443/bff/admin/callback` |
+
+前三项凭证按 Spring 配置源的优先级读取原始字符串，应用不会展开其中的 `${...}`。请直接提供凭证值，使用 YAML 时将纯数字等可能被识别为其他类型的值用引号包裹。通过 Shell 或 Compose 注入密码时，也要避免部署工具提前展开其中的美元符号。
+
+前三项请分别独立生成。BFF 密钥与 KEK 使用 32 字节随机值的无填充 Base64URL 编码，可每次执行一次 `openssl rand -base64 32 | tr '/+' '_-' | tr -d '='`。账号密码与客户端密钥仅保存带 `{bcrypt}` 前缀的哈希。私钥采用 AES-256-GCM 加密 PKCS#8，AAD 为 UTF-8 编码的 kid，依次存放 12 字节 nonce、密文、16 字节认证标签。再次启动不会重置账号、客户端或签名密钥，修改配置不会轮换数据库中的凭证。
+
+V3 保存管理客户端后，会在同一事务中通过 SAS 按内部 ID 读回客户端。若查不到客户端，或回调白名单与配置的单个地址不完全一致，迁移会回滚。遇到此类错误，请检查数据库触发器和 SAS 的读写映射。
+
+V3 脚本执行后、事务提交前，回调会核对本次引导的管理客户端元数据、平台超管和签名密钥。每项必须恰好匹配一行，否则整个事务回滚。若出现“V3 引导校验失败”，请根据报错中的表名检查是否有触发器跳过或修改了写入，排除原因后重启重试。已完成 V3 的数据库不会自动补查或补写。
+
+管理端回调地址须能由 SAS 直接用于授权响应。请将非 ASCII 路径按 UTF-8 做百分号编码，查询参数值中的等号写成 `%3D`。BFF 请求时使用与登记值完全相同的回调地址。若地址校验导致 V3 失败，修正环境变量后重新启动即可重试。已完成 V3 的数据库不会自动更新回调地址。可执行以下查询核对已注册地址。
+
+```sql
+SELECT redirect_uris FROM oauth2_registered_client WHERE client_id = 'iam-admin-web';
+```
+
+若地址有误，先确认管理端 BFF 实际使用的完整 HTTPS 回调地址，再在事务中仅更新该客户端的 `redirect_uris`，核对影响行数为 1 和新地址后提交。同步修正部署配置并验证管理端登录。无需重跑 V3。
+
 ## OAuth 客户端配置
 
 按使用方选择 [配置模板](../deploy/clients/)，分别注入对应进程。模板中的空值需要在部署时填写，禁止将填好的密钥提交到仓库或传给前端构建工具。
 
 | 使用方 | 公开标识 | 服务端密钥 |
 | --- | --- | --- |
-| [管理端 BFF](../deploy/clients/admin-bff/.env.example) | 代码固定为 `iam-admin-web`，仅系统引导器可预置 | `IAM_ADMIN_BFF_CLIENT_SECRET`，本地可追加到启动脚本生成的根目录 `.env` |
+| [管理端 BFF](../deploy/clients/admin-bff/.env.example) | 代码固定为 `iam-admin-web`，仅系统引导器可预置 | `IAM_ADMIN_BFF_CLIENT_SECRET`，本地由启动脚本首次生成 |
 | [业务 WEB BFF](../deploy/clients/web-bff/.env.example) | `IAM_CLIENT_ID` | `IAM_BFF_CLIENT_SECRET`，仅注入该业务的 BFF |
 | [微信小程序](../deploy/clients/mini/.env.example) | `IAM_CLIENT_ID` | 不签发 IAM 客户端密钥，微信 AppSecret 仅由服务端按引用读取 |
 
 业务登记请求不得指定 `client_id` 或 `client_secret`。每个客户端分别使用 IAM 返回的 `client.client_id`。启停、替换配置和轮换密钥时保留原标识。业务 WEB 的 `client_secret` 仅在登记或轮换成功时展示一次，轮换后更新对应 BFF 的密钥。
 
-当前骨架提供业务标识生成方法和管理端 BFF 配置读取。管理端未配置密钥时仍可启动，读取密钥时会报错。系统引导、业务登记与轮换接口尚未实现。
+当前骨架提供业务标识生成方法和管理端 BFF 配置读取。V3 完成后管理端读取缺失的密钥时会报错。业务登记与轮换接口尚未实现。
 
 ## 工程约定
 
 - 入口是 `com.iam.IamApplication`。各领域职责见对应的 `package-info.java`。业务代码通过构造器注入 UTC `Clock`。
 - 读取当前时间使用 `Instant.now(clock)` 或 `LocalDateTime.now(clock)`。仅 `ClockConfiguration` 创建系统时钟。测试可将 `com.iam.support.AdjustableClock` 注册为首选 Bean，通过 `advance(Duration)` 推进时间，示例见 `ClockConfigurationTest`。每个测试应从独立的初始时间开始。
 - ArchUnit 检查顶层领域包之间无循环依赖，`common` 不依赖其他领域，其他领域不反向依赖 `admin` 管理入口。
-- MyBatis 自动扫描 `com.iam` 下带 `@Mapper` 的接口。Flyway 在启动时扫描 `src/main/resources/db/migration/`。`V1__init_core_tables.sql` 用于空库初始化，创建 2 个共用域和 13 张核心表，覆盖账号、租户、成员、产品、订阅、最近租户、外部身份、SAS 授权、客户端配置和刷新会话及令牌。已应用的迁移应保持不变，后续变更使用新版本脚本。
-- 默认配置保护 `/v3/api-docs`、`/swagger-ui.html` 和 `/actuator/metrics`。当前没有预置登录账号，`IamApplicationTest` 使用模拟认证验证文档与指标。
-- Spring Authorization Server 使用 Spring Boot 自动配置。注册客户端后启用授权服务器端点。测试中通过 `spring.security.oauth2.authorizationserver.client` 注册临时客户端，验证 `/.well-known/openid-configuration`。正式客户端、登录流程与持久化签名密钥留待后续实现。
+- MyBatis 自动扫描 `com.iam` 下带 `@Mapper` 的接口。Flyway 在启动时扫描 `src/main/resources/db/migration/`。`V1__init_core_tables.sql` 用于空库初始化，创建 2 个共用域和 13 张核心表，覆盖账号、租户、成员、产品、订阅、最近租户、外部身份、SAS 授权、客户端配置和刷新会话及令牌。`V2__init_support_tables.sql` 创建状态保护、补偿队列、审计日志、JWK 密钥和 SSO 会话 5 张支撑表。已应用的迁移应保持不变，后续变更使用新版本脚本。
+- 默认配置保护 `/v3/api-docs`、`/swagger-ui.html` 和 `/actuator/metrics`。`IamApplicationTest` 使用模拟认证验证文档与指标。
+- Spring Authorization Server 使用 Spring Boot 自动配置。注册客户端后启用授权服务器端点。测试中通过 `spring.security.oauth2.authorizationserver.client` 注册临时客户端，验证 `/.well-known/openid-configuration`。V3 已写入管理客户端和签名密钥，运行时接入、登录流程及密钥轮换留待后续实现。
 
 ## 租户编码
 

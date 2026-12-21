@@ -1,15 +1,16 @@
 package com.iam.admin.bff;
 
 import com.iam.client.ClientIds;
-import org.springframework.beans.factory.annotation.Value;
+import com.iam.common.CredentialProperties;
+import org.springframework.core.env.ConfigurableEnvironment;
 import org.springframework.stereotype.Component;
 
 @Component
 final class AdminBffClient {
     private final String clientSecret;
 
-    AdminBffClient(@Value("${IAM_ADMIN_BFF_CLIENT_SECRET:}") String clientSecret) {
-        this.clientSecret = clientSecret;
+    AdminBffClient(ConfigurableEnvironment environment) {
+        this.clientSecret = CredentialProperties.find(environment, "IAM_ADMIN_BFF_CLIENT_SECRET").orElse("");
     }
 
     String clientId() {

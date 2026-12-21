@@ -22,6 +22,13 @@ class AdminBffClientTest {
     }
 
     @Test
+    void readsClientSecretLiterally() {
+        runner.withPropertyValues("IAM_ADMIN_BFF_CLIENT_SECRET=${OTHER_SECRET}", "OTHER_SECRET=expanded")
+                .run(context -> assertThat(context.getBean(AdminBffClient.class).requireClientSecret())
+                        .isEqualTo("${OTHER_SECRET}"));
+    }
+
+    @Test
     void missingAdminSecretNeverFallsBackToBusinessSecret() {
         runner.withPropertyValues("IAM_ADMIN_BFF_CLIENT_SECRET=", "IAM_BFF_CLIENT_SECRET=other")
                 .run(context -> assertThatIllegalStateException()

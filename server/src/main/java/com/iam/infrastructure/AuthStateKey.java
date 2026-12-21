@@ -1,0 +1,76 @@
+package com.iam.infrastructure;
+
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.stream.Collectors;
+
+import org.springframework.dao.EmptyResultDataAccessException;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.support.SqlArrayValue;
+import org.springframework.util.Assert;
+
+/** 仅四类受 guard 保护的状态。会话撤销不写 BLOCKED。 */
+public record AuthStateKey(String value) {
+    private static final String ID = "[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}";
+
+    public AuthStateKey {
+        Assert.isTrue(value != null && (value.matches("iam:account:ver:" + ID)
+                || value.matches("iam:tenant:" + ID)
+                || value.matches("iam:membership:" + ID + ":" + ID)
+                || value.matches("iam:entitlement:" + ID + ":[A-Z][A-Z0-9_]{0,31}")
+                    && !value.endsWith(":IAM_ADMIN")), "Invalid guarded state key");
+    }
+
+    public String readSnapshot(JdbcTemplate jdbc) {
+        String snapshot = readSnapshots(jdbc, List.of(this)).get(value);
+        if (snapshot == null) {
+            throw new EmptyResultDataAccessException(1);
+        }
+        return snapshot;
+    }
+
+    /** 每种键一次集合查询。缺行的键不发布，保留 guard 和 Outbox。 */
+    public static Map<String, String> readSnapshots(JdbcTemplate jdbc, List<AuthStateKey> keys) {
+        var byType = keys.stream().map(AuthStateKey::value)
+                .collect(Collectors.groupingBy(key -> key.split(":", 3)[1]));
+        Map<String, String> snapshots = new HashMap<>();
+        byType.forEach((type, names) -> jdbc.query(snapshotSql(type), row -> {
+            snapshots.put(row.getString(1), row.getString(2));
+        }, new SqlArrayValue("text", names.toArray())));
+        return snapshots;
+    }
+
+    private static String snapshotSql(String type) {
+        return switch (type) {
+            case "account" -> """
+                    SELECT k.name, json_build_object('status', status, 'version', account_token_version)::text
+                    FROM unnest(?::text[]) AS k(name)
+                    JOIN iam_account ON account_id = split_part(k.name, ':', 4)::uuid
+                    """;
+            case "tenant" -> """
+                    SELECT k.name, json_build_object('status', status, 'version', tenant_version)::text
+                    FROM unnest(?::text[]) AS k(name)
+                    JOIN iam_tenant ON tenant_id = split_part(k.name, ':', 3)::uuid
+                    """;
+            case "membership" -> """
+                    SELECT k.name, json_build_object('status', status, 'version', membership_version)::text
+                    FROM unnest(?::text[]) AS k(name)
+                    JOIN iam_account_tenant ON account_id = split_part(k.name, ':', 3)::uuid
+                        AND tenant_id = split_part(k.name, ':', 4)::uuid
+                    """;
+            case "entitlement" -> """
+                    SELECT k.name, json_build_object(
+                        'status', CASE WHEN p.status = 'DISABLED' THEN 'DISABLED' ELSE s.status END,
+                        'version', s.entitlement_version,
+                        'startsAt', floor(extract(epoch FROM s.starts_at))::bigint,
+                        'expiresAt', floor(extract(epoch FROM s.expires_at))::bigint)::text
+                    FROM unnest(?::text[]) AS k(name)
+                    JOIN iam_product p ON p.product_code = split_part(k.name, ':', 4)
+                    JOIN iam_tenant_subscription s ON s.product_id = p.id
+                        AND s.tenant_id = split_part(k.name, ':', 3)::uuid
+                    """;
+            default -> throw new IllegalStateException("Unsupported guarded state");
+        };
+    }
+}

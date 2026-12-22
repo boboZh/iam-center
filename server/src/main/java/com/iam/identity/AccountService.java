@@ -1,6 +1,7 @@
 package com.iam.identity;
 
 import java.util.List;
+import java.util.Optional;
 import java.util.UUID;
 
 import com.iam.common.BusinessException;
@@ -58,12 +59,26 @@ public class AccountService {
         String name = displayName == null ? LogSanitizer.maskPhone(normalized) : requiredText(displayName);
         String password = AccountPasswordPolicy.PERSONAL.generate();
         String hash = encoder.encode(AccountPasswordPolicy.PERSONAL, password);
-        Account account = transaction.execute(status -> jdbc.query("""
-                INSERT INTO iam_account(phone, display_name, password_hash, account_type)
-                VALUES (?, ?, ?, 'PERSONAL') ON CONFLICT (phone) DO NOTHING RETURNING
-                """ + COLUMNS, ACCOUNT, normalized, name, hash).stream().findFirst()
+        Account account = transaction.execute(status -> insertPersonal(normalized, name, hash)
                 .orElseThrow(() -> new BusinessException(ErrorCode.RESOURCE_CONFLICT)));
         return new Created(account, password);
+    }
+
+    /** 与成员关系同事务建号。并发未胜出时，调用方重新读取已提交的个人账号。 */
+    @Transactional(propagation = Propagation.MANDATORY)
+    public Optional<Created> tryCreateForMembership(String phone) {
+        String normalized = InputNormalizer.phone(phone);
+        String password = AccountPasswordPolicy.PERSONAL.generate();
+        String hash = encoder.encode(AccountPasswordPolicy.PERSONAL, password);
+        return insertPersonal(normalized, LogSanitizer.maskPhone(normalized), hash)
+                .map(account -> new Created(account, password));
+    }
+
+    private Optional<Account> insertPersonal(String phone, String name, String hash) {
+        return jdbc.query("""
+                INSERT INTO iam_account(phone, display_name, password_hash, account_type)
+                VALUES (?, ?, ?, 'PERSONAL') ON CONFLICT (phone) DO NOTHING RETURNING
+                """ + COLUMNS, ACCOUNT, phone, name, hash).stream().findFirst();
     }
 
     public Account get(UUID id) {

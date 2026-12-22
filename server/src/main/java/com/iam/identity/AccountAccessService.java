@@ -9,6 +9,8 @@ import com.iam.common.BusinessException;
 import com.iam.common.ErrorCode;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Propagation;
+import org.springframework.transaction.annotation.Transactional;
 
 @Service
 public class AccountAccessService {
@@ -161,6 +163,14 @@ public class AccountAccessService {
                 """, row -> {}, actorId, id);
     }
 
+    /** 在业务事务内复核已认证操作者，提交前禁止并发撤权或停用。 */
+    // 受控发布会捕获二次校验拒绝并提交补偿，不能将外层事务标记为仅回滚。
+    @Transactional(propagation = Propagation.MANDATORY, noRollbackFor = BusinessException.class)
+    public void lockPlatformAdmin(UUID actorId) {
+        jdbc.query("SELECT account_id FROM iam_account WHERE account_id=? FOR SHARE", row -> {}, actorId);
+        requirePlatformOperator(actorId, false);
+    }
+
     private void requirePlatformOperator(UUID actorId, boolean superOnly) {
         Boolean authorized = jdbc.queryForObject("""
                 SELECT EXISTS (
@@ -191,7 +201,9 @@ public class AccountAccessService {
                         WHERE other.tenant_id=m.tenant_id AND other.account_id<>m.account_id
                         AND other.iam_role='TENANT_ADMIN' AND other.status='ACTIVE' AND a.status='ACTIVE'
                         AND NOT EXISTS (SELECT FROM iam_auth_state_guard g
-                            WHERE g.state_key='iam:account:ver:' || a.account_id::text)))
+                            WHERE g.state_key IN (
+                                'iam:account:ver:' || a.account_id::text,
+                                'iam:membership:' || a.account_id::text || ':' || other.tenant_id::text))))
                 """, Boolean.class, id);
         if (Boolean.TRUE.equals(lastAdmin)) {
             throw new BusinessException(ErrorCode.RESOURCE_CONFLICT);

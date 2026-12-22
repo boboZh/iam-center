@@ -155,9 +155,19 @@ V1 仅注册 `WechatPhoneVerifyProvider`（`WECHAT_PHONE_CODE`）。阶段 3.4 �
 
 `matches` 兼容既有 `{bcrypt}` 哈希，不对旧密码套用新规则，保留首尾空白。空串、无效 Unicode 或超过 72 个 UTF-8 字节的输入仍返回 `false`。
 
-## 租户编码
+## 租户与成员管理
 
-平台管理员手填编码。[TenantCodeService](src/main/java/com/iam/tenant/TenantCodeService.java) 的 `check` 归一化后查询编码及派生用户名，包含停用记录。创建事务内调用 `requireAvailable` 复查，仍须捕获这两项唯一约束冲突并回滚，返回 409。详见[创建流程](../docs/iam-v1-business-flows.md#租户和初始管理员)。当前仅实现校验和查重，HTTP 入口及创建事务待接入。
+[TenantCodeService.check](src/main/java/com/iam/tenant/TenantCodeService.java) 归一化编码后查询编码及派生用户名，包含停用记录。预查不占号。
+
+[TenantService.create](src/main/java/com/iam/tenant/TenantService.java) 接收已认证平台管理会话的操作者 ID、租户名称和编码。调用方不得开启外层事务。创建事务复核平台权限、名称、编码和派生用户名，写入租户、专用管理员账号及管理员成员关系。编码或用户名冲突（含并发抢占）抛出 `RESOURCE_CONFLICT`（409），任一写入失败均回滚。
+
+提交后返回租户、账号 ID、用户名和一次性初始密码。初始密码不得缓存或写日志，账号首次登录须改密。预查和创建的 HTTP 入口及会话校验留至阶段 2.6。详见[创建流程](../docs/iam-v1-business-flows.md#租户和初始管理员)。
+
+平台管理员通过 TenantService.rename 更正名称，编码和版本保持不变。setStatus 在启停变化时递增租户版本。启停、成员资格和角色变更通过 AuthStateService 发布，返回 COMMITTED_PENDING_PUBLICATION 时业务已提交，等待 Outbox 补偿，不能重做变更。
+
+[MemberService](src/main/java/com/iam/tenant/MemberService.java) 的 Actor 只能来自已校验的租户管理会话，路径租户单独传入。add 仅在新建个人账号时返回初始密码。映射响应时只输出 member、created 和新建时的 initial_password，禁止序列化内部发布结果。有效或停用关系重复添加返回 409，已移除关系按 MEMBER 恢复，保留原加入时间。新关系从版本 1 开始，旧关系恢复递增版本。
+
+update 用 Patch.namePresent 区分省略称呼和显式清除。单改称呼不撤权，启停、角色变更或 remove 软删除仅递增目标租户下的成员版本。专用管理员不可移除，降级、停用和移除前在租户锁内检查其他有效管理员。
 
 ## 刷新会话归档
 

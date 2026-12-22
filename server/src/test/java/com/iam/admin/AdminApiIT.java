@@ -8,6 +8,7 @@ import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 
+import com.iam.common.GlobalExceptionHandler;
 import com.iam.infrastructure.AuthStateCache;
 import com.iam.support.ContainerIntegrationTest;
 import com.iam.tenant.MemberService;
@@ -25,6 +26,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
 import org.springframework.dao.DataAccessResourceFailureException;
 import org.springframework.dao.QueryTimeoutException;
+import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.core.ResultSetExtractor;
 import org.springframework.jdbc.core.RowCallbackHandler;
@@ -33,6 +35,7 @@ import org.springframework.jdbc.datasource.DataSourceUtils;
 import org.springframework.test.context.TestPropertySource;
 import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
 import org.springframework.transaction.CannotCreateTransactionException;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.TransactionSystemException;
@@ -48,6 +51,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 @TestPropertySource(properties = "iam.issuer=https://iam.test")
 class AdminApiIT extends ContainerIntegrationTest {
     @Autowired MockMvc mvc;
+    @Autowired StringRedisTemplate redis;
     @MockitoSpyBean JdbcTemplate jdbc;
     @MockitoSpyBean AdminAccess adminAccess;
     @MockitoSpyBean AuthStateCache cache;
@@ -57,6 +61,7 @@ class AdminApiIT extends ContainerIntegrationTest {
     final UUID tenant = UUID.randomUUID();
     final UUID sid = UUID.randomUUID();
     final String members = "/api/admin/tenants/" + tenant + "/members";
+    RSASSASigner signer;
     String platform;
     String local;
 
@@ -73,19 +78,19 @@ class AdminApiIT extends ContainerIntegrationTest {
         var key = new RSAKeyGenerator(2048).keyID("test").generate();
         jdbc.update("UPDATE iam_jwk_key SET kid='test',public_jwk=?::jsonb WHERE status='ACTIVE'",
                 key.toPublicJWK().toJSONString());
-        var signer = new RSASSASigner(key);
-        platform = bearer(signer, sid, null);
-        local = bearer(signer, UUID.randomUUID(), tenant);
+        signer = new RSASSASigner(key);
+        platform = bearer(actor, sid, null);
+        local = bearer(actor, UUID.randomUUID(), tenant);
     }
 
-    private String bearer(RSASSASigner signer, UUID session, UUID scope) throws Exception {
+    private String bearer(UUID account, UUID session, UUID scope) throws Exception {
         Integer version = scope == null ? null : 1;
         jdbc.update("""
                 INSERT INTO iam_refresh_session(session_id,account_id,tenant_id,client_id,client_type,audience,
                   account_token_version,tenant_version,membership_version,idle_expires_at,absolute_expires_at)
                 VALUES (?,?,?,'iam-admin-web','WEB','IAM_ADMIN',1,?,?,now()+interval '1 day',now()+interval '2 days')
-                """, session, actor, scope, version, version);
-        var claims = new JWTClaimsSet.Builder().issuer("https://iam.test").subject(actor.toString())
+                """, session, account, scope, version, version);
+        var claims = new JWTClaimsSet.Builder().issuer("https://iam.test").subject(account.toString())
                 .issueTime(Date.from(clock.instant().minusSeconds(10)))
                 .expirationTime(Date.from(clock.instant().plusSeconds(600)))
                 .jwtID(UUID.randomUUID().toString()).claim("client_id", "iam-admin-web").claim("client_type", "WEB")
@@ -143,7 +148,7 @@ class AdminApiIT extends ContainerIntegrationTest {
         return jdbc.queryForObject("""
                 INSERT INTO iam_account(phone,display_name,password_hash,account_type)
                 VALUES (?,'target','unchanged','PERSONAL') RETURNING account_id
-                """, UUID.class, "1" + String.format("%010d", Integer.toUnsignedLong(sid.hashCode())));
+                """, UUID.class, "1" + String.format("%010d", Integer.toUnsignedLong(UUID.randomUUID().hashCode())));
     }
 
     // 让另一个连接在入口鉴权完成后提交撤权，不依赖 sleep 或线程调度顺序。
@@ -494,6 +499,94 @@ class AdminApiIT extends ContainerIntegrationTest {
                 .isEqualTo("甲𠀀");
     }
 
+    private void assertLimited(MockHttpServletRequestBuilder request,
+                               String action, UUID target, UUID expectedTenant, int seconds) throws Exception {
+        var result = mvc.perform(request).andExpect(status().isTooManyRequests())
+                .andExpect(header().string("Cache-Control", "no-store"))
+                .andExpect(jsonPath("$.code").value("RATE_LIMITED"))
+                .andExpect(jsonPath("$.initial_password").doesNotExist())
+                .andExpect(jsonPath("$.request_id").isNotEmpty()).andReturn();
+        assertThat(Integer.parseInt(result.getResponse().getHeader("Retry-After"))).isBetween(1, seconds);
+        String requestId = GlobalExceptionHandler.requestId(result.getRequest()).toString();
+        assertThat(result.getResponse().getContentAsString()).contains(requestId);
+        assertThat(jdbc.queryForMap("SELECT * FROM iam_audit_log WHERE request_id=?", requestId))
+                .containsEntry("result", "FAILURE").containsEntry("summary", "RATE_LIMITED")
+                .containsEntry("actor_id", actor).containsEntry("action", action)
+                .containsEntry("target", target.toString()).containsEntry("tenant_id", expectedTenant);
+    }
+
+    @Test
+    void resetQuotaIncludesRejectedBodiesAndResponseNegotiation() throws Exception {
+        UUID target = personal();
+        String path = ACCOUNTS + "/" + target + "/reset-password";
+        mvc.perform(post(ACCOUNTS + "/invalid/reset-password").header("Authorization", platform))
+                .andExpect(status().isBadRequest());
+        assertThat(redis.hasKey("iam:limit:reset:target:invalid")).isFalse();
+        for (int i = 0; i < 2; i++) {
+            mvc.perform(post(path).header("Authorization", platform).contentType("application/json").content("{"))
+                    .andExpect(status().isBadRequest());
+        }
+        mvc.perform(post(path).header("Authorization", platform).accept("text/plain"))
+                .andExpect(status().isNotAcceptable());
+        assertThat(redis.opsForValue().get("iam:limit:reset:actor:" + actor)).isEqualTo("4");
+        assertThat(redis.opsForValue().get("iam:limit:reset:target:" + target)).isEqualTo("3");
+        for (int i = 0; i < 3; i++) {
+            assertLimited(post(path).header("Authorization", platform), "ACCOUNT_RESET_PASSWORD", target, null, 900);
+        }
+        assertThat(redis.hasKey("iam:alert:ACCOUNT_RESET_PASSWORD:" + actor + ":REPEATED_429:sent")).isTrue();
+        assertThat(jdbc.queryForObject("SELECT password_hash FROM iam_account WHERE account_id=?",
+                String.class, target)).isEqualTo("unchanged");
+    }
+
+    @Test
+    void passwordResetCountsAuthenticatedAttemptsAndAlertsOnDistinctSuccesses() throws Exception {
+        UUID first = personal();
+        String path = ACCOUNTS + "/" + first + "/reset-password";
+        String actorKey = "iam:limit:reset:actor:" + actor;
+        String alert = "iam:alert:ACCOUNT_RESET_PASSWORD:" + actor + ":SUCCESS_THRESHOLD:sent";
+        mvc.perform(post(path).header("Authorization", local)).andExpect(status().isForbidden());
+        assertThat(redis.hasKey(actorKey)).isFalse();
+        for (int i = 0; i < 3; i++) {
+            mvc.perform(post(path).header("Authorization", platform)).andExpect(status().isOk())
+                    .andExpect(jsonPath("$.initial_password").isNotEmpty());
+        }
+        assertLimited(post(path).header("Authorization", platform), "ACCOUNT_RESET_PASSWORD", first, null, 900);
+        assertThat(jdbc.queryForObject("SELECT account_token_version FROM iam_account WHERE account_id=?",
+                Long.class, first)).isEqualTo(4);
+        assertThat(redis.opsForValue().get(actorKey)).isEqualTo("4");
+        for (int i = 0; i < 4; i++) {
+            assertThat(redis.hasKey(alert)).isFalse();
+            mvc.perform(post(ACCOUNTS + "/" + personal() + "/reset-password").header("Authorization", platform))
+                    .andExpect(status().isOk());
+        }
+        assertThat(redis.hasKey(alert)).isTrue();
+        for (int i = 0; i < 2; i++) {
+            mvc.perform(post(ACCOUNTS + "/" + actor + "/reset-password").header("Authorization", platform))
+                    .andExpect(status().isForbidden());
+        }
+        UUID fresh = personal();
+        assertLimited(post(ACCOUNTS + "/" + fresh + "/reset-password").header("Authorization", platform),
+                "ACCOUNT_RESET_PASSWORD", fresh, null, 900);
+        assertThat(jdbc.queryForObject("SELECT password_hash FROM iam_account WHERE account_id=?",
+                String.class, fresh)).isEqualTo("unchanged");
+        assertThat(redis.hasKey("iam:account:ver:" + fresh)).isFalse();
+    }
+
+    @Test
+    void passwordResetCounterFailurePrecedesAnyCredentialChange() throws Exception {
+        UUID target = personal();
+        redis.opsForValue().set("iam:limit:reset:actor:" + actor, "broken");
+        mvc.perform(post(ACCOUNTS + "/" + target + "/reset-password").header("Authorization", platform))
+                .andExpect(status().isServiceUnavailable()).andExpect(jsonPath("$.code").value("AUTH_STATE_UNAVAILABLE"))
+                .andExpect(jsonPath("$.initial_password").doesNotExist());
+        assertThat(redis.hasKey("iam:limit:reset:target:" + target)).isFalse();
+        assertThat(jdbc.queryForObject("""
+                SELECT password_hash='unchanged' AND account_token_version=1 FROM iam_account WHERE account_id=?
+                """, Boolean.class, target)).isTrue();
+        assertThat(jdbc.queryForObject("SELECT summary FROM iam_audit_log WHERE actor_id=?", String.class, actor))
+                .isEqualTo("AUTH_STATE_UNAVAILABLE");
+    }
+
     @Test
     void incompatibleAcceptCannotConsumeCredentials() throws Exception {
         String base = "/api/admin/accounts";
@@ -740,6 +833,71 @@ class AdminApiIT extends ContainerIntegrationTest {
                 Long.class, target)).isEqualTo(5);
     }
 
+    private String tenantAdmin(UUID account, UUID scope) throws Exception {
+        jdbc.update("INSERT INTO iam_account_tenant(account_id,tenant_id,iam_role) VALUES (?,?,'TENANT_ADMIN')",
+                account, scope);
+        return bearer(account, UUID.randomUUID(), scope);
+    }
+
+    private UUID anotherTenant() {
+        return jdbc.queryForObject("INSERT INTO iam_tenant(tenant_code,tenant_name) VALUES (?,'other') RETURNING tenant_id",
+                UUID.class, "t" + UUID.randomUUID().toString().substring(0, 8));
+    }
+
+    @Test
+    void removalQuotaIsPerTenantAndActorWhileAlertCombinesSuccessfulRemovals() throws Exception {
+        String otherAdmin = tenantAdmin(personal(), tenant);
+        String alert = "iam:alert:MEMBER_REMOVE:" + tenant + ":SUCCESS_THRESHOLD:sent";
+        UUID last = personal();
+        jdbc.update("INSERT INTO iam_account_tenant(account_id,tenant_id) VALUES (?,?)", last, tenant);
+        String path = members + "/" + last;
+        mvc.perform(delete(path).header("Authorization", platform)).andExpect(status().isForbidden());
+        for (int i = 0; i < 19; i++) {
+            UUID target = personal();
+            jdbc.update("INSERT INTO iam_account_tenant(account_id,tenant_id) VALUES (?,?)", target, tenant);
+            mvc.perform(delete(members + "/" + target).header("Authorization", i < 10 ? local : otherAdmin))
+                    .andExpect(status().isNoContent());
+        }
+        assertLimited(delete(path).header("Authorization", local), "MEMBER_REMOVE", last, tenant, 60);
+        assertThat(jdbc.queryForObject("""
+                SELECT status='ACTIVE' AND membership_version=1 AND removed_at IS NULL
+                FROM iam_account_tenant WHERE tenant_id=? AND account_id=?
+                """, Boolean.class, tenant, last)).isTrue();
+        assertThat(redis.hasKey("iam:membership:" + last + ":" + tenant)).isFalse();
+        UUID otherTenant = anotherTenant();
+        String otherScope = tenantAdmin(actor, otherTenant);
+        jdbc.update("INSERT INTO iam_account_tenant(account_id,tenant_id) VALUES (?,?)", last, otherTenant);
+        mvc.perform(delete(TENANTS + "/" + otherTenant + "/members/" + last).header("Authorization", otherScope))
+                .andExpect(status().isNoContent());
+        assertThat(redis.hasKey(alert)).isFalse();
+        mvc.perform(delete(path).header("Authorization", otherAdmin)).andExpect(status().isNoContent());
+        assertThat(redis.hasKey(alert)).isTrue();
+        assertThat(jdbc.queryForObject("""
+                SELECT count(*) FROM iam_account_tenant WHERE tenant_id=? AND status='REMOVED'
+                  AND membership_version=2 AND removed_at IS NOT NULL
+                """, Integer.class, tenant)).isEqualTo(20);
+    }
+
+    @Test
+    void invalidMemberIdsConsumeTheAuthorizedTenantQuota() throws Exception {
+        for (int i = 0; i < 10; i++) {
+            mvc.perform(delete(members + "/invalid").header("Authorization", local))
+                    .andExpect(status().isBadRequest());
+        }
+        UUID target = personal();
+        jdbc.update("INSERT INTO iam_account_tenant(account_id,tenant_id) VALUES (?,?)", target, tenant);
+        assertLimited(delete(members + "/" + target).header("Authorization", local),
+                "MEMBER_REMOVE", target, tenant, 60);
+    }
+
+    @Test
+    void missingMemberConsumesQuotaWithoutSuccessfulRemoval() throws Exception {
+        mvc.perform(delete(members + "/" + UUID.randomUUID()).header("Authorization", local))
+                .andExpect(status().isNotFound());
+        assertThat(redis.opsForValue().get("iam:limit:remove:" + tenant + ":" + actor)).isEqualTo("1");
+        assertThat(redis.hasKey("iam:alert:MEMBER_REMOVE:" + tenant + ":SUCCESS_THRESHOLD")).isFalse();
+    }
+
     @Test
     void memberLifecycle() throws Exception {
         String body = "{\"phone\":\"13812345678\",\"member_name\":\"本租户员工\"}";
@@ -768,6 +926,74 @@ class AdminApiIT extends ContainerIntegrationTest {
                 """, Long.class, tenant, target)).isEqualTo(4);
     }
 
+    private MockHttpServletRequestBuilder subscription(UUID scope, UUID product, String status) {
+        return put(TENANTS + "/" + scope + "/subscriptions/" + product).header("Authorization", platform)
+                .contentType("application/json").content("""
+                        {"status":"%s","starts_at":0,"expires_at":null}
+                        """.formatted(status));
+    }
+
+    @Test
+    void recognizedDisableConsumesQuotaBeforePathValidation() throws Exception {
+        for (int i = 0; i < 5; i++) {
+            String path = i % 2 == 0 ? TENANTS + "/" + tenant + "/subscriptions/invalid"
+                    : TENANTS + "/invalid/subscriptions/" + UUID.randomUUID();
+            mvc.perform(put(path).header("Authorization", platform).contentType("application/json")
+                    .content("""
+                            {"status":"DISABLED","starts_at":0,"expires_at":null}
+                            """)).andExpect(status().isBadRequest());
+        }
+        UUID product = UUID.randomUUID();
+        assertLimited(subscription(tenant, product, "DISABLED"), "SUBSCRIPTION_PUT", product, tenant, 600);
+    }
+
+    @Test
+    void subscriptionLimitCountsAttemptsAndAlertCountsOnlyRealTransitionsAcrossTenants() throws Exception {
+        UUID product = jdbc.queryForObject("""
+                INSERT INTO iam_product(product_code,product_name) VALUES ('SUBLIMIT','测试') RETURNING id
+                """, UUID.class);
+        String counter = "iam:limit:subscription:disable:" + actor;
+        String successes = "iam:alert:SUBSCRIPTION_DISABLE:" + actor + ":SUCCESS_THRESHOLD";
+        UUID initiallyDisabled = anotherTenant();
+        mvc.perform(subscription(initiallyDisabled, product, "DISABLED")).andExpect(status().isOk());
+        mvc.perform(subscription(initiallyDisabled, product, "DISABLED")).andExpect(status().isOk());
+        assertThat(redis.hasKey(successes)).isFalse();
+        assertThat(jdbc.queryForObject("""
+                SELECT entitlement_version FROM iam_tenant_subscription WHERE tenant_id=? AND product_id=?
+                """, Long.class, initiallyDisabled, product)).isOne();
+        for (var scope : List.of(tenant, anotherTenant(), anotherTenant())) {
+            mvc.perform(subscription(scope, product, "ACTIVE")).andExpect(status().isOk());
+            assertThat(redis.hasKey(successes + ":sent")).isFalse();
+            mvc.perform(subscription(scope, product, "DISABLED")).andExpect(status().isOk())
+                    .andExpect(jsonPath("$.status").value("DISABLED"))
+                    .andExpect(jsonPath("$.disabled_now").doesNotExist())
+                    .andExpect(jsonPath("$.disabledNow").doesNotExist());
+        }
+        assertThat(redis.hasKey(successes + ":sent")).isTrue();
+        assertThat(redis.opsForValue().get(counter)).isEqualTo("5");
+        mvc.perform(subscription(tenant, product, "ACTIVE")).andExpect(status().isOk());
+        String state = "iam:entitlement:" + tenant + ":SUBLIMIT";
+        String before = redis.opsForValue().get(state);
+        assertThat(before).contains("ACTIVE");
+        for (int i = 0; i < 3; i++) {
+            assertLimited(subscription(tenant, product, "DISABLED"), "SUBSCRIPTION_PUT", product, tenant, 600);
+        }
+        assertThat(redis.hasKey("iam:alert:SUBSCRIPTION_DISABLE:" + actor + ":REPEATED_429:sent")).isTrue();
+        assertThat(redis.opsForValue().get(state)).isEqualTo(before);
+        assertThat(jdbc.queryForObject("""
+                SELECT status='ACTIVE' AND entitlement_version=3 FROM iam_tenant_subscription
+                WHERE tenant_id=? AND product_id=?
+                """, Boolean.class, tenant, product)).isTrue();
+        assertThat(jdbc.queryForObject("""
+                SELECT NOT EXISTS (SELECT FROM iam_auth_state_guard WHERE state_key=?)
+                   AND NOT EXISTS (SELECT FROM iam_auth_state_outbox WHERE state_key=?)
+                """, Boolean.class, state, state)).isTrue();
+        assertThat(jdbc.queryForObject("""
+                SELECT count(*) FROM iam_audit_log WHERE actor_id=? AND action='SUBSCRIPTION_PUT'
+                    AND result='SUCCESS' AND target=?
+                """, Integer.class, actor, product.toString())).isEqualTo(9);
+    }
+
     @Test
     void productsAndSubscriptions() throws Exception {
         String products = "/api/admin/products";
@@ -790,6 +1016,7 @@ class AdminApiIT extends ContainerIntegrationTest {
                 .content("{\"product_code\":\"OTHER\"}")).andExpect(status().isBadRequest());
         mvc.perform(patch(products + "/" + product).header("Authorization", platform).contentType("application/json")
                 .content("{\"status\":\"DISABLED\"}")).andExpect(status().isNoContent());
+        assertThat(redis.hasKey("iam:limit:subscription:disable:" + actor)).isFalse();
         // 禁止改码和停用各一次，拒绝事件也须能按动作检索，两条均不可重复。
         assertThat(jdbc.queryForList("""
                 SELECT result FROM iam_audit_log WHERE actor_id=? AND action='PRODUCT_UPDATE'

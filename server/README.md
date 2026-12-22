@@ -121,7 +121,25 @@ SELECT redirect_uris FROM oauth2_registered_client WHERE client_id = 'iam-admin-
 
 - 租户管理会话仅可访问当前租户的成员接口。列表包含已移除的关系，手机号仅返回脱敏值。恢复关系不返回密码。
 - 平台管理员与超级管理员可管理租户、账号、产品、订阅和客户端，查询审计与签名密钥元数据，执行 Guard 和 Outbox 运维操作。平台角色授撤限超级管理员，审计员仅可查询审计。
-- 接口字段见 [OpenAPI](../docs/openapi-v1.yaml)。签名密钥在线轮换归阶段 3.1，敏感操作限流归阶段 2.8。
+- 接口字段见 [OpenAPI](../docs/openapi-v1.yaml)。签名密钥在线轮换归阶段 3.1。
+
+### 敏感操作保护
+
+管理端鉴权通过后，在业务执行前按请求计数，包括后续被业务拒绝的请求。各维度从首次请求独立开窗，任一超限返回 `429 RATE_LIMITED` 和 `Retry-After`（超限窗口中最长的剩余秒数，向上取整）。计数不可用时拒绝操作并返回 `503 AUTH_STATE_UNAVAILABLE`。成功、拒绝、限流沿用独立审计。
+
+密码重置和成员移除按请求方法与路径识别，在参数绑定前计数。重置目标不是规范 UUID 时只计操作者额度。订阅写入在正文解析出 `DISABLED` 后、校验租户与产品 ID 前计数。
+
+下表为 `iam.sensitive` 下的正整数配置及联调默认值。限额按固定窗口计算，成功告警按滚动窗口计算。
+
+| 操作与配置前缀 | 限额 | 成功告警 |
+| --- | --- | --- |
+| 密码重置 `password-reset` | `window-seconds=900`，每目标账号 `per-target=3`、每操作者 `per-actor=10` | 同一窗口长度内，同一操作者重置 `alert-targets=5` 个不同账号 |
+| 成员移除 `member-removal` | `window-seconds=60`，每租户内每操作者 `per-actor=10`，单次移除 1 人 | 同一租户 `alert-seconds=300` 秒内成功移除 `alert-members=20` 名不同成员 |
+| 租户订阅停用 `subscription-disable` | `window-seconds=600`，每操作者 `per-actor=5`，每次提交 `DISABLED` 均计数 | 同一窗口长度内，同一操作者将 `alert-tenants=3` 个不同租户的订阅从 ACTIVE 改为 DISABLED |
+
+订阅写入沿用 `SUBSCRIPTION_PUT` 审计。新建即停用、重复停用不会触发成功告警。开通、续期、恢复和全局产品目录操作不占用租户订阅停用额度。
+
+同一操作者同一操作在 `repeated-limit-seconds=300` 秒内收到 `repeated-limit-threshold=3` 次 429 也触发告警。相同操作、主体和规则在 `merge-seconds=600` 秒内仅告警一次。WARN 日志按 `request_id` 关联审计，仅输出操作、规则、阈值、窗口和请求 ID。告警故障保留原请求结果，无自动封禁。
 
 ## 账号管理领域服务
 

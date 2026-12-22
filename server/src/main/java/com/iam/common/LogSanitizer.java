@@ -16,6 +16,11 @@ public final class LogSanitizer extends ClassicConverter {
 
     public record OutboxAlert(long backlog, long deadLetters, long oldestSeconds) {}
 
+    public enum SensitiveAction { ACCOUNT_RESET_PASSWORD, MEMBER_REMOVE, SUBSCRIPTION_DISABLE }
+    public enum AlertRule { REPEATED_429, SUCCESS_THRESHOLD }
+    public record SensitiveAlert(SensitiveAction action, AlertRule rule, int threshold, int windowSeconds,
+                                 UUID requestId) {}
+
     @Override
     public String convert(ILoggingEvent event) {
         StringBuilder output = new StringBuilder();
@@ -30,6 +35,12 @@ public final class LogSanitizer extends ClassicConverter {
                     output.append(" outboxBacklog=").append(alert.backlog())
                             .append(" deadLetters=").append(alert.deadLetters())
                             .append(" oldestSeconds=").append(alert.oldestSeconds());
+                } else if (value instanceof SensitiveAlert alert) {
+                    output.append(" action=").append(alert.action().name())
+                            .append(" rule=").append(alert.rule().name())
+                            .append(" threshold=").append(alert.threshold())
+                            .append(" windowSeconds=").append(alert.windowSeconds())
+                            .append(" request_id=").append(alert.requestId());
                 } else if (value instanceof ErrorCode code) {
                     output.append(" code=").append(code.name());
                 }

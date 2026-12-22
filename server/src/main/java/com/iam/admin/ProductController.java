@@ -22,10 +22,12 @@ import org.springframework.web.bind.annotation.RestController;
 class ProductController {
     private final ProductService products;
     private final SubscriptionService subscriptions;
+    private final SensitiveOperations sensitive;
 
-    ProductController(ProductService products, SubscriptionService subscriptions) {
+    ProductController(ProductService products, SubscriptionService subscriptions, SensitiveOperations sensitive) {
         this.products = products;
         this.subscriptions = subscriptions;
+        this.sensitive = sensitive;
     }
 
     @GetMapping(value = "/products", produces = AdminJson.TYPE)
@@ -64,7 +66,15 @@ class ProductController {
     @PutMapping(value = "/tenants/{tenant}/subscriptions/{product}", produces = AdminJson.TYPE)
     ResponseEntity<SubscriptionService.Subscription> subscribe(@AuthenticationPrincipal AdminAccess.Identity user,
             @PathVariable String tenant, @PathVariable String product, @RequestBody AdminInput input) {
-        return AdminJson.ok(subscriptions.put(user.actor(),
-                AdminInput.id(tenant), AdminInput.id(product), input.body()).subscription());
+        if (SubscriptionService.requestsDisable(input.body())) {
+            // 此处拒绝时尚未进入领域审计，沿用管理过滤器的 SUBSCRIPTION_PUT 失败审计。
+            sensitive.checkSubscriptionDisable(user.actor());
+        }
+        var tenantId = AdminInput.id(tenant);
+        var saved = subscriptions.put(user.actor(), tenantId, AdminInput.id(product), input.body());
+        if (saved.disabledNow()) {
+            sensitive.subscriptionDisabled(user.actor(), tenantId);
+        }
+        return AdminJson.ok(saved.subscription());
     }
 }

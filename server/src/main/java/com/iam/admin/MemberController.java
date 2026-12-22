@@ -29,11 +29,14 @@ class MemberController {
     private final MemberService members;
     private final SecurityAudit audit;
     private final JdbcTemplate jdbc;
+    private final SensitiveOperations sensitive;
 
-    MemberController(MemberService members, SecurityAudit audit, JdbcTemplate jdbc) {
+    MemberController(MemberService members, SecurityAudit audit, JdbcTemplate jdbc,
+                     SensitiveOperations sensitive) {
         this.members = members;
         this.audit = audit;
         this.jdbc = jdbc;
+        this.sensitive = sensitive;
     }
 
     private static MemberService.Actor actor(AdminAccess.Identity user) {
@@ -108,5 +111,6 @@ class MemberController {
     void remove(@AuthenticationPrincipal AdminAccess.Identity user, @PathVariable UUID tenant, @PathVariable String id) {
         UUID account = AdminInput.id(id);
         audit.execute(user.actor(), tenant, "MEMBER_REMOVE", id, () -> members.remove(actor(user), tenant, account));
+        sensitive.memberRemoved(tenant, account);
     }
 }

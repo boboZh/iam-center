@@ -29,11 +29,14 @@ class AccountController {
     private final AccountService accounts;
     private final AccountAccessService access;
     private final SecurityAudit audit;
+    private final SensitiveOperations sensitive;
 
-    AccountController(AccountService accounts, AccountAccessService access, SecurityAudit audit) {
+    AccountController(AccountService accounts, AccountAccessService access, SecurityAudit audit,
+                      SensitiveOperations sensitive) {
         this.accounts = accounts;
         this.access = access;
         this.audit = audit;
+        this.sensitive = sensitive;
     }
 
     @GetMapping(produces = AdminJson.TYPE)
@@ -109,6 +112,7 @@ class AccountController {
             var result = access.resetPassword(user.platformOperator(), account);
             return new Reset(result.initialPassword(), result.mustChangePassword());
         });
+        sensitive.passwordReset(user.actor(), account);
         return AdminJson.ok(reset);
     }
 

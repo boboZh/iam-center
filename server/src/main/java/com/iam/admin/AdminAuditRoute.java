@@ -16,7 +16,7 @@ import static org.springframework.http.HttpMethod.PATCH;
 import static org.springframework.http.HttpMethod.POST;
 import static org.springframework.http.HttpMethod.PUT;
 
-/** 仅用于业务审计尚未执行的失败请求。使用 MVC 匹配器处理上下文路径和路径编码。 */
+/** 入口限流与失败审计共用 MVC 匹配器，统一处理上下文路径和路径编码。 */
 final class AdminAuditRoute {
     private record Route(MvcRequestMatcher matcher, String action, String resource, String targetVariable) {
         Route(MvcRequestMatcher matcher, String action, String resource) {
@@ -38,6 +38,8 @@ final class AdminAuditRoute {
     }
 
     private final List<Route> routes;
+    private final MvcRequestMatcher passwordReset;
+    private final MvcRequestMatcher memberRemoval;
 
     AdminAuditRoute(HandlerMappingIntrospector mappings) {
         var mvc = new MvcRequestMatcher.Builder(mappings);
@@ -47,13 +49,15 @@ final class AdminAuditRoute {
         String subscriptions = tenants + "/{tenant}/subscriptions";
         String products = "/api/admin/products";
         String clients = "/api/admin/clients";
+        passwordReset = mvc.pattern(POST, accounts + "/{id}/reset-password");
+        memberRemoval = mvc.pattern(DELETE, members + "/{id}");
         routes = List.of(
                 new Route(mvc.pattern(GET, accounts), "ACCOUNT_LIST", "iam_account"),
                 new Route(mvc.pattern(POST, accounts), "ACCOUNT_CREATE", "iam_account"),
                 new Route(mvc.pattern(PATCH, accounts + "/{id}"), "ACCOUNT_RENAME", "iam_account", "id"),
                 new Route(mvc.pattern(PUT, accounts + "/{id}/status"), "ACCOUNT_STATUS", "iam_account", "id"),
                 new Route(mvc.pattern(PUT, accounts + "/{id}/platform-role"), "ACCOUNT_PLATFORM_ROLE", "iam_account", "id"),
-                new Route(mvc.pattern(POST, accounts + "/{id}/reset-password"), "ACCOUNT_RESET_PASSWORD", "iam_account", "id"),
+                new Route(passwordReset, "ACCOUNT_RESET_PASSWORD", "iam_account", "id"),
                 new Route(mvc.pattern(GET, accounts + "/{id}/identities"), "IDENTITY_LIST", "iam_account", "id"),
                 new Route(mvc.pattern(DELETE, accounts + "/{id}/identities/{binding}"),
                         "IDENTITY_UNBIND", "iam_external_identity", "binding"),
@@ -66,7 +70,7 @@ final class AdminAuditRoute {
                 new Route(mvc.pattern(GET, members), "MEMBER_LIST", "iam_account_tenant"),
                 new Route(mvc.pattern(POST, members), "MEMBER_ADD", "iam_account_tenant"),
                 new Route(mvc.pattern(PATCH, members + "/{id}"), "MEMBER_UPDATE", "iam_account_tenant", "id"),
-                new Route(mvc.pattern(DELETE, members + "/{id}"), "MEMBER_REMOVE", "iam_account_tenant", "id"),
+                new Route(memberRemoval, "MEMBER_REMOVE", "iam_account_tenant", "id"),
 
                 new Route(mvc.pattern(GET, products), "PRODUCT_LIST", "iam_product"),
                 new Route(mvc.pattern(POST, products), "PRODUCT_CREATE", "iam_product"),
@@ -84,6 +88,15 @@ final class AdminAuditRoute {
                         "CLIENT_ROTATE_SECRET", "iam_client_metadata", "client"),
                 new Route(mvc.pattern(GET, "/api/admin/keys"), "KEY_LIST", "iam_jwk_key"),
                 new Route(mvc.pattern(GET, "/api/admin/audit-logs"), "AUDIT_LIST", "iam_audit_log"));
+    }
+
+    void checkLimits(SensitiveOperations sensitive, HttpServletRequest request, AdminAccess.Identity identity) {
+        var reset = passwordReset.matcher(request);
+        if (reset.isMatch()) {
+            sensitive.checkPasswordReset(identity.actor(), canonicalId(reset.getVariables().get("id")));
+        } else if (memberRemoval.matches(request)) {
+            sensitive.checkMemberRemoval(identity.tenant(), identity.actor());
+        }
     }
 
     void recordFailure(SecurityAudit audit, HttpServletRequest request, AdminAccess.Identity identity) {

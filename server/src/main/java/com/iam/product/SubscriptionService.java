@@ -3,6 +3,7 @@ package com.iam.product;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.PropertyNamingStrategies;
@@ -24,7 +25,7 @@ public class SubscriptionService {
     @JsonNaming(PropertyNamingStrategies.SnakeCaseStrategy.class)
     public record Subscription(UUID productId, Status status, long startsAt, Long expiresAt) {}
     public record Page(List<Subscription> items, long page, int size, long total) {}
-    public record Saved(Subscription subscription, AuthStateService.Result publication) {}
+    public record Saved(Subscription subscription, AuthStateService.Result publication, boolean disabledNow) {}
 
     private final JdbcTemplate jdbc;
     private final TransactionTemplate transaction;
@@ -78,6 +79,10 @@ public class SubscriptionService {
                 }));
     }
 
+    public static boolean requestsDisable(JsonNode body) {
+        return body != null && Status.DISABLED.name().equals(body.path("status").textValue());
+    }
+
     public Saved put(UUID actor, UUID tenant, UUID product, JsonNode body) {
         AuthStateTransactions.requireOutsideTransaction();
         return audit.execute(actor, tenant, "SUBSCRIPTION_PUT", String.valueOf(product), () -> {
@@ -90,23 +95,29 @@ public class SubscriptionService {
                 return lockProduct(product);
             });
             var key = new AuthStateKey("iam:entitlement:" + tenant + ":" + code);
+            var disabledNow = new AtomicBoolean();
             var publication = states.change(List.of(key), () -> {
                 access.lockPlatformAdmin(actor);
                 requireTenant(tenant);
                 // 与整体启停互斥，持有共享锁直到本次写入和 Outbox 一同提交。
                 lockProduct(product);
-                Boolean exhausted = jdbc.query("""
-                        SELECT entitlement_version=9007199254740991 AND
+                // 准备和写入时都加锁复核，以写事务所见的原状态为准。新建停用行和重复停用不计成功告警。
+                jdbc.query("""
+                        SELECT status, entitlement_version=9007199254740991 AND
                             (status, starts_at, expires_at) IS DISTINCT FROM
-                            (?, to_timestamp(?), to_timestamp(?))
+                            (?, to_timestamp(?), to_timestamp(?)) AS exhausted
                         FROM iam_tenant_subscription WHERE tenant_id=? AND product_id=? FOR UPDATE
-                        """, (row, index) -> row.getBoolean(1), input.status().name(), input.startsAt(),
-                        input.expiresAt(), tenant, product).stream().findFirst().orElse(false);
-                if (exhausted) {
-                    throw new BusinessException(ErrorCode.RESOURCE_CONFLICT);
-                }
+                        """, rows -> {
+                    boolean exists = rows.next();
+                    if (exists && rows.getBoolean("exhausted")) {
+                        throw new BusinessException(ErrorCode.RESOURCE_CONFLICT);
+                    }
+                    disabledNow.set(exists && input.status() == Status.DISABLED
+                            && "ACTIVE".equals(rows.getString("status")));
+                    return null;
+                }, input.status().name(), input.startsAt(), input.expiresAt(), tenant, product);
             }, () -> save(tenant, input));
-            return new Saved(input, publication);
+            return new Saved(input, publication, disabledNow.get());
         });
     }
 
@@ -139,11 +150,14 @@ public class SubscriptionService {
         if (product == null || body == null || !body.isObject() || body.size() != 3 || !body.has("expires_at")) {
             throw new BusinessException(ErrorCode.INVALID_REQUEST);
         }
-        Status status = switch (body.path("status").asText()) {
-            case "ACTIVE" -> Status.ACTIVE;
-            case "DISABLED" -> Status.DISABLED;
-            default -> throw new BusinessException(ErrorCode.INVALID_REQUEST);
-        };
+        Status status;
+        if (requestsDisable(body)) {
+            status = Status.DISABLED;
+        } else if (Status.ACTIVE.name().equals(body.path("status").textValue())) {
+            status = Status.ACTIVE;
+        } else {
+            throw new BusinessException(ErrorCode.INVALID_REQUEST);
+        }
         long start = seconds(body.path("starts_at"));
         Long end = body.get("expires_at").isNull() ? null : seconds(body.get("expires_at"));
         if (end != null && end <= start) {

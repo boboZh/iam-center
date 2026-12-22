@@ -30,6 +30,7 @@ import org.springframework.security.web.authentication.AnonymousAuthenticationFi
 import org.springframework.security.web.servlet.util.matcher.MvcRequestMatcher;
 import org.springframework.transaction.TransactionException;
 import org.springframework.web.filter.OncePerRequestFilter;
+import org.springframework.web.servlet.DispatcherServlet;
 import org.springframework.web.servlet.HandlerExceptionResolver;
 import org.springframework.web.servlet.handler.HandlerMappingIntrospector;
 
@@ -39,6 +40,7 @@ public class AdminSecurity {
     @Bean
     @Order(1)
     SecurityFilterChain adminChain(HttpSecurity http, AdminAccess access, SecurityAudit audit,
+            SensitiveOperations sensitive,
             @Qualifier("mvcHandlerMappingIntrospector") HandlerMappingIntrospector mappings,
             @Qualifier("handlerExceptionResolver") HandlerExceptionResolver errors) throws Exception {
         var outboxRoute = new MvcRequestMatcher(mappings, "/api/admin/auth-state/outbox/**");
@@ -78,6 +80,15 @@ public class AdminSecurity {
                                 return;
                             } catch (DataAccessException | TransactionException ex) {
                                 reject(errors, request, response, new BusinessException(ErrorCode.AUTH_STATE_UNAVAILABLE));
+                                return;
+                            }
+                            // 已授权且路径已确定操作，参数绑定或响应协商失败也计入请求额度。
+                            try {
+                                auditRoute.checkLimits(sensitive, request, session);
+                            } catch (BusinessException ex) {
+                                // 此时尚未进入 DispatcherServlet，显式保留失败审计需要的错误码。
+                                request.setAttribute(DispatcherServlet.EXCEPTION_ATTRIBUTE, ex);
+                                reject(errors, request, response, ex);
                                 return;
                             }
                             SecurityContextHolder.getContext().setAuthentication(

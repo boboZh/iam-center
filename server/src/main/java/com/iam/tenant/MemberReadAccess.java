@@ -2,16 +2,14 @@ package com.iam.tenant;
 
 import java.time.Clock;
 import java.time.OffsetDateTime;
-import java.util.List;
 import java.util.UUID;
 import java.util.function.Supplier;
 
 import com.iam.common.BusinessException;
 import com.iam.common.ErrorCode;
+import com.iam.infrastructure.RedisRateLimiter;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.dao.DataAccessException;
-import org.springframework.data.redis.core.StringRedisTemplate;
-import org.springframework.data.redis.core.script.DefaultRedisScript;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.PlatformTransactionManager;
@@ -24,23 +22,16 @@ import org.springframework.util.Assert;
 class MemberReadAccess {
     record Scope(UUID tenant, String product) {}
 
-    private static final DefaultRedisScript<Long> LIMIT = new DefaultRedisScript<>("""
-            local n = redis.call('INCR', KEYS[1])
-            if n == 1 then redis.call('EXPIRE', KEYS[1], 60) end
-            if n <= tonumber(ARGV[1]) then return 0 end
-            return math.max(1, math.ceil(redis.call('PTTL', KEYS[1]) / 1000))
-            """, Long.class);
-
-    private final StringRedisTemplate redis;
+    private final RedisRateLimiter limiter;
     private final int perMinute;
     private final TransactionTemplate snapshot;
     private final JdbcTemplate jdbc;
     private final Clock clock;
 
-    MemberReadAccess(StringRedisTemplate redis, @Value("${iam.internal.members-per-minute:120}") int perMinute,
+    MemberReadAccess(RedisRateLimiter limiter, @Value("${iam.internal.members-per-minute:120}") int perMinute,
                      PlatformTransactionManager manager, JdbcTemplate jdbc, Clock clock) {
         Assert.isTrue(perMinute > 0, "Invalid member rate limit");
-        this.redis = redis;
+        this.limiter = limiter;
         this.perMinute = perMinute;
         this.jdbc = jdbc;
         this.clock = clock;
@@ -50,18 +41,7 @@ class MemberReadAccess {
     }
 
     void limit(String service, String action) {
-        try {
-            Long retry = redis.execute(LIMIT, List.of("iam:limit:members:" + service + ":" + action),
-                    Integer.toString(perMinute));
-            if (retry == null) {
-                throw new BusinessException(ErrorCode.AUTH_STATE_UNAVAILABLE);
-            }
-            if (retry > 0) {
-                throw BusinessException.rateLimited(retry);
-            }
-        } catch (DataAccessException ex) {
-            throw new BusinessException(ErrorCode.AUTH_STATE_UNAVAILABLE);
-        }
+        limiter.check(60, new RedisRateLimiter.Limit("members:" + service + ":" + action, perMinute));
     }
 
     // 先授权再读取成员，共享同一 PostgreSQL 快照，避免两次读取间订阅变更。

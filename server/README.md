@@ -80,6 +80,8 @@ docker compose down
 
 前三项请分别独立生成。引导密码可用 `openssl rand -base64 21 | tr '/+' '_-' | sed 's/^/Aa1_/'` 生成。BFF 密钥与 KEK 使用 32 字节随机值的无填充 Base64URL 编码，可每次执行一次 `openssl rand -base64 32 | tr '/+' '_-' | tr -d '='`。账号密码与客户端密钥仅保存带 `{bcrypt}` 前缀的哈希。私钥采用 AES-256-GCM 加密 PKCS#8，AAD 为 UTF-8 编码的 kid，依次存放 12 字节 nonce、密文、16 字节认证标签。再次启动不会重置账号、客户端或签名密钥，修改配置不会轮换数据库中的凭证。
 
+所有实例运行期间须保留相同的 `IAM_JWK_KEK`。密钥按需加载并每 30 秒刷新（`iam.jwk.refresh-delay`）。取用时核对数据库有效集合，只解密 ACTIVE，VERIFY_ONLY 只读未过期公钥。引用、密文、公钥或试签异常时拒绝加载，不生成临时密钥。
+
 V3 保存管理客户端后，会在同一事务中通过 SAS 按内部 ID 读回客户端。若查不到客户端，或回调白名单与配置的单个地址不完全一致，迁移会回滚。遇到此类错误，请检查数据库触发器和 SAS 的读写映射。
 
 V3 脚本执行后、事务提交前，回调会核对本次引导的管理客户端元数据、平台超管和签名密钥。每项必须恰好匹配一行，否则整个事务回滚。若出现“V3 引导校验失败”，请根据报错中的表名检查是否有触发器跳过或修改了写入，排除原因后重启重试。已完成 V3 的数据库不会自动补查或补写。
@@ -113,15 +115,21 @@ SELECT redirect_uris FROM oauth2_registered_client WHERE client_id = 'iam-admin-
 - ArchUnit 检查顶层领域包之间无循环依赖，`common` 不依赖其他领域，其他领域不反向依赖 `admin` 管理入口。
 - MyBatis 自动扫描 `com.iam` 下带 `@Mapper` 的接口。Flyway 在启动时扫描 `src/main/resources/db/migration/`。`V1__init_core_tables.sql` 用于空库初始化，创建 2 个共用域和 13 张核心表，覆盖账号、租户、成员、产品、订阅、最近租户、外部身份、SAS 授权、客户端配置和刷新会话及令牌。`V2__init_support_tables.sql` 创建状态保护、补偿队列、审计日志、JWK 密钥和 SSO 会话 5 张支撑表。已应用的迁移应保持不变，后续变更使用新版本脚本。
 - 默认配置保护 `/v3/api-docs`、`/swagger-ui.html` 和 `/actuator/metrics`。`IamApplicationTest` 使用模拟认证验证文档与指标。
-- Spring Authorization Server 使用 Spring Boot 自动配置。注册客户端后启用授权服务器端点。测试中通过 `spring.security.oauth2.authorizationserver.client` 注册临时客户端，验证 `/.well-known/openid-configuration`。V3 已写入管理客户端和签名密钥，运行时接入、登录流程及密钥轮换留待后续实现。
+- 通过环境变量 `IAM_ISSUER` 设置固定的对外 HTTPS 签发方，例如本地网关 `https://auth.iam.test:8443`。SAS 公开 `GET /.well-known/openid-configuration` 和 `GET /.well-known/jwks.json`。发现文档中的 URL 由签发方生成，不采信请求 Host。缺失配置时两个端点均返回 503，密钥加载异常时 JWKS 返回 503。授权和兑换流程在阶段 3.3 接入。
+
+## RS256 签发与验签
+
+`AccessTokenCustomizer` 沿用 POC 的 SAS 接口。服务端先建立会话，授权记录的 `sid` 和适用的 `tenant_id` 使用规范 UUID 字符串。主体名沿用 POC 的 `coalesce(username, phone)`，AT 的 `sub` 始终取账号 UUID。Web 授权范围分别为 `openid`、`openid platform` 和 `openid tenant`。签发前从同一数据库快照核对客户端、产品、账号、角色、会话、guard 和适用版本。过期时间取签发后 1800 秒与适用截止时间的最小值。
+
+`Rs256JwtEncoder` 使用 ACTIVE 行共享锁协调轮换，按原始 JSON 签署单元素受众数组。ID Token 保留客户端受众及 nonce。使用 `AccessTokenVerifier.verify(token, expectedAudience)` 时，受众须来自可信配置。验签检查签名、签发方、受众、声明类型及时间，接口继续核验当前授权和会话状态。会话建立、RT 轮换和浏览器流程分别由后续阶段接入。
 
 ## 公共管理端 API
 
-`/api/admin/**` 需要设置 `IAM_ISSUER`，请求携带 `iam-admin-web` 的 Bearer AT。过滤器验证 RS256 签名与单元素数组 `aud=["IAM_ADMIN"]`，再从 PostgreSQL 核对会话归属、有效期、账号版本、保护记录与实时角色。租户管理会话还核对租户与成员状态、版本和路径租户。测试使用隔离数据库中的测试签名和会话，真实签发与 BFF 接入见阶段 3。
+`/api/admin/**` 需要设置 `IAM_ISSUER`，请求携带 `iam-admin-web` 的 Bearer AT。过滤器验证 RS256 签名与单元素数组 `aud=["IAM_ADMIN"]`，再从 PostgreSQL 核对会话归属、有效期、账号版本、保护记录与实时角色。租户管理会话还核对租户与成员状态、版本和路径租户。轮换集成测试用隔离数据库的真实签名密钥和测试会话签发管理令牌。
 
 - 租户管理会话仅可访问当前租户的成员接口。列表包含已移除的关系，手机号仅返回脱敏值。恢复关系不返回密码。
 - 平台管理员与超级管理员可管理租户、账号、产品、订阅和客户端，查询审计与签名密钥元数据，执行 Guard 和 Outbox 运维操作。平台角色授撤限超级管理员，审计员仅可查询审计。
-- 接口字段见 [OpenAPI](../docs/openapi-v1.yaml)。签名密钥在线轮换归阶段 3.1。
+- 平台管理员和超级管理员通过 `POST /api/admin/keys/rotate` 在线轮换，返回新 ACTIVE 元数据，独立审计动作是 `KEY_ROTATE`。基于同一旧钥的并发切换只有一次成功，冲突返回 409。旧钥在切换后 30 分钟内只验签，到期立即排除，下次定时刷新写入 RETIRED 和退役时间。可用 `GET /api/admin/keys` 核对状态。接口字段见 [OpenAPI](../docs/openapi-v1.yaml)。
 
 ### 敏感操作保护
 

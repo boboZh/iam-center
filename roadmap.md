@@ -1,5 +1,29 @@
 # 开发进度
 
+## 2026-12-22 · 3.1 JWT RS256 签发、验签与 AC-13 回归
+
+- **完成时间**　2026-12-22 15:28（北京时间）
+- **开发内容与变更**　AccessTokenCustomizer 沿用 POC 的服务端授权上下文，核对会话、注册关系、角色、适用版本、保护记录和期限。Rs256JwtEncoder 锁定 ACTIVE，用 JWS 保留单元素 aud 数组。AccessTokenVerifier 复用管理端原始声明校验，AdminAccess 保留实时鉴权与越权审计。补充 AccessTokenIT、SasTokens、KeyRotationIT 和后端说明。未改计划、冻结契约及迁移。
+- **测试结果**　后端离线 clean verify 全量 86 项常规、339 项集成测试通过，零跳过。18 项契约测试通过。随后补充双服务测试，5 项架构、9 项轮换集成测试通过。AC-13 在同一 JVM 内启动两个独立 Spring Boot 服务，实测 HTTP 公钥和管理端新旧令牌互验、定时退役，另以注入时钟验证 30 分钟边界。会话创建、刷新和登录流程留在 3.2～3.4。
+
+## 2026-12-22 · 3.1 SAS 发现文档与 JWKS
+
+- **完成时间**　2026-12-22 15:20（北京时间）
+- **开发内容与变更**　DiscoverySecurity 注册仅匹配两个公开 GET 的 SAS 安全链，固定 IAM_ISSUER，收敛发现元数据。JwkKeyStore 提供只含公钥的 JWKSource。更新自动配置清单和 server/README.md。
+- **测试结果**　IamApplicationTest 和架构测试 9 项、InfrastructureIT 和 KeyRotationIT 集成测试 13 项均通过。覆盖 Host 隔离、无 issuer 或密钥故障时 503、轮换公钥集合与字段白名单、退役排除及未开放路径。
+
+## 2026-12-22 · 3.1 管理端在线轮换与退役
+
+- **完成时间**　2026-12-22 15:18（北京时间）
+- **开发内容与变更**　KeyController 和 AdminAuditRoute 接入 POST /api/admin/keys/rotate。KeyRotationService 复用平台会话锁、V3 密钥生成和独立审计，原子切换并复查密钥和 30 分钟窗口。JwkKeyStore 刷新时退役到期旧钥。更新 server/README.md。
+- **测试结果**　首轮 6 项常规、49 项集成测试通过。增加过渡窗口读回检查后 5 项架构、5 项轮换测试通过，覆盖双实例共享 PostgreSQL、并发冲突、权限和审计、密文与时间篡改回滚、到期退役。
+
+## 2026-12-22 · 3.1 持久化密钥加载与定时刷新
+
+- **完成时间**　2026-12-22 15:15（北京时间）
+- **开发内容与变更**　JwkKeyStore 按需核对有效集合并定时刷新，只有 ACTIVE 解密。SigningKeyVerifier 复用 V3 试签并校验公钥参数，CredentialProperties 统一校验外置随机凭证。更新 server/README.md。
+- **测试结果**　6 项常规、67 项集成测试通过，覆盖 V2/V3 约束和回滚、错配密钥、错误 KEK、异常密文、公钥白名单与过渡窗口。迁移和冻结契约未改。
+
 ## 2026-12-22 · 2.8 已授权请求计数与乱序告警修复
 
 - **完成时间**　2026-12-22 15:05（北京时间）

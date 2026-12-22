@@ -1,10 +1,12 @@
 package com.iam.admin;
 
 import com.iam.audit.SecurityAudit;
+import com.iam.token.KeyRotationService;
 import org.springframework.http.ResponseEntity;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
@@ -12,13 +14,23 @@ import org.springframework.web.bind.annotation.RestController;
 class KeyController {
     private final JdbcTemplate jdbc;
     private final SecurityAudit audit;
+    private final KeyRotationService rotations;
 
-    KeyController(JdbcTemplate jdbc, SecurityAudit audit) {
+    KeyController(JdbcTemplate jdbc, SecurityAudit audit, KeyRotationService rotations) {
+        this.rotations = rotations;
         this.jdbc = jdbc;
         this.audit = audit;
     }
 
     record Key(String kid, String status, long activated_at, Long verify_until) {}
+
+    @PostMapping(value = "/api/admin/keys/rotate", produces = AdminJson.TYPE)
+    ResponseEntity<Key> rotate(@AuthenticationPrincipal AdminAccess.Identity user) {
+        return AdminJson.ok(audit.execute(user.actor(), null, "KEY_ROTATE", "iam_jwk_key", () -> {
+            var key = rotations.rotate(user.platformOperator());
+            return new Key(key.kid(), "ACTIVE", key.activatedAt().getEpochSecond(), null);
+        }));
+    }
 
     @GetMapping(value = "/api/admin/keys", produces = AdminJson.TYPE)
     ResponseEntity<AdminPage<Key>> list(@AuthenticationPrincipal AdminAccess.Identity user,

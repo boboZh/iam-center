@@ -1,5 +1,6 @@
 package com.iam.common;
 
+import java.util.Base64;
 import java.util.Optional;
 
 import org.springframework.core.env.ConfigurableEnvironment;
@@ -21,6 +22,15 @@ public final class CredentialProperties {
             }
         }
         return Optional.empty();
+    }
+
+    public static String randomValue(ConfigurableEnvironment environment, String name) {
+        String value = require(environment, name);
+        if (!value.matches("[A-Za-z0-9_-]{43}") || !Base64.getUrlEncoder().withoutPadding()
+                .encodeToString(Base64.getUrlDecoder().decode(value)).equals(value)) {
+            throw new IllegalStateException(name + " 必须是 32 字节的无填充 Base64URL 编码");
+        }
+        return value;
     }
 
     public static String require(ConfigurableEnvironment environment, String name) {

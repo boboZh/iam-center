@@ -1,26 +1,17 @@
 package com.iam.infrastructure;
 
 import java.net.URI;
-import java.nio.ByteBuffer;
-import java.nio.charset.StandardCharsets;
 import java.security.GeneralSecurityException;
-import java.security.SecureRandom;
 import java.text.ParseException;
 import java.time.Clock;
 import java.time.Duration;
 import java.util.Base64;
 import java.util.UUID;
-import javax.crypto.Cipher;
-import javax.crypto.spec.GCMParameterSpec;
-import javax.crypto.spec.SecretKeySpec;
 
 import com.iam.client.ClientIds;
 import com.iam.common.CredentialProperties;
 import com.iam.identity.AccountPasswordPolicy;
 import com.nimbusds.jose.JOSEException;
-import com.nimbusds.jose.JWSAlgorithm;
-import com.nimbusds.jose.jwk.KeyUse;
-import com.nimbusds.jose.jwk.gen.RSAKeyGenerator;
 import org.flywaydb.core.api.callback.Callback;
 import org.flywaydb.core.api.callback.Context;
 import org.flywaydb.core.api.callback.Event;
@@ -40,7 +31,6 @@ import org.springframework.web.util.UriComponentsBuilder;
 /** 仅在 Flyway 实际执行 V3 时读取引导凭证，使用迁移本身的连接和事务。 */
 @Component
 final class BootstrapMigration implements Callback {
-    private static final String KEK_REF = "IAM_JWK_KEK";
     private final ConfigurableEnvironment environment;
     private final Clock clock;
     private final SigningKeyVerifier verifier;
@@ -81,8 +71,8 @@ final class BootstrapMigration implements Callback {
         } catch (IllegalArgumentException invalid) {
             throw new IllegalStateException("IAM_BOOTSTRAP_ADMIN_PASSWORD " + invalid.getMessage(), invalid);
         }
-        String secret = randomValue("IAM_ADMIN_BFF_CLIENT_SECRET");
-        String kek = randomValue(KEK_REF);
+        String secret = CredentialProperties.randomValue(environment, "IAM_ADMIN_BFF_CLIENT_SECRET");
+        String kek = CredentialProperties.randomValue(environment, SigningKeyVerifier.KEK_REF);
         if (password.equals(secret) || password.equals(kek) || secret.equals(kek)) {
             throw new IllegalStateException("引导凭证须分别生成");
         }
@@ -159,15 +149,6 @@ final class BootstrapMigration implements Callback {
         }
     }
 
-    private String randomValue(String name) {
-        String value = CredentialProperties.require(environment, name);
-        if (!value.matches("[A-Za-z0-9_-]{43}") || !Base64.getUrlEncoder().withoutPadding()
-                .encodeToString(Base64.getUrlDecoder().decode(value)).equals(value)) {
-            throw new IllegalStateException(name + " 必须是 32 字节的无填充 Base64URL 编码");
-        }
-        return value;
-    }
-
     private String redirectUri() {
         String value = environment.getRequiredProperty("IAM_ADMIN_BFF_REDIRECT_URI");
         URI uri;
@@ -191,26 +172,18 @@ final class BootstrapMigration implements Callback {
 
     private void prepareSeed(JdbcTemplate jdbc, String registeredClientId, String passwordHash, byte[] kek)
             throws GeneralSecurityException, JOSEException, ParseException {
-        String kid = UUID.randomUUID().toString();
-        var key = new RSAKeyGenerator(3072).keyID(kid).keyUse(KeyUse.SIGNATURE)
-                .algorithm(JWSAlgorithm.RS256).generate();
-        byte[] nonce = new byte[SigningKeyVerifier.NONCE_LENGTH];
-        new SecureRandom().nextBytes(nonce);
-        Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
-        cipher.init(Cipher.ENCRYPT_MODE, new SecretKeySpec(kek, "AES"), new GCMParameterSpec(128, nonce));
-        cipher.updateAAD(kid.getBytes(StandardCharsets.UTF_8));
-        byte[] encrypted = cipher.doFinal(key.toPrivateKey().getEncoded());
-
-        byte[] ciphertext = ByteBuffer.allocate(nonce.length + encrypted.length)
-                .put(nonce).put(encrypted).array();
-        String publicJwk = key.toPublicJWK().toJSONString();
-        verifier.verify(kid, publicJwk, ciphertext, kek);
+        SigningKeyVerifier.EncryptedKey key;
+        try {
+            key = verifier.generate(kek);
+        } finally {
+            java.util.Arrays.fill(kek, (byte) 0);
+        }
 
         // 参数绑定避免将凭证写入 Flyway 脚本文本，临时表随迁移事务结束自动清除。
         jdbc.update("""
                 CREATE TEMP TABLE iam_bootstrap ON COMMIT DROP AS
                 SELECT ?::text AS password_hash, ?::text AS kid, ?::jsonb AS public_jwk,
                        ?::bytea AS ciphertext, ?::text AS kek_ref, ?::text AS registered_client_id
-                """, passwordHash, kid, publicJwk, ciphertext, KEK_REF, registeredClientId);
+                """, passwordHash, key.kid(), key.publicJwk(), key.ciphertext(), SigningKeyVerifier.KEK_REF, registeredClientId);
     }
 }

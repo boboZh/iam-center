@@ -199,6 +199,11 @@ public class AccountAccessService {
         });
     }
 
+    @Transactional(propagation = Propagation.MANDATORY)
+    public void lockPlatformSession(Operator operator) {
+        lockOperator(operator, null, false);
+    }
+
     /** 在业务事务内复核已认证操作者，提交前禁止并发撤权或停用。 */
     // 受控发布会捕获二次校验拒绝并提交补偿，不能将外层事务标记为仅回滚。
     @Transactional(propagation = Propagation.MANDATORY, noRollbackFor = BusinessException.class)

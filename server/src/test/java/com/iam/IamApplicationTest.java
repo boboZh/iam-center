@@ -22,12 +22,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 @SpringBootTest(properties = {
         "spring.flyway.enabled=false",
         "iam.outbox.retry-delay=PT1H",
-        "spring.security.oauth2.authorizationserver.client.test.registration.client-id=test",
-        "spring.security.oauth2.authorizationserver.client.test.registration.client-authentication-methods=none",
-        "spring.security.oauth2.authorizationserver.client.test.registration.authorization-grant-types=authorization_code",
-        "spring.security.oauth2.authorizationserver.client.test.registration.redirect-uris=http://127.0.0.1/callback",
-        "spring.security.oauth2.authorizationserver.client.test.registration.scopes=openid",
-        "spring.security.oauth2.authorizationserver.client.test.require-proof-key=true"
+        "iam.issuer=https://iam.test"
 })
 @AutoConfigureMockMvc
 class IamApplicationTest {
@@ -49,10 +44,26 @@ class IamApplicationTest {
     }
 
     @Test
-    void configuredClientEnablesOidcDiscovery() throws Exception {
-        mvc.perform(get("/.well-known/openid-configuration"))
+    void fixedIssuerEnablesOidcDiscovery() throws Exception {
+        mvc.perform(get("/.well-known/openid-configuration").header("Host", "untrusted.example"))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.token_endpoint").value("http://localhost/oauth2/token"));
+                .andExpect(jsonPath("$.issuer").value("https://iam.test"))
+                .andExpect(jsonPath("$.jwks_uri").value("https://iam.test/.well-known/jwks.json"))
+                .andExpect(jsonPath("$.authorization_endpoint").value("https://iam.test/oauth2/authorize"))
+                .andExpect(jsonPath("$.id_token_signing_alg_values_supported[0]").value("RS256"))
+                .andExpect(jsonPath("$.subject_types_supported[0]").value("public"))
+                .andExpect(jsonPath("$.response_types_supported[0]").value("code"))
+                .andExpect(jsonPath("$.device_authorization_endpoint").doesNotExist())
+                .andExpect(jsonPath("$.token_endpoint").value("https://iam.test/oauth2/token"));
+    }
+
+    @Test
+    void discoveryDoesNotExposeOtherSasRoutes() throws Exception {
+        for (String path : new String[]{"/oauth2/jwks", "/oauth2/authorize", "/oauth2/token"}) {
+            mvc.perform(get(path)).andExpect(status().isUnauthorized());
+        }
+        mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post("/oauth2/token"))
+                .andExpect(status().isForbidden());
     }
 
     @Test

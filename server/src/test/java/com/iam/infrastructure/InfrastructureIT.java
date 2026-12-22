@@ -20,8 +20,17 @@ import org.springframework.test.context.TestPropertySource;
 import static org.awaitility.Awaitility.await;
 import static org.assertj.core.api.Assertions.assertThat;
 
-@TestPropertySource(properties = "iam.outbox.retry-delay=PT0.2S")
+@TestPropertySource(properties = {"iam.outbox.retry-delay=PT0.2S", "iam.issuer="})
 class InfrastructureIT extends ContainerIntegrationTest {
+
+    @Test
+    void missingIssuerDoesNotTrustRequestHost(@Autowired TestRestTemplate http) {
+        for (String path : new String[]{"/.well-known/openid-configuration", "/.well-known/jwks.json"}) {
+            var response = http.getForEntity(path, Map.class);
+            assertThat(response.getStatusCode()).isEqualTo(HttpStatus.SERVICE_UNAVAILABLE);
+            assertThat(response.getBody().get("code")).isEqualTo("AUTH_STATE_UNAVAILABLE");
+        }
+    }
 
     @Test
     void scheduledRetryRestoresMissingCacheAndClearsOnlyCommittedGuard(

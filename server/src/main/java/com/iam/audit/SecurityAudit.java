@@ -4,6 +4,7 @@ import java.util.UUID;
 import java.util.function.Supplier;
 
 import com.iam.common.BusinessException;
+import com.iam.common.ErrorCode;
 import com.iam.common.GlobalExceptionHandler;
 import jakarta.servlet.http.HttpServletRequest;
 import org.slf4j.Logger;
@@ -39,7 +40,7 @@ public class SecurityAudit {
         } catch (RuntimeException failure) {
             String reason = failure instanceof BusinessException rejected ? rejected.code().name() : null;
             try {
-                insert(request, actor, tenant, action, target, false, reason);
+                insert(request, actor, null, tenant, action, target, false, reason);
             } catch (RuntimeException auditFailure) {
                 log.error("Security audit unavailable for {}", action);
             }
@@ -47,7 +48,7 @@ public class SecurityAudit {
         }
         // 业务已提交，审计异常不能诱导重试或造成一次性凭证丢失。
         try {
-            insert(request, actor, tenant, action, target, true, null);
+            insert(request, actor, null, tenant, action, target, true, null);
         } catch (RuntimeException auditFailure) {
             log.error("Security audit unavailable for {}", action);
         }
@@ -62,22 +63,28 @@ public class SecurityAudit {
                 && request.getAttribute(DispatcherServlet.EXCEPTION_ATTRIBUTE) instanceof BusinessException rejected) {
             summary = rejected.code().name();
         }
-        insert(request, actor, tenant, action, target, success, summary);
+        insert(request, actor, null, tenant, action, target, success, summary);
     }
 
     public boolean recorded(HttpServletRequest request) {
         return Boolean.TRUE.equals(request.getAttribute(SecurityAudit.class.getName()));
     }
 
-    private void insert(HttpServletRequest request, UUID actor, UUID tenant, String action, String target,
+    public void recordService(HttpServletRequest request, String service, UUID tenant, String action,
+                              String product, boolean success, ErrorCode error) {
+        insert(request, null, service, tenant, action, product == null ? "iam_account_tenant" : product,
+                success, error == null ? null : error.name());
+    }
+
+    private void insert(HttpServletRequest request, UUID actor, String service, UUID tenant, String action, String target,
                         boolean success, String summary) {
         UUID requestId = request == null ? UUID.randomUUID() : GlobalExceptionHandler.requestId(request);
         String ip = request == null ? null : request.getRemoteAddr();
         String device = deviceInfo(request == null ? null : request.getHeader("User-Agent"));
         independent.executeWithoutResult(status -> jdbc.update("""
-                INSERT INTO iam_audit_log(request_id, actor_id, tenant_id, action, target, result, ip, device_info, summary)
-                VALUES (?, ?, ?, ?, ?, ?, ?::inet, ?, ?)
-                """, requestId.toString(), actor, tenant, action, target, success ? "SUCCESS" : "FAILURE",
+                INSERT INTO iam_audit_log(request_id, actor_id, service_id, tenant_id, action, target, result, ip, device_info, summary)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?::inet, ?, ?)
+                """, requestId.toString(), actor, service, tenant, action, target, success ? "SUCCESS" : "FAILURE",
                 ip, device, summary));
         if (request != null) {
             request.setAttribute(SecurityAudit.class.getName(), true);

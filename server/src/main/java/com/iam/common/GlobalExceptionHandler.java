@@ -35,12 +35,18 @@ public class GlobalExceptionHandler {
         return (UUID) request.getAttribute(REQUEST_ID);
     }
 
-    @ExceptionHandler(BusinessException.class)
-    ResponseEntity<ApiError> business(BusinessException failure, HttpServletRequest request) {
-        var response = ResponseEntity.status(failure.code().status()).cacheControl(CacheControl.noStore());
+    // 路由匹配失败时控制器尚未选定，错误写出仍须遵循安全链指定的 JSON 类型。
+    private static ResponseEntity.BodyBuilder errorResponse(HttpStatusCode status, HttpServletRequest request) {
+        var response = ResponseEntity.status(status).cacheControl(CacheControl.noStore());
         if (MediaType.APPLICATION_JSON.equals(request.getAttribute(ApiError.class.getName()))) {
             response.contentType(MediaType.APPLICATION_JSON);
         }
+        return response;
+    }
+
+    @ExceptionHandler(BusinessException.class)
+    ResponseEntity<ApiError> business(BusinessException failure, HttpServletRequest request) {
+        var response = errorResponse(failure.code().status(), request);
         if (failure.retryAfter() != null) {
             response.header(HttpHeaders.RETRY_AFTER, failure.retryAfter().toString());
         }
@@ -73,7 +79,7 @@ public class GlobalExceptionHandler {
                 case 409 -> ErrorCode.RESOURCE_CONFLICT;
                 default -> ErrorCode.INVALID_REQUEST;
             };
-            var response = ResponseEntity.status(status).cacheControl(CacheControl.noStore());
+            var response = errorResponse(status, request);
             if (!error.getHeaders().getAllow().isEmpty()) {
                 response.allow(error.getHeaders().getAllow().toArray(HttpMethod[]::new));
             }
@@ -82,7 +88,7 @@ public class GlobalExceptionHandler {
 
         UUID id = requestId(request);
         LOG.error("Unhandled request {}", id, failure);
-        return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR).cacheControl(CacheControl.noStore())
+        return errorResponse(HttpStatus.INTERNAL_SERVER_ERROR, request)
                 .body(new ApiError("INTERNAL_ERROR", "服务暂时异常，请稍后重试", id, null, null));
     }
 

@@ -207,3 +207,29 @@ V5 给 `iam_auth_state_guard` 增加 `recovering`。V6 增加可空的 `existed_
 - `retry_count >= iam.outbox.max-attempts`（默认 12）视为死信。停止自动领取，保留原记录和保护，手动失败仍保留。各实例应使用相同阈值，调高阈值会使符合条件的死信重新参与调度。
 - 每隔 `iam.outbox.scan-delay`（默认 `PT1M`）更新 Actuator 的 `iam.auth.state.outbox.backlog`（含死信的总量）、`iam.auth.state.outbox.dead.letters`（死信量）和 `iam.auth.state.outbox.oldest.seconds`（最老记录年龄）。存在死信、总量达到 `iam.outbox.backlog-limit`（默认 100）或年龄达到 `iam.outbox.age-limit-seconds`（默认 60）时输出脱敏 WARN。多实例取最大值。
 - 使用与 guard 运维相同的平台管理凭证，调用 `GET /api/admin/auth-state/outbox?page=1&size=20` 查询，按创建时间和键排序。`next_retry_at` 是 Unix 秒，死信不按此时间自动执行。修复依赖或排查状态冲突后，将单个 `{"state_key":"…"}` 提交至 `POST /api/admin/auth-state/outbox/retry`，立即重试。204 表示完成，404 时检查任务和权威行，409 时检查保护归属或并发更新，503 时检查依赖。审计动作是 `OUTBOX_LIST` 和 `OUTBOX_RETRY`。
+
+## 内部成员接口的服务身份
+
+在内网 IAM 实例直接终止 TLS。通过外部 Spring 配置提供服务器证书、私钥和只信任业务服务签发机构的信任库。使用 `client-auth: want` 时，缺证书的请求在成员接口返回 401，证书链不可信的连接在 TLS 握手阶段终止。禁止启用转发头解析或把内部路径发布到公网。现有公共网关不转发该路径。普通 HTTP、BFF 密钥、用户令牌、请求头和旧模板的 `IAM_INTERNAL_FORM_SECRET` 均不能建立服务身份。
+
+```yaml
+server:
+  forward-headers-strategy: none
+  ssl:
+    enabled: true
+    client-auth: want
+    certificate: file:/run/iam/server.crt
+    certificate-private-key: file:/run/iam/server.key
+    trust-certificate: file:/run/iam/service-ca.crt
+iam:
+  internal:
+    services:
+      - service-id: form-api
+        product-code: FORM
+        certificate-sha256: ${FORM_CERT_SHA256}
+        sources: ["10.42.0.15/32"]
+```
+
+登记客户端叶证书 DER 的 64 位小写十六进制 SHA-256 指纹。每张证书只能登记一次，每个服务只对应一个产品。轮换期间允许同一服务同时登记新旧证书，切换后撤下旧登记。来源填写直连地址或 CIDR。未登记任何服务时，内部成员接口默认拒绝所有调用。
+
+成员检索与批量回填按服务 ID 和操作分别限流，所有租户共享该服务的操作额度。`iam.internal.members-per-minute` 默认 120，可按实际调用量调整为正整数。通过身份和来源验证后开始计数，Redis 原子计数窗口为 60 秒。超出额度返回 429 和 `Retry-After`，限流或授权依赖不可用时拒绝读取并返回 503。独立审计记录服务、产品、路径租户、操作、请求 ID 和结果，不记录关键词或批量 ID 列表。

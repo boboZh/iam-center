@@ -1,1 +1,2 @@
 com.iam.admin.AdminSecurity
+com.iam.tenant.InternalMemberSecurity

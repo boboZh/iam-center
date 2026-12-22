@@ -1,0 +1,212 @@
+package com.iam.tenant;
+
+import java.io.BufferedReader;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.InputStreamReader;
+import java.nio.charset.StandardCharsets;
+import java.sql.ResultSet;
+import java.sql.SQLException;
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Set;
+import java.util.UUID;
+
+import com.fasterxml.jackson.core.JsonFactory;
+import com.fasterxml.jackson.core.JsonToken;
+import com.iam.common.BusinessException;
+import com.iam.common.ErrorCode;
+import com.iam.common.InputNormalizer;
+import com.iam.common.LogSanitizer;
+import com.iam.tenant.MemberReadAccess.Scope;
+import jakarta.servlet.http.HttpServletRequest;
+import jakarta.servlet.http.HttpServletResponse;
+import org.apache.catalina.Globals;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.MediaType;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.support.SqlArrayValue;
+import org.springframework.security.core.annotation.AuthenticationPrincipal;
+import org.springframework.util.MultiValueMap;
+import org.springframework.web.HttpMediaTypeNotAcceptableException;
+import org.springframework.web.accept.ContentNegotiationManager;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.ModelAttribute;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestHeader;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
+import org.springframework.web.bind.annotation.RestController;
+import org.springframework.web.context.request.ServletWebRequest;
+
+@RestController
+@RequestMapping(value = InternalMemberSecurity.PATH, produces = MediaType.APPLICATION_JSON_VALUE)
+class InternalMemberController {
+    private static final JsonFactory JSON = new JsonFactory();
+    private final MemberReadAccess access;
+    private final JdbcTemplate jdbc;
+    private final ContentNegotiationManager negotiation;
+
+    InternalMemberController(MemberReadAccess access, JdbcTemplate jdbc, ContentNegotiationManager negotiation) {
+        this.access = access;
+        this.jdbc = jdbc;
+        this.negotiation = negotiation;
+    }
+
+    // 先确认客户端接受 UTF-8，再固定 JSON 类型，避免写出时重新选中其他字符集。
+    @ModelAttribute
+    void prepareJson(ServletWebRequest request, HttpServletResponse response) throws HttpMediaTypeNotAcceptableException {
+        for (MediaType type : negotiation.resolveMediaTypes(request)) {
+            if (type.isCompatibleWith(MediaType.APPLICATION_JSON) && type.getQualityValue() > 0
+                    && (type.getCharset() == null || StandardCharsets.UTF_8.equals(type.getCharset()))) {
+                response.setContentType(MediaType.APPLICATION_JSON_VALUE);
+                return;
+            }
+        }
+        throw new HttpMediaTypeNotAcceptableException(List.of(MediaType.APPLICATION_JSON));
+    }
+
+    record Member(UUID account_id, String display_name, String phone_masked, String member_status) {}
+    record Page(List<Member> items, long page, int size, long total) {}
+
+    private static Member member(ResultSet row, int index) throws SQLException {
+        String phone = row.getString("phone");
+        return new Member(row.getObject("account_id", UUID.class), row.getString("name"),
+                phone == null ? null : LogSanitizer.maskPhone(phone), row.getString("status"));
+    }
+
+    @GetMapping
+    Page search(@AuthenticationPrincipal Scope scope, @RequestParam MultiValueMap<String, String> params,
+                HttpServletRequest request) {
+        // Tomcat 会跳过解码失败的参数。绑定后检查解析结果，避免将丢失的筛选条件当作未提供。
+        if (Boolean.TRUE.equals(request.getAttribute(Globals.PARAMETER_PARSE_FAILED_ATTR))) {
+            throw invalid();
+        }
+        long page = number(single(params, "page"), 1, 9007199254740991L);
+        int size = (int) number(single(params, "size"), 20, 100);
+        String term = single(params, "keyword");
+        String condition = "";
+        var args = new ArrayList<Object>();
+        args.add(scope.tenant());
+        if (term != null) {
+            if (term.isBlank() || term.indexOf(0) >= 0) {
+                throw invalid();
+            }
+            // 数字检索只走手机号分支，不能借全局脱敏展示名探测部分号码。
+            String value = term.strip();
+            if (value.matches("[0-9]{4}")) {
+                condition = " AND right(a.phone, 4)=?";
+                args.add(value);
+            } else if (value.matches("(?U)[+0-9\\s]+")) {
+                condition = " AND a.phone=?";
+                args.add(InputNormalizer.phone(value));
+            } else {
+                condition = " AND (strpos(lower(m.member_name), lower(?))>0 OR strpos(lower(a.display_name), lower(?))>0)";
+                args.add(value);
+                args.add(value);
+            }
+        }
+        args.add(size);
+        args.add((page - 1) * size);
+        String sql = """
+                WITH matching AS NOT MATERIALIZED (
+                    SELECT account_id, coalesce(nullif(member_name,''),display_name) AS name, phone, m.status, joined_at
+                    FROM iam_account a JOIN iam_account_tenant m USING (account_id)
+                    WHERE m.tenant_id=? AND a.status='ACTIVE' AND m.status='ACTIVE' AND m.removed_at IS NULL
+                    %s
+                )
+                SELECT counts.total, entries.* FROM (SELECT count(*) AS total FROM matching) counts
+                LEFT JOIN (SELECT * FROM matching ORDER BY joined_at DESC, account_id LIMIT ? OFFSET ?) entries ON true
+                ORDER BY joined_at DESC, account_id
+                """.formatted(condition);
+        return access.read(scope, () -> jdbc.query(sql, rows -> {
+            rows.next();
+            long total = rows.getLong("total");
+            var items = new ArrayList<Member>();
+            do {
+                if (rows.getObject("account_id") != null) {
+                    items.add(member(rows, items.size()));
+                }
+            } while (rows.next());
+            return new Page(items, page, size, total);
+        }, args.toArray()));
+    }
+
+    @PostMapping(value = "/batch", consumes = MediaType.APPLICATION_JSON_VALUE)
+    List<Member> batch(@AuthenticationPrincipal Scope scope, @RequestHeader(HttpHeaders.CONTENT_TYPE) MediaType type,
+                       InputStream body) {
+        if (type.getCharset() != null && !StandardCharsets.UTF_8.equals(type.getCharset())) {
+            throw invalid();
+        }
+        var ids = accountIds(body);
+        // 保留本租户原成员关系的状态和称呼，不按当前账号可用性过滤历史责任人。
+        return access.read(scope, () -> jdbc.query("""
+                SELECT account_id, coalesce(nullif(member_name,''),display_name) AS name, phone, m.status
+                FROM iam_account a JOIN iam_account_tenant m USING (account_id)
+                WHERE m.tenant_id=? AND m.account_id=ANY(?::uuid[])
+                """, InternalMemberController::member, scope.tenant(), new SqlArrayValue("uuid", ids.toArray())));
+    }
+
+    // 流式读取唯一允许的字段，遇到第 201 个元素立即拒绝，不构造无界列表。
+    private static Set<UUID> accountIds(InputStream body) {
+        try (var input = JSON.createParser(utf8Body(body))) {
+            if (input.nextToken() != JsonToken.START_OBJECT || !"account_ids".equals(input.nextFieldName())
+                    || input.nextToken() != JsonToken.START_ARRAY) {
+                throw invalid();
+            }
+            Set<UUID> ids = new HashSet<>();
+            while (input.nextToken() != JsonToken.END_ARRAY) {
+                if (input.currentToken() != JsonToken.VALUE_STRING || ids.size() >= 200) {
+                    throw invalid();
+                }
+                UUID id = InternalMemberSecurity.parseId(input.getText());
+                if (id == null || !ids.add(id)) {
+                    throw invalid();
+                }
+            }
+            if (ids.isEmpty() || input.nextToken() != JsonToken.END_OBJECT || input.nextToken() != null) {
+                throw invalid();
+            }
+            return ids;
+        } catch (IOException malformed) {
+            throw invalid();
+        }
+    }
+
+    // 固定严格 UTF-8 解码，保留原先对 UTF-8 BOM 的兼容，不让 Jackson 自动切换到 UTF-16/32。
+    private static BufferedReader utf8Body(InputStream body) throws IOException {
+        var reader = new BufferedReader(new InputStreamReader(body, StandardCharsets.UTF_8.newDecoder()));
+        reader.mark(1);
+        if (reader.read() != '\uFEFF') {
+            reader.reset();
+        }
+        return reader;
+    }
+
+    private static String single(MultiValueMap<String, String> params, String key) {
+        if (params.containsKey(key) && params.get(key).size() != 1) {
+            throw invalid();
+        }
+        return params.getFirst(key);
+    }
+
+    private static long number(String raw, long fallback, long max) {
+        if (raw == null) {
+            return fallback;
+        }
+        try {
+            long value = Long.parseLong(raw);
+            if (value >= 1 && value <= max && raw.matches("[0-9]+")) {
+                return value;
+            }
+        } catch (NumberFormatException ignored) {
+            // 超出 long 或格式错误均为无效输入。
+        }
+        throw invalid();
+    }
+
+    private static BusinessException invalid() {
+        return new BusinessException(ErrorCode.INVALID_REQUEST);
+    }
+}

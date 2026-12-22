@@ -131,7 +131,15 @@ V3 的 `must_change_password=true` 表示等待数据库换密。此时禁止签
 
 - `AccountService.createPersonal` 在独立的建号事务提交后返回初始密码，调用方不得缓存或记录该结果。已有手机号一律报冲突。账号列表按显示名、用户名、完整手机号或手机号后四位检索，手机号字段脱敏。微信绑定摘要不含 openid、unionid，解绑同时匹配账号和绑定 ID。
 - `AccountAccessService` 由管理端在完成会话鉴权后调用。授撤平台角色需传入已认证操作者 ID，领域服务复核超级管理员权限。角色变更递增账号版本并撤销 IAM_ADMIN 会话。全局停用前检查租户有效管理员，停用撤销所有刷新会话与 Web SSO，重新启用保留停用时的版本，不会恢复旧会话。
-- 账号状态和角色变更由 `GuardedAccountPublisher` 接入保护与补偿流程。返回 `COMMITTED_PENDING_PUBLICATION` 表示数据库已提交，等待 Outbox 补发，调用方不能重做业务写入。撤销单个会话时尝试即时发布。一次撤销多个会话时，账号版本和会话撤销在同一事务中提交，账号状态仍尝试即时发布，会话状态交由后台 Outbox 任务发布，返回上述待发布结果。
+- 平台核验目标身份后，管理端使用已认证操作者 ID 调用 `AccountAccessService.resetPassword`。服务在保护前和写入前复核操作者为有效的平台管理员或超级管理员。禁止重置超级管理员和本人账号。本人改密走阶段 3.3。
+- 重置按目标账号类型独立生成密码，提交后仅一次返回。对外只映射 `initial_password` 和 `must_change_password`，不得缓存或记录明文。租户专用管理员、持有平台角色（含只读审计员）或具有 ACTIVE 租户管理员成员关系的账号须在 Web 改密，其余账号清除待改密标记。重置递增账号版本，撤销全部刷新会话、刷新令牌及 Web SSO，保留微信绑定。
+- 密码重置、账号状态和角色变更由 `GuardedAccountPublisher` 接入保护与补偿流程。返回 `COMMITTED_PENDING_PUBLICATION` 表示数据库已提交，等待 Outbox 补发，调用方不能重做业务写入。撤销单个会话时尝试即时发布。一次撤销多个会话时，账号版本和会话撤销在同一事务中提交，账号状态仍尝试即时发布，会话状态交由后台 Outbox 任务发布，返回上述待发布结果。
+
+### 手机号核验
+
+V1 仅注册 `WechatPhoneVerifyProvider`（`WECHAT_PHONE_CODE`）。阶段 3.4 的绑定服务消费一次性凭证、复核客户端映射后，按服务端配置引用读取 AppSecret，构造 `MiniApp` 并传入 `verify(app, phoneCode)`。每次核验普通模式获取微信稳定版令牌，再提交一次手机号授权码。只接受水印 AppID 一致、区号为 86 的号码，返回标准化的 11 位手机号。调用方仅用该结果匹配已有个人账号。
+
+不得记录密钥、令牌、授权码、原始手机号或包含令牌的请求 URL。`SMS_CODE` 仅预留策略标识，未来可独立实现 `PhoneVerifyProvider<C>`，自行定义核验上下文。
 
 ## 账号密码
 

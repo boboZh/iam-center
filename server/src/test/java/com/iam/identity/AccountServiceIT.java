@@ -252,6 +252,104 @@ class AccountServiceIT extends ContainerIntegrationTest {
         assertThat(jdbc.queryForObject("SELECT count(*) FROM iam_auth_state_guard", Long.class)).isZero();
     }
 
+    @Test
+    void resetMemberReplacesPasswordRevokesAllSessionsAndKeepsWechat() {
+        UUID actor = platformOperator("13900000001");
+        var created = accounts.createPersonal("13900000002", "普通成员");
+        UUID id = created.account().accountId();
+        UUID business = session(id, tenant(id));
+        UUID admin = session(id, null);
+        UUID other = session(actor, null);
+        jdbc.update("""
+                INSERT INTO iam_sso_session(session_hash,account_id,account_token_version,idle_expires_at,absolute_expires_at)
+                VALUES (repeat('b',64),?,1,now()+interval '1 hour',now()+interval '2 hours')
+                """, id);
+        jdbc.update("""
+                INSERT INTO iam_external_identity(account_id,provider,app_id,openid)
+                VALUES (?, 'WECHAT_MINI', 'wx-reset', 'reset-open')
+                """, id);
+        var reset = access.resetPassword(actor, id);
+        assertThat(reset.publication()).isEqualTo(AccountStatePublisher.Result.COMMITTED_PENDING_PUBLICATION);
+        assertThat(reset.mustChangePassword()).isFalse();
+        assertThat(reset.toString()).doesNotContain(reset.initialPassword());
+        assertThat(accounts.get(id).mustChangePassword()).isFalse();
+        assertThat(accounts.identities(id)).hasSize(1);
+        assertThat(version(id)).isEqualTo(2);
+        String hash = jdbc.queryForObject("SELECT password_hash FROM iam_account WHERE account_id=?", String.class, id);
+        assertThat(encoder.matches(reset.initialPassword(), hash)).isTrue();
+        assertThat(encoder.matches(created.initialPassword(), hash)).isFalse();
+        assertThat(activeSso(id)).isFalse();
+        assertThat(jdbc.queryForObject("""
+                SELECT count(*) FROM iam_refresh_session WHERE account_id=? AND status='REVOKED'
+                AND revoke_reason='PASSWORD_RESET'
+                """, Integer.class, id)).isEqualTo(2);
+        assertThat(jdbc.queryForObject("SELECT status FROM iam_refresh_session WHERE session_id=?",
+                String.class, other)).isEqualTo("ACTIVE");
+        outbox.retry("iam:session:state:" + business);
+        outbox.retry("iam:session:state:" + admin);
+        assertRevoked(business);
+        assertRevoked(admin);
+    }
+
+    @Test
+    void resetUsesCurrentTenantRoleAndGeneratesFreshCredentials() {
+        UUID actor = platformOperator("13900000003");
+        UUID id = accounts.createPersonal("13900000004", "兼任管理员").account().accountId();
+        tenant(id);
+        jdbc.update("UPDATE iam_account_tenant SET iam_role='TENANT_ADMIN' WHERE account_id=?", id);
+        UUID sid = session(id, null);
+        var first = access.resetPassword(actor, id);
+        assertThat(first.mustChangePassword()).isTrue();
+        assertThat(accounts.get(id).mustChangePassword()).isTrue();
+        assertRevoked(sid);
+        jdbc.update("UPDATE iam_account_tenant SET status='REMOVED', removed_at=now() WHERE account_id=?", id);
+        var second = access.resetPassword(actor, id);
+        assertThat(second.mustChangePassword()).isFalse();
+        assertThat(second.initialPassword()).isNotEqualTo(first.initialPassword());
+        assertThat(version(id)).isEqualTo(3);
+    }
+
+    @Test
+    void resetRequiresPasswordChangeForDedicatedAndPlatformAdmins() {
+        UUID actor = jdbc.queryForObject("""
+                UPDATE iam_account SET must_change_password=false WHERE account_type='PLATFORM' RETURNING account_id
+                """, UUID.class);
+        UUID id = jdbc.queryForObject("""
+                INSERT INTO iam_account(username,account_type,display_name,password_hash)
+                VALUES ('reset_admin','TENANT_ADMIN','reset','test') RETURNING account_id
+                """, UUID.class);
+        var reset = access.resetPassword(actor, id);
+        AccountPasswordPolicy.TENANT_ADMIN.validate(reset.initialPassword());
+        assertThat(reset.mustChangePassword()).isTrue();
+        UUID platform = platformOperator("13900000005");
+        assertThat(access.resetPassword(actor, platform).mustChangePassword()).isTrue();
+        assertThatThrownBy(() -> access.resetPassword(platform, id)).hasMessage("FORBIDDEN_ADMIN_SCOPE");
+    }
+
+    @Test
+    void resetRejectsUnauthorizedAndProtectedTargetsBeforeGuard() {
+        UUID actor = platformOperator("13900000006");
+        UUID id = accounts.createPersonal("13900000007", "成员").account().accountId();
+        UUID root = jdbc.queryForObject("SELECT account_id FROM iam_account WHERE account_type='PLATFORM'", UUID.class);
+        assertThatThrownBy(() -> access.resetPassword(actor, root)).hasMessage("FORBIDDEN_ADMIN_SCOPE");
+        assertThatThrownBy(() -> access.resetPassword(actor, actor)).hasMessage("FORBIDDEN_ADMIN_SCOPE");
+        assertThatThrownBy(() -> access.resetPassword(id, actor)).hasMessage("FORBIDDEN_ADMIN_SCOPE");
+        jdbc.update("UPDATE iam_account SET platform_role='PLATFORM_AUDITOR' WHERE account_id=?", id);
+        assertThatThrownBy(() -> access.resetPassword(id, actor)).hasMessage("FORBIDDEN_ADMIN_SCOPE");
+        assertThatThrownBy(() -> access.resetPassword(actor, UUID.randomUUID())).hasMessage("NOT_FOUND");
+        jdbc.update("UPDATE iam_account SET account_token_version=9007199254740991 WHERE account_id=?", id);
+        assertThatThrownBy(() -> access.resetPassword(actor, id)).hasMessage("RESOURCE_CONFLICT");
+        assertThat(version(actor)).isOne();
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM iam_auth_state_guard", Long.class)).isZero();
+    }
+
+    private UUID platformOperator(String phone) {
+        return jdbc.queryForObject("""
+                INSERT INTO iam_account(phone,display_name,password_hash,account_type,platform_role)
+                VALUES (?, '平台管理员', 'test', 'PERSONAL', 'PLATFORM_ADMIN') RETURNING account_id
+                """, UUID.class, phone);
+    }
+
     private UUID tenant(UUID id) {
         UUID tenant = jdbc.queryForObject("""
                 INSERT INTO iam_tenant(tenant_code, tenant_name)
@@ -267,7 +365,7 @@ class AccountServiceIT extends ContainerIntegrationTest {
             jdbc.update("""
                     INSERT INTO oauth2_registered_client(id,client_id,client_name,client_authentication_methods,
                         authorization_grant_types,scopes,client_settings,token_settings)
-                    VALUES ('app','app','app','none','authorization_code','openid','{}','{}')
+                    VALUES ('app','app','app','none','authorization_code','openid','{}','{}') ON CONFLICT DO NOTHING
                     """);
         }
         UUID sid = UUID.randomUUID();

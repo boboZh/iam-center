@@ -104,7 +104,7 @@ SELECT redirect_uris FROM oauth2_registered_client WHERE client_id = 'iam-admin-
 
 业务登记请求不得指定 `client_id` 或 `client_secret`。每个客户端分别使用 IAM 返回的 `client.client_id`。启停、替换配置和轮换密钥时保留原标识。业务 WEB 的 `client_secret` 仅在登记或轮换成功时展示一次，轮换后更新对应 BFF 的密钥。
 
-当前骨架提供业务标识生成方法和管理端 BFF 配置读取。V3 完成后管理端读取缺失的密钥时会报错。业务登记与轮换接口尚未实现。
+业务登记、分页查询、启停、配置替换及密钥轮换由 `ClientService` 提供，公共 HTTP 入口留至 2.6。WEB 回调地址按 SAS 格式拼接后最多 1000 字符，拒绝原始逗号并校验读回集合。小程序仅接入 FORM，登记时提交服务端配置引用，禁止提交微信 AppSecret。V3 完成后管理端读取缺失的 BFF 密钥时会报错。
 
 ## 工程约定
 

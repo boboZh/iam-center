@@ -4,6 +4,7 @@ import java.io.IOException;
 import java.util.List;
 import java.util.UUID;
 
+import com.iam.audit.SecurityAudit;
 import com.iam.common.BusinessException;
 import com.iam.common.ErrorCode;
 import com.iam.common.GlobalExceptionHandler;
@@ -18,17 +19,13 @@ import org.springframework.boot.actuate.autoconfigure.security.servlet.Managemen
 import org.springframework.context.annotation.Bean;
 import org.springframework.core.annotation.Order;
 import org.springframework.dao.DataAccessException;
-import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import org.springframework.security.config.annotation.web.builders.HttpSecurity;
 import org.springframework.security.config.http.SessionCreationPolicy;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.security.web.SecurityFilterChain;
 import org.springframework.security.web.authentication.AnonymousAuthenticationFilter;
-import org.springframework.transaction.PlatformTransactionManager;
-import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.TransactionException;
-import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.security.web.servlet.util.matcher.MvcRequestMatcher;
 import org.springframework.web.filter.OncePerRequestFilter;
 import org.springframework.web.servlet.HandlerExceptionResolver;
@@ -39,13 +36,10 @@ import org.springframework.web.servlet.handler.HandlerMappingIntrospector;
 public class GuardSecurity {
     @Bean
     @Order(1)
-    SecurityFilterChain guardChain(HttpSecurity http, PlatformAccess access, JdbcTemplate jdbc,
-            PlatformTransactionManager transactions,
+    SecurityFilterChain guardChain(HttpSecurity http, PlatformAccess access, SecurityAudit audit,
             @Qualifier("mvcHandlerMappingIntrospector") HandlerMappingIntrospector mappings,
             @Qualifier("handlerExceptionResolver") HandlerExceptionResolver errors) throws Exception {
         var outboxRoute = new MvcRequestMatcher(mappings, "/api/admin/auth-state/outbox/**");
-        var audit = new TransactionTemplate(transactions);
-        audit.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
         return http.securityMatcher("/api/admin/auth-state/guards", "/api/admin/auth-state/guards/**",
                         "/api/admin/auth-state/outbox", "/api/admin/auth-state/outbox/**")
                 .sessionManagement(session -> session.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
@@ -72,16 +66,16 @@ public class GuardSecurity {
                         } finally {
                             var identity = session;
                             try {
-                                audit.executeWithoutResult(status -> writeAudit(jdbc, request, response, identity, outbox));
+                                writeAudit(audit, request, response, identity, outbox);
                             } catch (DataAccessException | TransactionException ex) {
-                                logger.error("Guard audit unavailable", ex);
+                                logger.error("Guard audit unavailable");
                             }
                         }
                     }
                 }, AnonymousAuthenticationFilter.class).build();
     }
 
-    private static void writeAudit(JdbcTemplate jdbc, HttpServletRequest request, HttpServletResponse response,
+    private static void writeAudit(SecurityAudit audit, HttpServletRequest request, HttpServletResponse response,
                                    PlatformAccess.Identity identity, boolean outbox) {
         var recovery = (GuardController.Recovery) request.getAttribute(GuardController.RECOVERY);
         UUID actor = identity == null ? null : identity.actor();
@@ -93,32 +87,11 @@ public class GuardSecurity {
             target = name;
             tenant = GuardController.tenantId(name);
         }
-        String summary = null;
         if (recovery != null) {
             tenant = GuardController.tenantId(recovery.key().value());
             target = recovery.key().value();
-            summary = "operation_id=" + recovery.operation();
         }
-        jdbc.update("""
-                INSERT INTO iam_audit_log(request_id, actor_id, tenant_id, action, target, result, ip, device_info, summary)
-                VALUES (?, ?, ?, ?, ?, ?, ?::inet, ?, ?)
-                """, GlobalExceptionHandler.requestId(request).toString(), actor, tenant,
-                action, target,
-                response.getStatus() < 300 ? "SUCCESS" : "FAILURE", request.getRemoteAddr(),
-                deviceInfo(request.getHeader("User-Agent")), summary);
-    }
-
-    // 只记录固定设备类别，避免写入原始请求头中的标识符或凭证。
-    private static String deviceInfo(String agent) {
-        if (agent == null || agent.isBlank()) {
-            return "UNKNOWN";
-        }
-        if (agent.contains("Android") || agent.contains("iPhone") || agent.contains("iPad")) {
-            return "MOBILE";
-        }
-        if (agent.contains("Windows NT") || agent.contains("Macintosh") || agent.contains("X11")) {
-            return "DESKTOP";
-        }
-        return "OTHER";
+        audit.record(request, actor, tenant, action, target, response.getStatus() < 300,
+                recovery == null ? null : recovery.operation());
     }
 }

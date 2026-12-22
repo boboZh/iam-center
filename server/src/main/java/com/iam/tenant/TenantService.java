@@ -4,6 +4,8 @@ import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.UUID;
 
+import com.fasterxml.jackson.databind.PropertyNamingStrategies;
+import com.fasterxml.jackson.databind.annotation.JsonNaming;
 import com.iam.common.BusinessException;
 import com.iam.common.ErrorCode;
 import com.iam.identity.AccountAccessService;
@@ -38,8 +40,10 @@ public class TenantService {
         this.encoder = encoder;
     }
 
+    @JsonNaming(PropertyNamingStrategies.SnakeCaseStrategy.class)
     public record Tenant(UUID tenantId, String tenantCode, String tenantName, String status) {}
 
+    @JsonNaming(PropertyNamingStrategies.SnakeCaseStrategy.class)
     public record Created(Tenant tenant, UUID accountId, String username, String initialPassword) {
         @Override
         public String toString() {

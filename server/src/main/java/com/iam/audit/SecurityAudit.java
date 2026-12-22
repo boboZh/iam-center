@@ -15,6 +15,7 @@ import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.web.context.request.RequestContextHolder;
 import org.springframework.web.context.request.ServletRequestAttributes;
+import org.springframework.web.servlet.DispatcherServlet;
 
 @Service
 public class SecurityAudit {
@@ -55,7 +56,17 @@ public class SecurityAudit {
 
     public void record(HttpServletRequest request, UUID actor, UUID tenant, String action, String target,
                        boolean success, UUID operation) {
-        insert(request, actor, tenant, action, target, success, operation == null ? null : "operation_id=" + operation);
+        String summary = operation == null ? null : "operation_id=" + operation;
+        // MVC 已处理的创建失败由过滤器补记，沿用领域审计的错误码白名单。
+        if (!success && operation == null && request != null
+                && request.getAttribute(DispatcherServlet.EXCEPTION_ATTRIBUTE) instanceof BusinessException rejected) {
+            summary = rejected.code().name();
+        }
+        insert(request, actor, tenant, action, target, success, summary);
+    }
+
+    public boolean recorded(HttpServletRequest request) {
+        return Boolean.TRUE.equals(request.getAttribute(SecurityAudit.class.getName()));
     }
 
     private void insert(HttpServletRequest request, UUID actor, UUID tenant, String action, String target,
@@ -68,6 +79,9 @@ public class SecurityAudit {
                 VALUES (?, ?, ?, ?, ?, ?, ?::inet, ?, ?)
                 """, requestId.toString(), actor, tenant, action, target, success ? "SUCCESS" : "FAILURE",
                 ip, device, summary));
+        if (request != null) {
+            request.setAttribute(SecurityAudit.class.getName(), true);
+        }
     }
 
     // 只记录固定设备类别，避免写入原始请求头中的标识符或凭证。

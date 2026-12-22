@@ -11,6 +11,7 @@ import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpMethod;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.HttpStatusCode;
+import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.http.converter.HttpMessageNotReadableException;
 import org.springframework.security.access.AccessDeniedException;
@@ -37,6 +38,9 @@ public class GlobalExceptionHandler {
     @ExceptionHandler(BusinessException.class)
     ResponseEntity<ApiError> business(BusinessException failure, HttpServletRequest request) {
         var response = ResponseEntity.status(failure.code().status()).cacheControl(CacheControl.noStore());
+        if (MediaType.APPLICATION_JSON.equals(request.getAttribute(ApiError.class.getName()))) {
+            response.contentType(MediaType.APPLICATION_JSON);
+        }
         if (failure.retryAfter() != null) {
             response.header(HttpHeaders.RETRY_AFTER, failure.retryAfter().toString());
         }

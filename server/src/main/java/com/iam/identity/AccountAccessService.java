@@ -5,6 +5,7 @@ import java.util.Objects;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicBoolean;
 
+import com.iam.common.AuthorizationReadFailure;
 import com.iam.common.BusinessException;
 import com.iam.common.ErrorCode;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -29,19 +30,29 @@ public class AccountAccessService {
         this.encoder = encoder;
     }
 
-    public AccountStatePublisher.Result setStatus(UUID id, Status status) {
+    /** 由管理入口从已认证的平台会话构造，不从业务请求体读取。 */
+    public record Operator(UUID accountId, UUID sessionId, long version) {
+        public Operator {
+            if (accountId == null || sessionId == null || version < 1) {
+                throw new BusinessException(ErrorCode.FORBIDDEN_ADMIN_SCOPE);
+            }
+        }
+    }
+
+    public AccountStatePublisher.Result setStatus(Operator operator, UUID id, Status status) {
         if (status == null) {
             throw new BusinessException(ErrorCode.INVALID_REQUEST);
         }
-        return change(id, status, null, null);
-    }
-
-    /** actorId 来自管理端已认证的身份。传入 null 角色表示撤销。 */
-    public AccountStatePublisher.Result setPlatformRole(UUID actorId, UUID id, PlatformRole role) {
-        if (actorId == null) {
+        // 包括幂等启用。拒绝发生在创建目标保护记录之前。
+        if (operator == null || operator.accountId().equals(id)) {
             throw new BusinessException(ErrorCode.FORBIDDEN_ADMIN_SCOPE);
         }
-        return change(id, null, actorId, role);
+        return change(id, status, operator, null);
+    }
+
+    /** 传入 null 角色表示撤销。 */
+    public AccountStatePublisher.Result setPlatformRole(Operator operator, UUID id, PlatformRole role) {
+        return change(id, null, operator, role);
     }
 
     public record PasswordReset(String initialPassword, boolean mustChangePassword,
@@ -53,15 +64,15 @@ public class AccountAccessService {
     }
 
     /** 平台完成身份核验后调用。本人改密走旧密码校验流程。 */
-    public PasswordReset resetPassword(UUID actorId, UUID id) {
+    public PasswordReset resetPassword(Operator operator, UUID id) {
         if (id == null) {
             throw new BusinessException(ErrorCode.INVALID_REQUEST);
         }
-        if (actorId == null || actorId.equals(id)) {
+        if (operator == null || operator.accountId().equals(id)) {
             throw new BusinessException(ErrorCode.FORBIDDEN_ADMIN_SCOPE);
         }
         // 在保护和行锁之外完成 bcrypt，持锁后复核策略和权限。
-        requirePlatformOperator(actorId, false);
+        AuthorizationReadFailure.check(() -> requirePlatformOperator(operator.accountId(), false));
         AccountPasswordPolicy policy = jdbc.query("SELECT account_type FROM iam_account WHERE account_id=?",
                 (row, index) -> AccountPasswordPolicy.valueOf(row.getString(1)), id).stream().findFirst()
                 .orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND));
@@ -69,9 +80,8 @@ public class AccountAccessService {
         String hash = encoder.encode(policy, password);
         AtomicBoolean mustChange = new AtomicBoolean();
         var publication = states.change(id, () -> {
-            lockAccounts(actorId, id);
-            requirePlatformOperator(actorId, false);
-            Target target = lockTarget(id);
+            lockOperator(operator, id, false);
+            Target target = AuthorizationReadFailure.read(() -> lockTarget(id));
             requireEditable(target.role());
             if (target.policy() != policy || target.version() == 9_007_199_254_740_991L) {
                 throw new BusinessException(ErrorCode.RESOURCE_CONFLICT);
@@ -93,18 +103,15 @@ public class AccountAccessService {
         return new PasswordReset(password, mustChange.get(), publication);
     }
 
-    private AccountStatePublisher.Result change(UUID id, Status status, UUID actorId, PlatformRole role) {
+    private AccountStatePublisher.Result change(UUID id, Status status, Operator operator, PlatformRole role) {
         if (id == null) {
             throw new BusinessException(ErrorCode.INVALID_REQUEST);
         }
         boolean roleChange = status == null;
         String roleName = role == null ? null : role.name();
         return states.change(id, () -> {
-            if (roleChange) {
-                lockAccounts(actorId, id);
-                requirePlatformOperator(actorId, true);
-            }
-            Target target = lockTarget(id);
+            lockOperator(operator, id, roleChange);
+            Target target = AuthorizationReadFailure.read(() -> lockTarget(id));
             requireEditable(target.role());
             if (role != null && target.policy() == AccountPasswordPolicy.TENANT_ADMIN) {
                 throw new BusinessException(ErrorCode.RESOURCE_CONFLICT);
@@ -155,20 +162,51 @@ public class AccountAccessService {
                 .orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND));
     }
 
-    private void lockAccounts(UUID actorId, UUID id) {
-        // 互相授撤时按相同顺序锁定操作者和目标。
-        jdbc.query("""
-                SELECT account_id FROM iam_account WHERE account_id IN (?, ?)
-                ORDER BY account_id FOR UPDATE
-                """, row -> {}, actorId, id);
+    // 建号只锁操作者。其余写入按统一顺序锁账号，再锁原会话，持锁至本次事务结束。
+    @Transactional(propagation = Propagation.MANDATORY)
+    void lockOperator(Operator operator, UUID target, boolean superOnly) {
+        if (operator == null) {
+            throw new BusinessException(ErrorCode.FORBIDDEN_ADMIN_SCOPE);
+        }
+        UUID actor = operator.accountId();
+        AuthorizationReadFailure.check(() -> {
+            if (target == null) {
+                // 建号不会修改操作者。与成员建号共享读锁，避免和新手机号的唯一索引互等。
+                // 共享锁仍阻止并发停用、改密和撤权，直至本事务结束。
+                jdbc.query("SELECT account_id FROM iam_account WHERE account_id=? FOR SHARE", row -> {}, actor);
+            } else {
+                jdbc.query("""
+                        SELECT account_id FROM iam_account WHERE account_id IN (?, ?)
+                        ORDER BY account_id FOR UPDATE
+                        """, row -> {}, actor, target);
+            }
+            jdbc.query("""
+                    SELECT session_id FROM iam_refresh_session WHERE session_id=? AND account_id=? FOR SHARE
+                    """, row -> {}, operator.sessionId(), actor);
+            requirePlatformOperator(actor, superOnly);
+            // 锁等待可能跨过过期时间，不能用事务开始时的 now()。
+            Boolean current = jdbc.queryForObject("""
+                    SELECT EXISTS (
+                        SELECT FROM iam_refresh_session s JOIN iam_account a USING(account_id)
+                        WHERE s.session_id=? AND s.account_id=? AND s.audience='IAM_ADMIN' AND s.tenant_id IS NULL
+                        AND s.status='ACTIVE' AND s.idle_expires_at>clock_timestamp()
+                        AND s.absolute_expires_at>clock_timestamp()
+                        AND s.account_token_version=? AND a.account_token_version=s.account_token_version)
+                    """, Boolean.class, operator.sessionId(), actor, operator.version());
+            if (!Boolean.TRUE.equals(current)) {
+                throw new BusinessException(ErrorCode.FORBIDDEN_ADMIN_SCOPE);
+            }
+        });
     }
 
     /** 在业务事务内复核已认证操作者，提交前禁止并发撤权或停用。 */
     // 受控发布会捕获二次校验拒绝并提交补偿，不能将外层事务标记为仅回滚。
     @Transactional(propagation = Propagation.MANDATORY, noRollbackFor = BusinessException.class)
     public void lockPlatformAdmin(UUID actorId) {
-        jdbc.query("SELECT account_id FROM iam_account WHERE account_id=? FOR SHARE", row -> {}, actorId);
-        requirePlatformOperator(actorId, false);
+        AuthorizationReadFailure.check(() -> {
+            jdbc.query("SELECT account_id FROM iam_account WHERE account_id=? FOR SHARE", row -> {}, actorId);
+            requirePlatformOperator(actorId, false);
+        });
     }
 
     private void requirePlatformOperator(UUID actorId, boolean superOnly) {

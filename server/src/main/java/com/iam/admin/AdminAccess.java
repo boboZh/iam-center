@@ -9,6 +9,7 @@ import java.util.UUID;
 import com.iam.client.ClientIds;
 import com.iam.common.BusinessException;
 import com.iam.common.ErrorCode;
+import com.iam.identity.AccountAccessService.Operator;
 import com.nimbusds.jose.JOSEException;
 import com.nimbusds.jose.JWSAlgorithm;
 import com.nimbusds.jose.crypto.RSASSAVerifier;
@@ -19,18 +20,28 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Component;
 
 @Component
-class PlatformAccess {
+class AdminAccess {
     private final JdbcTemplate jdbc;
     private final Clock clock;
     private final String issuer;
 
-    PlatformAccess(JdbcTemplate jdbc, Clock clock, @Value("${iam.issuer:}") String issuer) {
+    AdminAccess(JdbcTemplate jdbc, Clock clock, @Value("${iam.issuer:}") String issuer) {
         this.jdbc = jdbc;
         this.clock = clock;
         this.issuer = issuer;
     }
 
-    record Identity(UUID actor, UUID tenant, UUID sid, long version) {}
+    record Identity(UUID actor, UUID tenant, UUID sid, long version, boolean management,
+                    long tenantVersion, long membershipVersion) {
+        Operator platformOperator() {
+            if (!management || tenant != null) {
+                throw new BusinessException(ErrorCode.FORBIDDEN_ADMIN_SCOPE);
+            }
+            return new Operator(actor, sid, version);
+        }
+    }
+
+    enum Scope { PLATFORM, SUPER, AUDIT, MEMBERS }
 
     Identity verifyToken(String authorization) {
         if (authorization == null || !authorization.startsWith("Bearer ") || issuer.isBlank()) {
@@ -78,32 +89,42 @@ class PlatformAccess {
             checkBusinessClaims(claims);
         }
         UUID tenant = null;
+        long tenantVersion = 0;
+        long membershipVersion = 0;
         if (!management || claims.containsKey("tenant_id") || claims.containsKey("tenant_version")
                 || claims.containsKey("membership_version")) {
             tenant = uuid(claims.get("tenant_id"));
-            version(claims.get("tenant_version"));
-            version(claims.get("membership_version"));
+            tenantVersion = version(claims.get("tenant_version"));
+            membershipVersion = version(claims.get("membership_version"));
         }
         if (now >= expires) {
             throw new BusinessException(ErrorCode.TOKEN_EXPIRED);
         }
-        return new Identity(actor, tenant, sid, version);
+        return new Identity(actor, tenant, sid, version, management, tenantVersion, membershipVersion);
     }
 
     // 验签身份用于失败审计，只有实时授权成功后才可写入认证上下文。
-    void requirePlatformAdmin(Identity identity) {
-        if (identity.tenant() != null) {
+    void authorize(Identity identity, Scope scope, String pathTenant) {
+        if (!identity.management() || (scope == Scope.MEMBERS
+                ? identity.tenant() == null || !identity.tenant().toString().equals(pathTenant)
+                : identity.tenant() != null)) {
             throw new BusinessException(ErrorCode.FORBIDDEN_ADMIN_SCOPE);
         }
         var sessions = jdbc.query("""
-                    SELECT a.platform_role IN ('PLATFORM_SUPER_ADMIN','PLATFORM_ADMIN') AS platform_admin,
+                    SELECT a.platform_role, m.iam_role, t.status AS tenant_status, m.status AS member_status,
+                           t.tenant_version=? AND s.tenant_version=t.tenant_version AS current_tenant,
+                           m.membership_version=? AND s.membership_version=m.membership_version AS current_member,
                            EXISTS (SELECT FROM iam_auth_state_guard
-                                   WHERE state_key='iam:account:ver:' || a.account_id::text) AS blocked,
+                                   WHERE state_key IN ('iam:account:ver:' || a.account_id::text,
+                                       'iam:tenant:' || s.tenant_id::text,
+                                       'iam:membership:' || a.account_id::text || ':' || s.tenant_id::text)) AS blocked,
                            s.status='ACTIVE' AND s.idle_expires_at>now() AND s.absolute_expires_at>now() AS live,
                            a.status='ACTIVE' AS enabled, a.must_change_password,
                            a.account_token_version=? AND s.account_token_version=a.account_token_version AS current_version
                     FROM iam_refresh_session s JOIN iam_account a USING(account_id)
-                    WHERE s.session_id=? AND s.account_id=? AND s.audience='IAM_ADMIN' AND s.tenant_id IS NULL
+                    LEFT JOIN iam_tenant t ON t.tenant_id=s.tenant_id
+                    LEFT JOIN iam_account_tenant m ON m.account_id=a.account_id AND m.tenant_id=s.tenant_id
+                    WHERE s.session_id=? AND s.account_id=? AND s.audience='IAM_ADMIN' AND s.tenant_id IS NOT DISTINCT FROM ?
                 """, (row, i) -> {
                     if (row.getBoolean("blocked")) {
                         throw new BusinessException(ErrorCode.AUTH_STATE_UNAVAILABLE);
@@ -120,8 +141,27 @@ class PlatformAccess {
                     if (row.getBoolean("must_change_password")) {
                         throw invalid();
                     }
-                    return row.getBoolean("platform_admin");
-                }, identity.version(), identity.sid(), identity.actor());
+                    if (scope == Scope.MEMBERS) {
+                        if (!"ACTIVE".equals(row.getString("tenant_status"))) {
+                            throw new BusinessException(ErrorCode.TENANT_DISABLED);
+                        }
+                        if (!row.getBoolean("current_tenant")) {
+                            throw new BusinessException(ErrorCode.TENANT_VERSION_MISMATCH);
+                        }
+                        if (!"ACTIVE".equals(row.getString("member_status"))) {
+                            throw new BusinessException(ErrorCode.MEMBERSHIP_REVOKED);
+                        }
+                        if (!row.getBoolean("current_member")) {
+                            throw new BusinessException(ErrorCode.MEMBERSHIP_VERSION_MISMATCH);
+                        }
+                        return "TENANT_ADMIN".equals(row.getString("iam_role"));
+                    }
+                    String role = row.getString("platform_role");
+                    return "PLATFORM_SUPER_ADMIN".equals(role)
+                            || scope != Scope.SUPER && "PLATFORM_ADMIN".equals(role)
+                            || scope == Scope.AUDIT && "PLATFORM_AUDITOR".equals(role);
+                }, identity.tenantVersion(), identity.membershipVersion(), identity.version(),
+                identity.sid(), identity.actor(), identity.tenant());
         if (sessions.isEmpty()) {
             throw invalid();
         }

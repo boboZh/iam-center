@@ -6,6 +6,9 @@ import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicReference;
 
+import com.fasterxml.jackson.databind.PropertyNamingStrategies;
+import com.fasterxml.jackson.databind.annotation.JsonNaming;
+import com.iam.common.AuthorizationReadFailure;
 import com.iam.common.BusinessException;
 import com.iam.common.ErrorCode;
 import com.iam.common.InputNormalizer;
@@ -23,6 +26,7 @@ public class MemberService {
     /** 仅从已认证的租户管理会话提取。 */
     public record Actor(UUID accountId, UUID tenantId) {}
 
+    @JsonNaming(PropertyNamingStrategies.SnakeCaseStrategy.class)
     public record Member(UUID accountId, String displayName, String phoneMasked, String memberStatus,
                          String memberName, String iamRole, long joinedAt) {}
 
@@ -51,7 +55,7 @@ public class MemberService {
         requireScope(actor, tenantId);
         validateName(memberName);
         String normalized = InputNormalizer.phone(phone);
-        requireAdmin(actor, tenantId, false);
+        AuthorizationReadFailure.check(() -> requireAdmin(actor, tenantId, false));
         // 预读仅选择事务路径。恢复涉及旧版本，必须在保护协议内重新检查。
         Optional<UUID> removed = jdbc.queryForList("""
                 SELECT account_id FROM iam_account JOIN iam_account_tenant m USING(account_id)
@@ -234,11 +238,13 @@ public class MemberService {
 
     private void lockAndAuthorize(Actor actor, UUID tenantId, UUID target, boolean guardedChange) {
         // 与全局停用一致，先按固定顺序锁账号，再锁租户，用新快照复核权限。
-        jdbc.query("SELECT account_id FROM iam_account WHERE account_id IN (?, ?) ORDER BY account_id FOR SHARE",
-                row -> {}, actor.accountId(), target);
-        jdbc.query("SELECT tenant_id FROM iam_tenant WHERE tenant_id=? FOR UPDATE", row -> {}, tenantId);
-        // 修改自身时，由 AuthStateService 对目标成员键做唯一占用及操作归属检查。
-        requireAdmin(actor, tenantId, guardedChange && actor.accountId().equals(target));
+        AuthorizationReadFailure.check(() -> {
+            jdbc.query("SELECT account_id FROM iam_account WHERE account_id IN (?, ?) ORDER BY account_id FOR SHARE",
+                    row -> {}, actor.accountId(), target);
+            jdbc.query("SELECT tenant_id FROM iam_tenant WHERE tenant_id=? FOR UPDATE", row -> {}, tenantId);
+            // 修改自身时，由 AuthStateService 对目标成员键做唯一占用及操作归属检查。
+            requireAdmin(actor, tenantId, guardedChange && actor.accountId().equals(target));
+        });
     }
 
     private void requireAdmin(Actor actor, UUID tenantId, boolean guardedSelf) {

@@ -5,6 +5,8 @@ import java.util.List;
 import java.util.UUID;
 
 import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.PropertyNamingStrategies;
+import com.fasterxml.jackson.databind.annotation.JsonNaming;
 import com.iam.audit.SecurityAudit;
 import com.iam.common.BusinessException;
 import com.iam.common.ErrorCode;
@@ -19,6 +21,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 @Service
 public class SubscriptionService {
     public enum Status { ACTIVE, DISABLED }
+    @JsonNaming(PropertyNamingStrategies.SnakeCaseStrategy.class)
     public record Subscription(UUID productId, Status status, long startsAt, Long expiresAt) {}
     public record Page(List<Subscription> items, long page, int size, long total) {}
     public record Saved(Subscription subscription, AuthStateService.Result publication) {}

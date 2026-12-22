@@ -5,6 +5,8 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
 
+import com.fasterxml.jackson.databind.PropertyNamingStrategies;
+import com.fasterxml.jackson.databind.annotation.JsonNaming;
 import com.iam.audit.SecurityAudit;
 import com.iam.common.BusinessException;
 import com.iam.common.ErrorCode;
@@ -19,6 +21,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 @Service
 public class ProductService {
     public enum Status { ACTIVE, DISABLED }
+    @JsonNaming(PropertyNamingStrategies.SnakeCaseStrategy.class)
     public record Product(UUID productId, String productCode, String productName, Status status) {}
     public record Page(List<Product> items, long page, int size, long total) {}
 

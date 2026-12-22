@@ -104,7 +104,7 @@ SELECT redirect_uris FROM oauth2_registered_client WHERE client_id = 'iam-admin-
 
 业务登记请求不得指定 `client_id` 或 `client_secret`。每个客户端分别使用 IAM 返回的 `client.client_id`。启停、替换配置和轮换密钥时保留原标识。业务 WEB 的 `client_secret` 仅在登记或轮换成功时展示一次，轮换后更新对应 BFF 的密钥。
 
-业务登记、分页查询、启停、配置替换及密钥轮换由 `ClientService` 提供，公共 HTTP 入口留至 2.6。WEB 回调地址按 SAS 格式拼接后最多 1000 字符，拒绝原始逗号并校验读回集合。小程序仅接入 FORM，登记时提交服务端配置引用，禁止提交微信 AppSecret。V3 完成后管理端读取缺失的 BFF 密钥时会报错。
+业务登记、分页查询、启停、配置替换及密钥轮换由 `ClientService` 提供，公共 HTTP 入口为 `/api/admin/clients`。WEB 回调地址按 SAS 格式拼接后最多 1000 字符，拒绝原始逗号并校验读回集合。小程序仅接入 FORM，登记时提交服务端配置引用，禁止提交微信 AppSecret。V3 完成后管理端读取缺失的 BFF 密钥时会报错。
 
 ## 工程约定
 
@@ -115,7 +115,18 @@ SELECT redirect_uris FROM oauth2_registered_client WHERE client_id = 'iam-admin-
 - 默认配置保护 `/v3/api-docs`、`/swagger-ui.html` 和 `/actuator/metrics`。`IamApplicationTest` 使用模拟认证验证文档与指标。
 - Spring Authorization Server 使用 Spring Boot 自动配置。注册客户端后启用授权服务器端点。测试中通过 `spring.security.oauth2.authorizationserver.client` 注册临时客户端，验证 `/.well-known/openid-configuration`。V3 已写入管理客户端和签名密钥，运行时接入、登录流程及密钥轮换留待后续实现。
 
+## 公共管理端 API
+
+`/api/admin/**` 需要设置 `IAM_ISSUER`，请求携带 `iam-admin-web` 的 Bearer AT。过滤器验证 RS256 签名与单元素数组 `aud=["IAM_ADMIN"]`，再从 PostgreSQL 核对会话归属、有效期、账号版本、保护记录与实时角色。租户管理会话还核对租户与成员状态、版本和路径租户。测试使用隔离数据库中的测试签名和会话，真实签发与 BFF 接入见阶段 3。
+
+- 租户管理会话仅可访问当前租户的成员接口。列表包含已移除的关系，手机号仅返回脱敏值。恢复关系不返回密码。
+- 平台管理员与超级管理员可管理租户、账号、产品、订阅和客户端，查询审计与签名密钥元数据，执行 Guard 和 Outbox 运维操作。平台角色授撤限超级管理员，审计员仅可查询审计。
+- 接口字段见 [OpenAPI](../docs/openapi-v1.yaml)。签名密钥在线轮换归阶段 3.1，敏感操作限流归阶段 2.8。
+
 ## 账号管理领域服务
+
+- 平台建号、改名、解绑、启停、角色授撤及重置密码均在写事务内锁定操作者和原管理会话，复核权限与版本。受保护的变更在建立保护前和变更事务内各复核一次。普通平台管理员不得对本人账号执行启停，包括重复启用。
+- 授权复核依赖不可用返回 `503 AUTH_STATE_UNAVAILABLE`。提交结果不确定时返回 `500 INTERNAL_ERROR`，调用方应先核实实际状态，禁止自动重试。
 
 - `PLATFORM_SUPER_ADMIN` 账号只由数据库运维管理。应用内账号列表和计数排除超管，详情返回 `NOT_FOUND`，绑定查询返回空列表。本人和其他管理员均不得通过应用改密、重置密码、调整角色、改名、启停或变更绑定，写操作返回 `403 FORBIDDEN_ADMIN_SCOPE`。完成数据库换密后，超管仍可登录并管理其他账号。只能授撤 `PLATFORM_ADMIN` 和 `PLATFORM_AUDITOR`。
 
@@ -161,7 +172,7 @@ V1 仅注册 `WechatPhoneVerifyProvider`（`WECHAT_PHONE_CODE`）。阶段 3.4 �
 
 [TenantService.create](src/main/java/com/iam/tenant/TenantService.java) 接收已认证平台管理会话的操作者 ID、租户名称和编码。调用方不得开启外层事务。创建事务复核平台权限、名称、编码和派生用户名，写入租户、专用管理员账号及管理员成员关系。编码或用户名冲突（含并发抢占）抛出 `RESOURCE_CONFLICT`（409），任一写入失败均回滚。
 
-提交后返回租户、账号 ID、用户名和一次性初始密码。初始密码不得缓存或写日志，账号首次登录须改密。预查和创建的 HTTP 入口及会话校验留至阶段 2.6。详见[创建流程](../docs/iam-v1-business-flows.md#租户和初始管理员)。
+提交后返回租户、账号 ID、用户名和一次性初始密码。初始密码不得缓存或写日志，账号首次登录须改密。管理端通过 `GET /api/admin/tenant-code-availability` 预查，通过 `POST /api/admin/tenants` 独立提交。详见[创建流程](../docs/iam-v1-business-flows.md#租户和初始管理员)。
 
 平台管理员通过 TenantService.rename 更正名称，编码和版本保持不变。setStatus 在启停变化时递增租户版本。启停、成员资格和角色变更通过 AuthStateService 发布，返回 COMMITTED_PENDING_PUBLICATION 时业务已提交，等待 Outbox 补偿，不能重做变更。
 

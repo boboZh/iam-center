@@ -1,5 +1,7 @@
 package com.iam.tenant;
 
+import com.fasterxml.jackson.databind.PropertyNamingStrategies;
+import com.fasterxml.jackson.databind.annotation.JsonNaming;
 import com.iam.common.BusinessException;
 import com.iam.common.ErrorCode;
 import com.iam.common.InputNormalizer;
@@ -13,6 +15,7 @@ public class TenantCodeService {
         this.mapper = mapper;
     }
 
+    @JsonNaming(PropertyNamingStrategies.SnakeCaseStrategy.class)
     public record Availability(String tenantCode, String username, boolean available) {}
 
     public Availability check(String input) {

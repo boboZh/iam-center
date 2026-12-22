@@ -4,10 +4,14 @@ import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 
+import com.fasterxml.jackson.databind.PropertyNamingStrategies;
+import com.fasterxml.jackson.databind.annotation.JsonNaming;
+import com.iam.common.AuthorizationReadFailure;
 import com.iam.common.BusinessException;
 import com.iam.common.ErrorCode;
 import com.iam.common.InputNormalizer;
 import com.iam.common.LogSanitizer;
+import com.iam.identity.AccountAccessService.Operator;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.core.RowMapper;
 import org.springframework.stereotype.Service;
@@ -34,15 +38,20 @@ public class AccountService {
     private final JdbcTemplate jdbc;
     private final TransactionTemplate transaction;
     private final AccountPasswordEncoder encoder;
+    private final AccountAccessService access;
 
-    public AccountService(JdbcTemplate jdbc, TransactionTemplate transaction, AccountPasswordEncoder encoder) {
+    public AccountService(JdbcTemplate jdbc, TransactionTemplate transaction, AccountPasswordEncoder encoder,
+                          AccountAccessService access) {
         this.jdbc = jdbc;
         this.transaction = transaction;
         this.encoder = encoder;
+        this.access = access;
     }
 
+    @JsonNaming(PropertyNamingStrategies.SnakeCaseStrategy.class)
     public record Account(UUID accountId, String username, String phoneMasked, String displayName,
                           String accountType, String platformRole, String status, boolean mustChangePassword) {}
+    @JsonNaming(PropertyNamingStrategies.SnakeCaseStrategy.class)
     public record Created(Account account, String initialPassword) {
         @Override
         public String toString() {
@@ -50,17 +59,22 @@ public class AccountService {
         }
     }
     public record Page(List<Account> items, long page, int size, long total) {}
+    @JsonNaming(PropertyNamingStrategies.SnakeCaseStrategy.class)
     public record Identity(UUID id, String provider, String appId, long createdAt) {}
 
     /** 平台单独建号。手机号已存在时不复用，也不返回已有凭证。 */
     @Transactional(propagation = Propagation.NEVER)
-    public Created createPersonal(String phone, String displayName) {
+    public Created createPersonal(Operator operator, String phone, String displayName) {
         String normalized = InputNormalizer.phone(phone);
         String name = displayName == null ? LogSanitizer.maskPhone(normalized) : requiredText(displayName);
         String password = AccountPasswordPolicy.PERSONAL.generate();
         String hash = encoder.encode(AccountPasswordPolicy.PERSONAL, password);
-        Account account = transaction.execute(status -> insertPersonal(normalized, name, hash)
-                .orElseThrow(() -> new BusinessException(ErrorCode.RESOURCE_CONFLICT)));
+        Account account = transaction.execute(status -> {
+            lockPersonalPhone(normalized);
+            access.lockOperator(operator, null, false);
+            return insertPersonal(normalized, name, hash)
+                    .orElseThrow(() -> new BusinessException(ErrorCode.RESOURCE_CONFLICT));
+        });
         return new Created(account, password);
     }
 
@@ -70,8 +84,17 @@ public class AccountService {
         String normalized = InputNormalizer.phone(phone);
         String password = AccountPasswordPolicy.PERSONAL.generate();
         String hash = encoder.encode(AccountPasswordPolicy.PERSONAL, password);
+        lockPersonalPhone(normalized);
         return insertPersonal(normalized, LogSanitizer.maskPhone(normalized), hash)
                 .map(account -> new Created(account, password));
+    }
+
+    // 两条建号路径在取得任何账号锁之前，先按规范手机号串行。否则平台建号可能
+    // 持有操作者锁等待手机号唯一索引，与成员建号、跨账号改名形成循环等待。
+    // 事务结束自动释放，唯一约束和 ON CONFLICT 仍负责最终仲裁。
+    private void lockPersonalPhone(String normalized) {
+        jdbc.query("SELECT pg_advisory_xact_lock(hashtextextended('iam:personal:phone:' || ?, 0))",
+                row -> {}, normalized);
     }
 
     private Optional<Account> insertPersonal(String phone, String name, String hash) {
@@ -104,20 +127,21 @@ public class AccountService {
     }
 
     // 与角色授予共用账号行锁，持锁到资料或绑定写入完成。
-    private void lockEditableAccount(UUID id) {
-        String role = jdbc.query("SELECT platform_role FROM iam_account WHERE account_id=? FOR UPDATE",
-                rows -> {
+    private void lockEditableAccount(Operator operator, UUID id) {
+        access.lockOperator(operator, id, false);
+        String role = AuthorizationReadFailure.read(() -> jdbc.query(
+                "SELECT platform_role FROM iam_account WHERE account_id=? FOR UPDATE", rows -> {
                     if (!rows.next()) {
                         throw new BusinessException(ErrorCode.NOT_FOUND);
                     }
                     return rows.getString("platform_role");
-                }, id);
+                }, id));
         AccountAccessService.requireEditable(role);
     }
 
     @Transactional
-    public void rename(UUID id, String displayName) {
-        lockEditableAccount(id);
+    public void rename(Operator operator, UUID id, String displayName) {
+        lockEditableAccount(operator, id);
         if (jdbc.update("UPDATE iam_account SET display_name=?, updated_at=now() WHERE account_id=?",
                 requiredText(displayName), id) == 0) {
             throw new BusinessException(ErrorCode.NOT_FOUND);
@@ -134,8 +158,8 @@ public class AccountService {
     }
 
     @Transactional
-    public void unbind(UUID accountId, UUID identityId) {
-        lockEditableAccount(accountId);
+    public void unbind(Operator operator, UUID accountId, UUID identityId) {
+        lockEditableAccount(operator, accountId);
         if (jdbc.update("DELETE FROM iam_external_identity WHERE account_id=? AND id=?", accountId, identityId) == 0) {
             throw new BusinessException(ErrorCode.NOT_FOUND);
         }

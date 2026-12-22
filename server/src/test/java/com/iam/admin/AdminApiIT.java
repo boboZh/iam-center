@@ -1,0 +1,903 @@
+package com.iam.admin;
+
+import java.sql.SQLException;
+import java.time.Clock;
+import java.util.Date;
+import java.util.List;
+import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.TimeUnit;
+
+import com.iam.infrastructure.AuthStateCache;
+import com.iam.support.ContainerIntegrationTest;
+import com.iam.tenant.MemberService;
+import com.nimbusds.jose.JWSAlgorithm;
+import com.nimbusds.jose.JWSHeader;
+import com.nimbusds.jose.crypto.RSASSASigner;
+import com.nimbusds.jose.jwk.gen.RSAKeyGenerator;
+import com.nimbusds.jwt.JWTClaimsSet;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
+import org.mockito.ArgumentMatchers;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
+import org.springframework.dao.DataAccessResourceFailureException;
+import org.springframework.dao.QueryTimeoutException;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.core.ResultSetExtractor;
+import org.springframework.jdbc.core.RowCallbackHandler;
+import org.springframework.jdbc.core.RowMapper;
+import org.springframework.jdbc.datasource.DataSourceUtils;
+import org.springframework.test.context.TestPropertySource;
+import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
+import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.transaction.CannotCreateTransactionException;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionSystemException;
+import org.springframework.transaction.support.TransactionTemplate;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.awaitility.Awaitility.await;
+import static org.mockito.Mockito.*;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
+
+@AutoConfigureMockMvc(printOnlyOnFailure = false, print = org.springframework.boot.test.autoconfigure.web.servlet.MockMvcPrint.NONE)
+@TestPropertySource(properties = "iam.issuer=https://iam.test")
+class AdminApiIT extends ContainerIntegrationTest {
+    @Autowired MockMvc mvc;
+    @MockitoSpyBean JdbcTemplate jdbc;
+    @MockitoSpyBean AdminAccess adminAccess;
+    @MockitoSpyBean AuthStateCache cache;
+    @MockitoSpyBean PlatformTransactionManager transactions;
+    @Autowired Clock clock;
+    final UUID actor = UUID.randomUUID();
+    final UUID tenant = UUID.randomUUID();
+    final UUID sid = UUID.randomUUID();
+    final String members = "/api/admin/tenants/" + tenant + "/members";
+    String platform;
+    String local;
+
+    @BeforeEach
+    void sessions() throws Exception {
+        jdbc.update("""
+                INSERT INTO iam_account(account_id,phone,password_hash,display_name,account_type,platform_role)
+                VALUES (?,?,'test','admin','PERSONAL','PLATFORM_ADMIN')
+                """, actor, "1" + String.format("%010d", Integer.toUnsignedLong(actor.hashCode())));
+        jdbc.update("INSERT INTO iam_tenant(tenant_id,tenant_code,tenant_name) VALUES (?,?,'test')",
+                tenant, "t" + tenant.toString().substring(0, 8));
+        jdbc.update("INSERT INTO iam_account_tenant(account_id,tenant_id,iam_role) VALUES (?,?,'TENANT_ADMIN')",
+                actor, tenant);
+        var key = new RSAKeyGenerator(2048).keyID("test").generate();
+        jdbc.update("UPDATE iam_jwk_key SET kid='test',public_jwk=?::jsonb WHERE status='ACTIVE'",
+                key.toPublicJWK().toJSONString());
+        var signer = new RSASSASigner(key);
+        platform = bearer(signer, sid, null);
+        local = bearer(signer, UUID.randomUUID(), tenant);
+    }
+
+    private String bearer(RSASSASigner signer, UUID session, UUID scope) throws Exception {
+        Integer version = scope == null ? null : 1;
+        jdbc.update("""
+                INSERT INTO iam_refresh_session(session_id,account_id,tenant_id,client_id,client_type,audience,
+                  account_token_version,tenant_version,membership_version,idle_expires_at,absolute_expires_at)
+                VALUES (?,?,?,'iam-admin-web','WEB','IAM_ADMIN',1,?,?,now()+interval '1 day',now()+interval '2 days')
+                """, session, actor, scope, version, version);
+        var claims = new JWTClaimsSet.Builder().issuer("https://iam.test").subject(actor.toString())
+                .issueTime(Date.from(clock.instant().minusSeconds(10)))
+                .expirationTime(Date.from(clock.instant().plusSeconds(600)))
+                .jwtID(UUID.randomUUID().toString()).claim("client_id", "iam-admin-web").claim("client_type", "WEB")
+                .claim("sid", session.toString()).claim("account_token_version", 1);
+        if (scope != null) {
+            claims.claim("tenant_id", scope.toString()).claim("tenant_version", 1).claim("membership_version", 1);
+        }
+        var payload = claims.build().toJSONObject();
+        payload.put("aud", List.of("IAM_ADMIN"));
+        var token = new com.nimbusds.jose.JWSObject(new JWSHeader.Builder(JWSAlgorithm.RS256).keyID("test").build(),
+                new com.nimbusds.jose.Payload(payload));
+        token.sign(signer);
+        return "Bearer " + token.serialize();
+    }
+
+    @Test
+    void scopeAndLiveState() throws Exception {
+        mvc.perform(get(members).header("Authorization", platform)).andExpect(status().isForbidden());
+        mvc.perform(get(members.replace(tenant.toString(), actor.toString())).header("Authorization", local))
+                .andExpect(status().isForbidden());
+        mvc.perform(get("/api/admin/accounts").header("Authorization", local)).andExpect(status().isForbidden());
+        mvc.perform(put("/api/admin/accounts/" + actor + "/platform-role").header("Authorization", platform))
+                .andExpect(status().isForbidden());
+        jdbc.update("UPDATE iam_account_tenant SET iam_role='MEMBER' WHERE account_id=?", actor);
+        mvc.perform(get(members).header("Authorization", local)).andExpect(status().isForbidden());
+        jdbc.update("UPDATE iam_account_tenant SET iam_role='TENANT_ADMIN',membership_version=2 WHERE account_id=?", actor);
+        denied("MEMBERSHIP_VERSION_MISMATCH");
+        jdbc.update("UPDATE iam_account_tenant SET status='DISABLED' WHERE account_id=?", actor);
+        denied("MEMBERSHIP_REVOKED");
+        jdbc.update("UPDATE iam_tenant SET tenant_version=2 WHERE tenant_id=?", tenant);
+        denied("TENANT_VERSION_MISMATCH");
+        jdbc.update("UPDATE iam_tenant SET status='DISABLED' WHERE tenant_id=?", tenant);
+        denied("TENANT_DISABLED");
+        jdbc.update("INSERT INTO iam_auth_state_guard(state_key,operation_id) VALUES (?,?)",
+                "iam:membership:" + actor + ":" + tenant, UUID.randomUUID());
+        mvc.perform(get(members).header("Authorization", local)).andExpect(status().isServiceUnavailable());
+        jdbc.update("UPDATE iam_account SET account_token_version=2 WHERE account_id=?", actor);
+        mvc.perform(get("/api/admin/accounts").header("Authorization", platform))
+                .andExpect(jsonPath("$.code").value("ACCOUNT_VERSION_MISMATCH"));
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM iam_audit_log WHERE actor_id=? AND result='FAILURE'",
+                Integer.class, actor)).isEqualTo(11);
+    }
+
+    private void denied(String code) throws Exception {
+        mvc.perform(get(members).header("Authorization", local)).andExpect(status().isUnauthorized())
+                .andExpect(jsonPath("$.code").value(code));
+    }
+
+    static final String TENANTS = "/api/admin/tenants";
+    static final String CHECK = "/api/admin/tenant-code-availability";
+
+    private static final String ACCOUNTS = "/api/admin/accounts";
+
+    private UUID personal() {
+        return jdbc.queryForObject("""
+                INSERT INTO iam_account(phone,display_name,password_hash,account_type)
+                VALUES (?,'target','unchanged','PERSONAL') RETURNING account_id
+                """, UUID.class, "1" + String.format("%010d", Integer.toUnsignedLong(sid.hashCode())));
+    }
+
+    // 让另一个连接在入口鉴权完成后提交撤权，不依赖 sleep 或线程调度顺序。
+    private void afterAuthorization(Runnable revoke) {
+        doAnswer(call -> {
+            call.callRealMethod();
+            CompletableFuture.runAsync(revoke).get(10, TimeUnit.SECONDS);
+            return null;
+        }).when(adminAccess).authorize(any(), any(), isNull());
+    }
+
+    private void revokeSession() {
+        assertThat(jdbc.update("""
+                UPDATE iam_refresh_session SET status='REVOKED',revoked_at=now()
+                WHERE session_id=? AND status='ACTIVE'
+                """, sid)).isOne();
+    }
+
+    @Test
+    void platformAdminCannotChangeOwnStatus() throws Exception {
+        for (String value : List.of("ACTIVE", "DISABLED")) {
+            mvc.perform(put(ACCOUNTS + "/" + actor + "/status").header("Authorization", platform)
+                    .contentType("application/json").content("{\"status\":\"" + value + "\"}"))
+                    .andExpect(status().isForbidden()).andExpect(jsonPath("$.code").value("FORBIDDEN_ADMIN_SCOPE"));
+        }
+        assertThat(jdbc.queryForObject("""
+                SELECT status='ACTIVE' AND account_token_version=1 FROM iam_account WHERE account_id=?
+                """, Boolean.class, actor)).isTrue();
+        assertThat(jdbc.queryForList("SELECT result FROM iam_audit_log WHERE actor_id=? AND action='ACCOUNT_STATUS'",
+                String.class, actor)).containsExactly("FAILURE", "FAILURE");
+    }
+
+    @Test
+    void removedRoleCannotCreateAccountAfterAuthorization() throws Exception {
+        afterAuthorization(() -> jdbc.update("UPDATE iam_account SET platform_role=NULL WHERE account_id=?", actor));
+        mvc.perform(post(ACCOUNTS).header("Authorization", platform).contentType("application/json")
+                .content("{\"phone\":\"13811115555\"}")).andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.initial_password").doesNotExist());
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM iam_account WHERE phone='13811115555'", Integer.class))
+                .isZero();
+    }
+
+    @Test
+    void changedVersionCannotRenameAfterAuthorization() throws Exception {
+        UUID id = personal();
+        afterAuthorization(() -> jdbc.update("UPDATE iam_account SET account_token_version=2 WHERE account_id=?", actor));
+        mvc.perform(patch(ACCOUNTS + "/" + id).header("Authorization", platform).contentType("application/json")
+                .content("{\"display_name\":\"new\"}")).andExpect(status().isForbidden());
+        assertThat(jdbc.queryForObject("SELECT display_name FROM iam_account WHERE account_id=?", String.class, id))
+                .isEqualTo("target");
+    }
+
+    @Test
+    void revokedSessionCannotUnbindAfterAuthorization() throws Exception {
+        UUID id = personal();
+        UUID binding = jdbc.queryForObject("""
+                INSERT INTO iam_external_identity(account_id,provider,app_id,openid)
+                VALUES (?,'WECHAT_MINI','wx-test','kept') RETURNING id
+                """, UUID.class, id);
+        afterAuthorization(this::revokeSession);
+        mvc.perform(delete(ACCOUNTS + "/" + id + "/identities/" + binding).header("Authorization", platform))
+                .andExpect(status().isForbidden());
+        assertThat(jdbc.queryForObject("SELECT account_id FROM iam_external_identity WHERE id=?", UUID.class, binding))
+                .isEqualTo(id);
+    }
+
+    @Test
+    void disabledOperatorCannotEnableTargetBeforeProtection() throws Exception {
+        UUID id = personal();
+        jdbc.update("UPDATE iam_account SET status='DISABLED' WHERE account_id=?", id);
+        afterAuthorization(() -> jdbc.update("UPDATE iam_account SET status='DISABLED' WHERE account_id=?", actor));
+        mvc.perform(put(ACCOUNTS + "/" + id + "/status").header("Authorization", platform)
+                .contentType("application/json").content("{\"status\":\"ACTIVE\"}")).andExpect(status().isForbidden());
+        assertThat(jdbc.queryForObject("SELECT status FROM iam_account WHERE account_id=?", String.class, id))
+                .isEqualTo("DISABLED");
+        verify(cache, never()).block(eq("iam:account:ver:" + id), any());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"status", "platform-role", "reset-password"})
+    void revocationAfterProtectionRejectsMutationAndReleasesGuard(String operation) throws Exception {
+        UUID id = personal();
+        jdbc.update("UPDATE iam_account SET platform_role='PLATFORM_SUPER_ADMIN' WHERE account_id=?", actor);
+        String key = "iam:account:ver:" + id;
+        doAnswer(call -> {
+            Object blocked = call.callRealMethod();
+            assertThat(blocked).isEqualTo(true);
+            CompletableFuture.runAsync(this::revokeSession).get(10, TimeUnit.SECONDS);
+            return blocked;
+        }).when(cache).block(eq(key), any());
+        String path = ACCOUNTS + "/" + id + "/" + operation;
+        var request = switch (operation) {
+            case "status" -> put(path).contentType("application/json").content("{\"status\":\"DISABLED\"}");
+            case "platform-role" -> put(path).contentType("application/json").content("{\"platform_role\":\"PLATFORM_ADMIN\"}");
+            default -> post(path);
+        };
+        mvc.perform(request.header("Authorization", platform)
+                        .accept("application/json;charset=ISO-8859-1", "application/json;q=0.9"))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.code").value("FORBIDDEN_ADMIN_SCOPE"))
+                .andExpect(jsonPath("$.initial_password").doesNotExist());
+        verify(cache).block(eq(key), any());
+        assertThat(jdbc.queryForObject("""
+                SELECT status='ACTIVE' AND account_token_version=1 AND password_hash='unchanged' AND platform_role IS NULL
+                FROM iam_account WHERE account_id=?
+                """, Boolean.class, id)).isTrue();
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM iam_auth_state_guard WHERE state_key=?", Integer.class, key))
+                .isZero();
+        assertThat(jdbc.queryForList("SELECT result FROM iam_audit_log WHERE actor_id=?", String.class, actor))
+                .containsExactly("FAILURE");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"timeout", "resource", "disconnect"})
+    void authorizationOutageSurvivesRollbackFailure(String mode) throws Exception {
+        boolean disconnect = mode.equals("disconnect");
+        doAnswer(call -> {
+            if (mode.equals("timeout")) {
+                throw new QueryTimeoutException("test timeout");
+            }
+            if (!disconnect) {
+                throw new DataAccessResourceFailureException("test-only query failure");
+            }
+            // 只关闭本次 Testcontainers 事务的底层连接，使真实查询和随后的回滚均失败。
+            var connection = DataSourceUtils.getConnection(jdbc.getDataSource());
+            connection.unwrap(org.postgresql.jdbc.PgConnection.class).close();
+            return call.callRealMethod();
+        }).when(jdbc).query(contains("WHERE account_id=? FOR SHARE"), any(RowCallbackHandler.class), eq(actor));
+        var result = mvc.perform(post(TENANTS).header("Authorization", platform).contentType("application/json")
+                        .accept(mode.equals("timeout") ? "application/json"
+                                : "application/json;charset=ISO-8859-1, application/json;q=0.9")
+                        .content("{\"tenant_code\":\"authoffline\",\"tenant_name\":\"测试\"}"))
+                .andExpect(status().isServiceUnavailable()).andExpect(jsonPath("$.code").value("AUTH_STATE_UNAVAILABLE"))
+                .andExpect(jsonPath("$.request_id").isString()).andExpect(header().string("Cache-Control", "no-store"))
+                .andReturn();
+        if (disconnect) {
+            assertThat(result.getResolvedException()).isInstanceOf(TransactionSystemException.class);
+            var failure = (TransactionSystemException) result.getResolvedException();
+            assertThat(failure.getApplicationException()).isNotNull();
+        }
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM iam_tenant WHERE tenant_code='authoffline'",
+                Integer.class)).isZero();
+        assertThat(jdbc.queryForList("SELECT result FROM iam_audit_log WHERE actor_id=? AND action='TENANT_CREATE'",
+                String.class, actor)).containsExactly("FAILURE");
+    }
+
+    @Test
+    void failedTransactionStartDoesNotCreateAccount() throws Exception {
+        doThrow(new CannotCreateTransactionException("test unavailable")).doCallRealMethod()
+                .when(transactions).getTransaction(argThat(def -> def != null &&
+                        def.getPropagationBehavior() == org.springframework.transaction.TransactionDefinition.PROPAGATION_REQUIRED));
+        mvc.perform(post(ACCOUNTS).header("Authorization", platform).contentType("application/json")
+                        .content("{\"phone\":\"13811116666\"}"))
+                .andExpect(status().isServiceUnavailable()).andExpect(jsonPath("$.code").value("AUTH_STATE_UNAVAILABLE"));
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM iam_account WHERE phone='13811116666'", Integer.class))
+                .isZero();
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void unknownCommitOutcomeDoesNotAdvertiseAuthorizationRetry(boolean translated) throws Exception {
+        // 模拟已提交但连接未能返回确认。独立审计仍能正常提交。
+        doAnswer(call -> {
+            call.callRealMethod();
+            var disconnect = new SQLException("connection lost", "08006");
+            if (translated) {
+                throw new DataAccessResourceFailureException("commit outcome unknown", disconnect);
+            }
+            throw new TransactionSystemException("commit outcome unknown", disconnect);
+        }).doCallRealMethod().when(transactions).commit(argThat(status -> status.isNewTransaction()));
+        mvc.perform(patch(TENANTS + "/" + tenant).header("Authorization", platform).contentType("application/json")
+                        .content("{\"tenant_name\":\"committed\"}"))
+                .andExpect(status().isInternalServerError()).andExpect(jsonPath("$.code").value("INTERNAL_ERROR"))
+                .andExpect(header().doesNotExist("Retry-After"))
+                .andExpect(jsonPath("$.message").value("操作结果未确认，请先核实状态"));
+        assertThat(jdbc.queryForObject("SELECT tenant_name FROM iam_tenant WHERE tenant_id=?", String.class, tenant))
+                .isEqualTo("committed");
+        assertThat(jdbc.queryForList("SELECT result FROM iam_audit_log WHERE actor_id=? AND action='TENANT_RENAME'",
+                String.class, actor)).containsExactly("FAILURE");
+    }
+
+    @Test
+    void mixedAcceptKeepsFilterRejectionsAsJson() throws Exception {
+        String latin = "application/json;charset=ISO-8859-1";
+        String fallback = "application/json;q=0.9";
+        mvc.perform(get(TENANTS).accept(latin, fallback))
+                .andExpect(status().isUnauthorized()).andExpect(jsonPath("$.code").value("INVALID_TOKEN"));
+        mvc.perform(get(TENANTS).header("Authorization", local).accept(latin, fallback))
+                .andExpect(status().isForbidden()).andExpect(jsonPath("$.code").value("FORBIDDEN_ADMIN_SCOPE"));
+        jdbc.update("INSERT INTO iam_auth_state_guard(state_key,operation_id) VALUES (?,?)",
+                "iam:account:ver:" + actor, UUID.randomUUID());
+        try {
+            mvc.perform(get(TENANTS).header("Authorization", platform).accept(latin, fallback))
+                    .andExpect(status().isServiceUnavailable()).andExpect(jsonPath("$.code").value("AUTH_STATE_UNAVAILABLE"))
+                    .andExpect(jsonPath("$.request_id").isString());
+        } finally {
+            jdbc.update("DELETE FROM iam_auth_state_guard WHERE state_key=?", "iam:account:ver:" + actor);
+        }
+    }
+
+    @Test
+    void platformAndMemberCreationCanShareTheSameOperator(@Autowired MemberService memberService) throws Exception {
+        concurrentCreation(memberService, actor, "13811117777");
+    }
+
+    @Test
+    void competingCreationDoesNotBlockRenameOfTenantAdmin(@Autowired MemberService memberService) throws Exception {
+        // 强制租户管理员的 UUID 排在平台管理员之前，改名时会先取到租户管理员行锁。
+        UUID other = new UUID(0, 1);
+        jdbc.update("""
+                INSERT INTO iam_account(account_id,phone,display_name,password_hash,account_type)
+                VALUES (?,'13811118888','tenant admin','test','PERSONAL')
+                """, other);
+        jdbc.update("INSERT INTO iam_account_tenant(account_id,tenant_id,iam_role) VALUES (?,?,'TENANT_ADMIN')",
+                other, tenant);
+        concurrentCreation(memberService, other, "13811119999");
+        assertThat(jdbc.queryForObject("SELECT display_name FROM iam_account WHERE account_id=?", String.class, other))
+                .isEqualTo("renamed");
+    }
+
+    private void concurrentCreation(MemberService memberService, UUID tenantAdmin, String phone) throws Exception {
+        var inserted = new CompletableFuture<Integer>();
+        var release = new CompletableFuture<Void>();
+        doAnswer(call -> {
+            inserted.complete(jdbc.queryForObject("SELECT pg_backend_pid()", Integer.class));
+            release.get(20, TimeUnit.SECONDS);
+            return call.callRealMethod();
+        }).when(jdbc).query(contains("ORDER BY account_id FOR SHARE"), any(RowCallbackHandler.class),
+                eq(tenantAdmin), any(UUID.class));
+
+        try (var tasks = java.util.concurrent.Executors.newVirtualThreadPerTaskExecutor()) {
+            var member = tasks.submit(() ->
+                    memberService.add(new MemberService.Actor(tenantAdmin, tenant), tenant, phone, null));
+            try {
+                int memberPid = inserted.get(10, TimeUnit.SECONDS);
+                var creation = tasks.submit(() -> mvc.perform(post(ACCOUNTS).header("Authorization", platform)
+                        .contentType("application/json").content("{\"phone\":\"" + phone + "\"}")));
+                // 先确认平台建号正在等待成员事务，再交错执行第三笔跨账号写入。
+                int platformPid = await().until(() -> jdbc.queryForList("""
+                        SELECT pid FROM pg_stat_activity WHERE ? = ANY(pg_blocking_pids(pid))
+                        """, Integer.class, memberPid), pids -> !pids.isEmpty()).getFirst();
+                if (!tenantAdmin.equals(actor)) {
+                    var rename = tasks.submit(() -> mvc.perform(patch(ACCOUNTS + "/" + tenantAdmin)
+                            .header("Authorization", platform).contentType("application/json")
+                            .content("{\"display_name\":\"renamed\"}")));
+                    await().until(() -> rename.isDone() || jdbc.queryForObject("""
+                            SELECT EXISTS (SELECT FROM pg_stat_activity WHERE ? = ANY(pg_blocking_pids(pid)))
+                            """, Boolean.class, platformPid));
+                    release.complete(null);
+                    rename.get(10, TimeUnit.SECONDS).andExpect(status().isNoContent());
+                }
+                release.complete(null);
+                creation.get(10, TimeUnit.SECONDS).andExpect(status().isConflict())
+                        .andExpect(jsonPath("$.code").value("RESOURCE_CONFLICT"))
+                        .andExpect(jsonPath("$.initial_password").doesNotExist());
+            } finally {
+                release.complete(null);
+            }
+            var added = member.get(10, TimeUnit.SECONDS);
+            assertThat(added.created()).isTrue();
+            assertThat(jdbc.queryForList("SELECT account_id FROM iam_account WHERE phone=?", UUID.class, phone))
+                    .containsExactly(added.member().accountId());
+        }
+        int writes = tenantAdmin.equals(actor) ? 1 : 2;
+        verify(jdbc, times(writes)).query(contains("SELECT session_id FROM iam_refresh_session"),
+                any(RowCallbackHandler.class), eq(sid), eq(actor));
+    }
+
+    @Test
+    void authorizationLockTimeoutIsUnavailable(@Autowired TransactionTemplate transaction) throws Exception {
+        var locked = new CompletableFuture<Void>();
+        var release = new CompletableFuture<Void>();
+        var holder = CompletableFuture.runAsync(() -> transaction.executeWithoutResult(tx -> {
+            jdbc.queryForObject("SELECT account_id FROM iam_account WHERE account_id=? FOR UPDATE", UUID.class, actor);
+            locked.complete(null);
+            release.orTimeout(15, TimeUnit.SECONDS).join();
+        }));
+        try {
+            locked.get(10, TimeUnit.SECONDS);
+            doAnswer(call -> {
+                jdbc.execute("SET LOCAL lock_timeout = '150ms'");
+                return call.callRealMethod();
+            }).when(jdbc).query(contains("WHERE account_id=? FOR SHARE"), any(RowCallbackHandler.class), eq(actor));
+            mvc.perform(patch(TENANTS + "/" + tenant).header("Authorization", platform).contentType("application/json")
+                            .content("{\"tenant_name\":\"blocked\"}"))
+                    .andExpect(status().isServiceUnavailable()).andExpect(jsonPath("$.code").value("AUTH_STATE_UNAVAILABLE"));
+        } finally {
+            release.complete(null);
+            holder.get(10, TimeUnit.SECONDS);
+        }
+        assertThat(jdbc.queryForObject("SELECT tenant_name FROM iam_tenant WHERE tenant_id=?", String.class, tenant))
+                .isEqualTo("test");
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void unreadableTargetProtectionStopsAccountWrite(boolean guarded) throws Exception {
+        UUID id = personal();
+        String path = ACCOUNTS + "/" + id;
+        var timeout = new QueryTimeoutException("target protection query timeout");
+        if (guarded) {
+            doThrow(timeout).when(jdbc).query(contains("SELECT status, platform_role, account_type, account_token_version"),
+                    ArgumentMatchers.<RowMapper<Object>>any(), eq(id));
+        } else {
+            doThrow(timeout).when(jdbc).query(contains("SELECT platform_role FROM iam_account WHERE account_id=? FOR UPDATE"),
+                    ArgumentMatchers.<ResultSetExtractor<String>>any(), eq(id));
+        }
+        var request = guarded ? put(path + "/status").content("{\"status\":\"DISABLED\"}")
+                : patch(path).content("{\"display_name\":\"forbidden\"}");
+        mvc.perform(request.contentType("application/json").header("Authorization", platform))
+                .andExpect(status().isServiceUnavailable()).andExpect(jsonPath("$.code").value("AUTH_STATE_UNAVAILABLE"));
+        assertThat(jdbc.queryForObject("""
+                SELECT status='ACTIVE' AND display_name='target' AND account_token_version=1 FROM iam_account WHERE account_id=?
+                """, Boolean.class, id)).isTrue();
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM iam_auth_state_guard WHERE state_key=?",
+                Integer.class, "iam:account:ver:" + id)).isZero();
+        assertThat(jdbc.queryForList("SELECT result FROM iam_audit_log WHERE actor_id=?", String.class, actor))
+                .containsExactly("FAILURE");
+    }
+
+    @Test
+    void ordinaryWriteTimeoutIsNotAnAuthorizationFailure() throws Exception {
+        UUID id = personal();
+        doThrow(new QueryTimeoutException("write timeout")).when(jdbc)
+                .update(startsWith("UPDATE iam_account SET display_name="), eq("new"), eq(id));
+        mvc.perform(patch(ACCOUNTS + "/" + id).header("Authorization", platform)
+                        .contentType("application/json").content("{\"display_name\":\"new\"}"))
+                .andExpect(status().isInternalServerError()).andExpect(jsonPath("$.code").value("INTERNAL_ERROR"))
+                .andExpect(header().doesNotExist("Retry-After"));
+        assertThat(jdbc.queryForObject("SELECT display_name FROM iam_account WHERE account_id=?", String.class, id))
+                .isEqualTo("target");
+    }
+
+    @Test
+    void accountNamesMustRoundTripThroughUtf8() throws Exception {
+        String base = "/api/admin/accounts";
+        String invalid = "{\"display_name\":\"甲\\uD800\"}";
+        mvc.perform(post(base).header("Authorization", platform).contentType("application/json")
+                .content("{\"phone\":\"13811112222\"," + invalid.substring(1)))
+                .andExpect(status().isBadRequest()).andExpect(jsonPath("$.code").value("INVALID_REQUEST"));
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM iam_account WHERE phone='13811112222'", Integer.class))
+                .isZero();
+        mvc.perform(patch(base + "/" + actor).header("Authorization", platform).contentType("application/json")
+                .content(invalid)).andExpect(status().isBadRequest());
+        mvc.perform(patch(base + "/" + actor).header("Authorization", platform).contentType("application/json")
+                .content("{\"display_name\":\"甲\\uD840\\uDC00\"}")).andExpect(status().isNoContent());
+        assertThat(jdbc.queryForObject("SELECT display_name FROM iam_account WHERE account_id=?", String.class, actor))
+                .isEqualTo("甲𠀀");
+    }
+
+    @Test
+    void incompatibleAcceptCannotConsumeCredentials() throws Exception {
+        String base = "/api/admin/accounts";
+        UUID target = jdbc.queryForObject("""
+                INSERT INTO iam_account(phone,password_hash,display_name,account_type)
+                VALUES ('13811113333','unchanged','target','PERSONAL') RETURNING account_id
+                """, UUID.class);
+        mvc.perform(post(base + "/" + target + "/reset-password").header("Authorization", platform)
+                .accept("text/plain")).andExpect(status().isNotAcceptable());
+        assertThat(jdbc.queryForObject("""
+                SELECT password_hash='unchanged' AND account_token_version=1 FROM iam_account WHERE account_id=?
+                """, Boolean.class, target)).isTrue();
+        String query = "SELECT client_secret FROM oauth2_registered_client WHERE client_id='iam-admin-web'";
+        String original = jdbc.queryForObject(query, String.class);
+        mvc.perform(post("/api/admin/clients/iam-admin-web/rotate-secret").header("Authorization", platform)
+                .accept("text/plain")).andExpect(status().isNotAcceptable());
+        assertThat(original.equals(jdbc.queryForObject(query, String.class))).isTrue();
+        mvc.perform(post(TENANTS).header("Authorization", platform).accept("text/plain")
+                .contentType("application/json").content("{\"tenant_code\":\"notcreated\",\"tenant_name\":\"测试\"}"))
+                .andExpect(status().isNotAcceptable());
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM iam_tenant WHERE tenant_code='notcreated'", Integer.class))
+                .isZero();
+    }
+
+    @Test
+    void equivalentUtf8NamesAreAccepted() throws Exception {
+        for (String charset : List.of("\"UTF-8\"", "UTF8", "utf-8")) {
+            mvc.perform(get("/api/admin/accounts").header("Authorization", platform)
+                            .accept("application/json;charset=" + charset))
+                    .andExpect(status().isOk()).andExpect(jsonPath("$.items").isArray());
+        }
+    }
+
+    @Test
+    void unacceptableAccountListIsOnlyAuditedAsFailure() throws Exception {
+        mvc.perform(get("/api/admin/accounts").header("Authorization", platform).accept("text/plain"))
+                .andExpect(status().isNotAcceptable());
+        assertThat(jdbc.queryForList("SELECT result FROM iam_audit_log WHERE actor_id=? AND action='ACCOUNT_LIST'",
+                String.class, actor)).containsExactly("FAILURE");
+    }
+
+    @Test
+    void unsupportedResponseCharsetCannotConsumeCredentials() throws Exception {
+        String query = "SELECT client_secret FROM oauth2_registered_client WHERE client_id='iam-admin-web'";
+        String original = jdbc.queryForObject(query, String.class);
+        String path = "/api/admin/clients/iam-admin-web/rotate-secret";
+        String unsupported = "application/json;charset=ISO-8859-1";
+        var response = mvc.perform(post(path).header("Authorization", platform).accept(unsupported))
+                .andReturn().getResponse();
+        assertThat(original.equals(jdbc.queryForObject(query, String.class))).isTrue();
+        assertThat(response.getStatus()).isEqualTo(406);
+        mvc.perform(post(path).header("Authorization", platform).accept(unsupported, "application/json;q=0.9"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.client_secret").isNotEmpty());
+        assertThat(original.equals(jdbc.queryForObject(query, String.class))).isFalse();
+    }
+
+    @Test
+    void registrationRejectsTrailingContentBeforeWriting() throws Exception {
+        UUID product = jdbc.queryForObject("""
+                INSERT INTO iam_product(product_code,product_name) VALUES ('STRICT','文档') RETURNING id
+                """, UUID.class);
+        String body = """
+                {"client_name":"strict-web","product_id":"%s","client_type":"WEB",
+                 "redirect_uris":["https://example.org/callback"]}
+                """.formatted(product);
+        for (String suffix : List.of("{\"client_id\":null}", "garbage")) {
+            mvc.perform(post("/api/admin/clients").header("Authorization", platform).contentType("application/json")
+                    .content(body + suffix)).andExpect(status().isBadRequest())
+                    .andExpect(jsonPath("$.code").value("INVALID_REQUEST"));
+        }
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM iam_client_metadata WHERE product_id=?", Integer.class, product))
+                .isZero();
+    }
+
+    @Test
+    void duplicateExpiryCannotCreatePermanentSubscription() throws Exception {
+        UUID product = jdbc.queryForObject("""
+                INSERT INTO iam_product(product_code,product_name) VALUES ('EXPIRY','截止') RETURNING id
+                """, UUID.class);
+        mvc.perform(put(TENANTS + "/" + tenant + "/subscriptions/" + product).header("Authorization", platform)
+                .contentType("application/json").content("""
+                        {"status":"ACTIVE","starts_at":100,"expires_at":50,"expires_at":null}
+                        """)).andExpect(status().isBadRequest()).andExpect(jsonPath("$.code").value("INVALID_REQUEST"));
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM iam_tenant_subscription WHERE product_id=?",
+                Integer.class, product)).isZero();
+    }
+
+    @Test
+    void rejectedActionsHaveSafeTargets() throws Exception {
+        String base = "/api/admin/accounts/";
+        mvc.perform(post(base + actor + "/reset-password").header("Authorization", local))
+                .andExpect(status().isForbidden());
+        mvc.perform(delete(TENANTS + "/" + actor + "/members/" + actor).header("Authorization", local))
+                .andExpect(status().isForbidden());
+        mvc.perform(post(base + "untrusted-value/reset-password").header("Authorization", local))
+                .andExpect(status().isForbidden());
+        assertThat(jdbc.queryForList("""
+                SELECT action || ':' || target FROM iam_audit_log WHERE actor_id=? AND result='FAILURE'
+                """, String.class, actor)).containsExactlyInAnyOrder("ACCOUNT_RESET_PASSWORD:" + actor,
+                        "MEMBER_REMOVE:" + actor, "ACCOUNT_RESET_PASSWORD:iam_account");
+        assertThat(jdbc.queryForObject("""
+                SELECT tenant_id FROM iam_audit_log WHERE actor_id=? AND action='MEMBER_REMOVE'
+                """, UUID.class, actor)).isEqualTo(actor);
+    }
+
+    @Test
+    void auditPagingCanAdvancePastItsOwnReadEvents() throws Exception {
+        String path = "/api/admin/audit-logs";
+        jdbc.update("""
+                INSERT INTO iam_audit_log(request_id,actor_id,action,target,result,created_at)
+                VALUES (?,?,'FIRST','test','SUCCESS',now()-interval '2 days'),
+                       (?,?,'SECOND','test','SUCCESS',now()-interval '1 day')
+                """, UUID.randomUUID().toString(), actor, UUID.randomUUID().toString(), actor);
+        for (int page = 1; page <= 2; page++) {
+            mvc.perform(get(path).header("Authorization", platform).param("size", "1").param("page", "" + page))
+                    .andExpect(status().isOk()).andExpect(jsonPath("$.items[0].action").value(page == 1 ? "FIRST" : "SECOND"));
+        }
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM iam_audit_log WHERE actor_id=? AND action='AUDIT_LIST'",
+                Integer.class, actor)).isEqualTo(2);
+    }
+
+    @Test
+    void creationAuditIdentifiesCommittedResources() throws Exception {
+        mvc.perform(post(TENANTS).header("Authorization", platform).contentType("application/json")
+                .content("{\"tenant_code\":\"auditnew\",\"tenant_name\":\"审计\"}")).andExpect(status().isOk());
+        UUID created = jdbc.queryForObject("SELECT tenant_id FROM iam_tenant WHERE tenant_code='auditnew'", UUID.class);
+        mvc.perform(get("/api/admin/audit-logs").header("Authorization", platform)
+                        .param("tenant_id", created.toString()).param("action", "TENANT_CREATE"))
+                .andExpect(jsonPath("$.total").value(1)).andExpect(jsonPath("$.items[0].target").value(created.toString()));
+        mvc.perform(post(TENANTS).header("Authorization", platform).contentType("application/json")
+                .content("{\"tenant_code\":\"auditnew\",\"tenant_name\":\"重复\"}")).andExpect(status().isConflict());
+        assertThat(jdbc.queryForObject("""
+                SELECT summary FROM iam_audit_log WHERE actor_id=? AND action='TENANT_CREATE' AND result='FAILURE'
+                """, String.class, actor)).isEqualTo("RESOURCE_CONFLICT");
+        String body = "{\"phone\":\"13811114444\"}";
+        mvc.perform(post("/api/admin/accounts").header("Authorization", platform)
+                .contentType("application/json").content(body)).andExpect(status().isOk());
+        mvc.perform(post(members).header("Authorization", local)
+                .contentType("application/json").content(body)).andExpect(status().isOk());
+        assertThat(jdbc.queryForList("""
+                SELECT action FROM iam_audit_log l JOIN iam_account a ON l.target=a.account_id::text
+                WHERE actor_id=? AND phone='13811114444' AND result='SUCCESS'
+                """, String.class, actor)).containsExactlyInAnyOrder("ACCOUNT_CREATE", "MEMBER_ADD");
+    }
+
+    @Test
+    void tenantCreationAndPreview() throws Exception {
+        String body = """
+                {"tenant_code":" ShJD ","tenant_name":"示例"}
+                """;
+        mvc.perform(get(CHECK).param("tenant_code", " ShJD ").header("Authorization", platform))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.tenant_code").value("shjd"))
+                .andExpect(jsonPath("$.username").value("shjd_admin")).andExpect(jsonPath("$.available").value(true));
+        mvc.perform(post(TENANTS).header("Authorization", local).contentType("application/json").content(body))
+                .andExpect(status().isForbidden());
+        mvc.perform(post(TENANTS).header("Authorization", platform).contentType("application/json").content(body))
+                .andExpect(status().isOk()).andExpect(header().string("Cache-Control", org.hamcrest.Matchers.containsString("no-store")))
+                .andExpect(jsonPath("$.tenant.tenant_code").value("shjd")).andExpect(jsonPath("$.account_id").isString())
+                .andExpect(jsonPath("$.username").value("shjd_admin")).andExpect(jsonPath("$.initial_password").isNotEmpty());
+        mvc.perform(get(CHECK).param("tenant_code", "shjd").header("Authorization", platform))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.available").value(false));
+        mvc.perform(post(TENANTS).header("Authorization", platform).contentType("application/json").content(body))
+                .andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("RESOURCE_CONFLICT"))
+                .andExpect(jsonPath("$.initial_password").doesNotExist());
+        assertThat(jdbc.queryForObject("""
+                SELECT count(*) FROM iam_tenant JOIN iam_account_tenant USING(tenant_id) JOIN iam_account USING(account_id)
+                WHERE tenant_code='shjd' AND username='shjd_admin' AND must_change_password AND iam_role='TENANT_ADMIN'
+                """, Integer.class)).isOne();
+        mvc.perform(get(CHECK).header("Authorization", platform)).andExpect(status().isBadRequest());
+        for (String code : List.of("admin", "1a", "a", "系统")) {
+            mvc.perform(get(CHECK).param("tenant_code", code).header("Authorization", platform))
+                    .andExpect(status().isBadRequest()).andExpect(jsonPath("$.code").value("INVALID_REQUEST"));
+            mvc.perform(post(TENANTS).header("Authorization", platform).contentType("application/json")
+                    .content(body.replace(" ShJD ", code))).andExpect(status().isBadRequest());
+        }
+        jdbc.update("UPDATE iam_account SET platform_role='PLATFORM_AUDITOR' WHERE account_id=?", actor);
+        mvc.perform(get(CHECK).param("tenant_code", "shjd").header("Authorization", platform))
+                .andExpect(status().isForbidden());
+    }
+
+    @Test
+    void tenantMaintenance() throws Exception {
+        String path = TENANTS + "/" + tenant;
+        mvc.perform(patch(path).header("Authorization", platform).contentType("application/json")
+                .content("{\"tenant_code\":\"test\",\"tenant_name\":\"changed\"}")).andExpect(status().isBadRequest());
+        mvc.perform(patch(path).header("Authorization", platform).contentType("application/json")
+                .content("{\"tenant_name\":\"changed\"}")).andExpect(status().isNoContent());
+        mvc.perform(get(TENANTS).header("Authorization", platform).param("keyword", "CHANGED"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.items[0].tenant_id").value(tenant.toString()));
+        mvc.perform(get(TENANTS).header("Authorization", platform).param("keyword", "changed").param("page", "2"))
+                .andExpect(jsonPath("$.total").value(1)).andExpect(jsonPath("$.items").isEmpty());
+        mvc.perform(get(TENANTS).header("Authorization", platform).param("size", "101"))
+                .andExpect(status().isBadRequest());
+        String sql = "SELECT tenant_version FROM iam_tenant WHERE tenant_id=?";
+        assertThat(jdbc.queryForObject(sql, Long.class, tenant)).isOne();
+        for (String status : List.of("DISABLED", "DISABLED", "ACTIVE")) {
+            mvc.perform(put(path + "/status").header("Authorization", platform).contentType("application/json")
+                    .content("{\"status\":\"" + status + "\"}")).andExpect(status().isNoContent());
+        }
+        assertThat(jdbc.queryForObject(sql, Long.class, tenant)).isEqualTo(3);
+        denied("TENANT_VERSION_MISMATCH");
+    }
+
+    @Test
+    void accountsAndCredentials() throws Exception {
+        String base = "/api/admin/accounts";
+        mvc.perform(post(base).header("Authorization", platform).contentType("application/json")
+                .content("{\"phone\":\"+86 13800002345\"}")).andExpect(status().isOk())
+                .andExpect(jsonPath("$.account.phone_masked").value("138****2345"))
+                .andExpect(jsonPath("$.account.must_change_password").value(false))
+                .andExpect(jsonPath("$.initial_password").isNotEmpty());
+        UUID target = jdbc.queryForObject("SELECT account_id FROM iam_account WHERE phone='13800002345'", UUID.class);
+        String path = base + "/" + target;
+        mvc.perform(patch(path).header("Authorization", platform).contentType("application/json")
+                .content("{\"display_name\":\"目标\"}")).andExpect(status().isNoContent());
+        mvc.perform(get(base).param("keyword", "目标").header("Authorization", platform))
+                .andExpect(jsonPath("$.items[0].account_id").value(target.toString()))
+                .andExpect(jsonPath("$.items[0].initial_password").doesNotExist());
+        UUID binding = UUID.randomUUID();
+        jdbc.update("""
+                INSERT INTO iam_external_identity(id,account_id,provider,app_id,openid)
+                VALUES (?,?,'WECHAT_MINI','wxapp','private')
+                """, binding, target);
+        mvc.perform(get(path + "/identities").header("Authorization", platform))
+                .andExpect(jsonPath("$[0].app_id").value("wxapp")).andExpect(jsonPath("$[0].openid").doesNotExist());
+        mvc.perform(delete(path + "/identities/" + binding).header("Authorization", platform))
+                .andExpect(status().isNoContent());
+        mvc.perform(post(path + "/reset-password").header("Authorization", local)).andExpect(status().isForbidden());
+        mvc.perform(post(path + "/reset-password").header("Authorization", platform))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.initial_password").isNotEmpty())
+                .andExpect(jsonPath("$.must_change_password").value(false)).andExpect(jsonPath("$.publication").doesNotExist());
+        jdbc.update("UPDATE iam_account SET platform_role='PLATFORM_SUPER_ADMIN' WHERE account_id=?", actor);
+        mvc.perform(post(base + "/" + actor + "/reset-password").header("Authorization", platform))
+                .andExpect(status().isForbidden());
+        mvc.perform(put(path + "/platform-role").header("Authorization", platform).contentType("application/json")
+                .content("{\"platform_role\":\"PLATFORM_SUPER_ADMIN\"}")).andExpect(status().isBadRequest());
+        for (String role : List.of("\"PLATFORM_AUDITOR\"", "null")) {
+            mvc.perform(put(path + "/platform-role").header("Authorization", platform).contentType("application/json")
+                    .content("{\"platform_role\":" + role + "}")).andExpect(status().isNoContent());
+        }
+        mvc.perform(put(path + "/status").header("Authorization", platform).contentType("application/json")
+                .content("{\"status\":\"DISABLED\"}")).andExpect(status().isNoContent());
+        assertThat(jdbc.queryForObject("SELECT account_token_version FROM iam_account WHERE account_id=?",
+                Long.class, target)).isEqualTo(5);
+    }
+
+    @Test
+    void memberLifecycle() throws Exception {
+        String body = "{\"phone\":\"13812345678\",\"member_name\":\"本租户员工\"}";
+        mvc.perform(post(members).header("Authorization", local).contentType("application/json").content(body))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.created").value(true))
+                .andExpect(jsonPath("$.member.display_name").value("本租户员工"))
+                .andExpect(jsonPath("$.initial_password").isNotEmpty()).andExpect(jsonPath("$.publication").doesNotExist());
+        UUID target = jdbc.queryForObject("SELECT account_id FROM iam_account WHERE phone='13812345678'", UUID.class);
+        String path = members + "/" + target;
+        mvc.perform(get(members).param("keyword", "5678").header("Authorization", local))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.items[0].phone_masked").value("138****5678"))
+                .andExpect(jsonPath("$.items[0].account_id").value(target.toString()));
+        mvc.perform(patch(path).header("Authorization", local).contentType("application/json")
+                .content("{\"member_name\":null,\"status\":\"DISABLED\"}")).andExpect(status().isNoContent());
+        mvc.perform(get(members).param("keyword", "5678").header("Authorization", local))
+                .andExpect(jsonPath("$.items[0].display_name").value("138****5678"))
+                .andExpect(jsonPath("$.items[0].member_status").value("DISABLED"));
+        mvc.perform(delete(path).header("Authorization", platform)).andExpect(status().isForbidden());
+        mvc.perform(delete(path).header("Authorization", local)).andExpect(status().isNoContent());
+        mvc.perform(post(members).header("Authorization", local).contentType("application/json").content(body))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.created").value(false))
+                .andExpect(jsonPath("$.member.account_id").value(target.toString()))
+                .andExpect(jsonPath("$.initial_password").doesNotHaveJsonPath());
+        assertThat(jdbc.queryForObject("""
+                SELECT membership_version FROM iam_account_tenant WHERE tenant_id=? AND account_id=? AND removed_at IS NULL
+                """, Long.class, tenant, target)).isEqualTo(4);
+    }
+
+    @Test
+    void productsAndSubscriptions() throws Exception {
+        String products = "/api/admin/products";
+        mvc.perform(post(products).header("Authorization", platform).contentType("application/json")
+                .content("{\"product_code\":\"REPORT\",\"product_name\":\"报表\"}"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.product_code").value("REPORT"));
+        UUID product = jdbc.queryForObject("SELECT id FROM iam_product WHERE product_code='REPORT'", UUID.class);
+        mvc.perform(get(products).header("Authorization", platform).param("keyword", "REPORT"))
+                .andExpect(jsonPath("$.items[0].product_id").value(product.toString()));
+        String base = TENANTS + "/" + tenant + "/subscriptions";
+        String body = "{\"starts_at\":1700000000,\"expires_at\":null,\"status\":\"ACTIVE\"}";
+        mvc.perform(put(base + "/" + product).header("Authorization", local).contentType("application/json")
+                .content(body)).andExpect(status().isForbidden());
+        mvc.perform(put(base + "/" + product).header("Authorization", platform).contentType("application/json")
+                .content(body)).andExpect(status().isOk()).andExpect(jsonPath("$.expires_at").hasJsonPath())
+                .andExpect(jsonPath("$.publication").doesNotExist()).andExpect(jsonPath("$.starts_at").value(1700000000));
+        mvc.perform(get(base).header("Authorization", platform))
+                .andExpect(jsonPath("$.items[0].product_id").value(product.toString()));
+        mvc.perform(patch(products + "/" + product).header("Authorization", platform).contentType("application/json")
+                .content("{\"product_code\":\"OTHER\"}")).andExpect(status().isBadRequest());
+        mvc.perform(patch(products + "/" + product).header("Authorization", platform).contentType("application/json")
+                .content("{\"status\":\"DISABLED\"}")).andExpect(status().isNoContent());
+        // 禁止改码和停用各一次，拒绝事件也须能按动作检索，两条均不可重复。
+        assertThat(jdbc.queryForList("""
+                SELECT result FROM iam_audit_log WHERE actor_id=? AND action='PRODUCT_UPDATE'
+                """, String.class, actor)).containsExactlyInAnyOrder("FAILURE", "SUCCESS");
+    }
+
+    @Test
+    void clientSecretsAndConfiguration() throws Exception {
+        String base = "/api/admin/clients";
+        UUID product = jdbc.queryForObject("""
+                INSERT INTO iam_product(product_code,product_name) VALUES ('FORM','填报') RETURNING id
+                """, UUID.class);
+        String web = """
+                {"client_name":"report-web","product_id":"%s","client_type":"WEB",
+                 "redirect_uris":["https://example.org/callback"]}
+                """.formatted(product);
+        for (String forbidden : List.of("client_id", "client_secret")) {
+            mvc.perform(post(base).header("Authorization", platform).contentType("application/json")
+                    .content(web.replace("{", "{\"" + forbidden + "\":null,"))).andExpect(status().isBadRequest());
+        }
+        mvc.perform(post(base).header("Authorization", platform).contentType("application/json").content(web))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.client.client_id").isString())
+                .andExpect(jsonPath("$.client_secret").isNotEmpty());
+        String id = jdbc.queryForObject("SELECT client_id FROM oauth2_registered_client WHERE client_name='report-web'",
+                String.class);
+        String path = base + "/" + id;
+        mvc.perform(put(path + "/configuration").header("Authorization", platform).contentType("application/json")
+                .content("{\"redirect_uris\":[\"https://example.org/new\"]}")).andExpect(status().isNoContent());
+        mvc.perform(post(path + "/rotate-secret").header("Authorization", platform)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.client_secret").isNotEmpty());
+        mvc.perform(put(path + "/status").header("Authorization", platform).contentType("application/json")
+                .content("{\"status\":\"DISABLED\"}")).andExpect(status().isNoContent());
+        mvc.perform(get(base).header("Authorization", platform).param("keyword", "report-web"))
+                .andExpect(jsonPath("$.items[0].client_id").value(id))
+                .andExpect(jsonPath("$.items[0].status").value("DISABLED"))
+                .andExpect(jsonPath("$.items[0].redirect_uris[0]").value("https://example.org/new"))
+                .andExpect(jsonPath("$.items[0].client_secret").doesNotHaveJsonPath());
+        String mini = """
+                {"client_name":"report-mini","product_id":"%s","client_type":"WECHAT_MINI",
+                 "wechat_app_id":"wx123","wechat_app_secret_ref":"WECHAT_REPORT_APP_SECRET"}
+                """.formatted(product);
+        mvc.perform(post(base).header("Authorization", platform).contentType("application/json").content(mini))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.client_secret").doesNotHaveJsonPath());
+    }
+
+    @Test
+    void auditorCanOnlyReadSanitizedEvents() throws Exception {
+        String logs = "/api/admin/audit-logs";
+        jdbc.update("UPDATE iam_account SET platform_role='PLATFORM_AUDITOR' WHERE account_id=?", actor);
+        mvc.perform(get(TENANTS).header("Authorization", platform)).andExpect(status().isForbidden());
+        mvc.perform(get(logs).header("Authorization", local)).andExpect(status().isForbidden());
+        mvc.perform(get(logs).header("Authorization", platform).param("action", ""))
+                .andExpect(status().isBadRequest());
+        String request = UUID.randomUUID().toString();
+        jdbc.update("""
+                INSERT INTO iam_audit_log(request_id,actor_id,tenant_id,action,target,result,summary,device_info)
+                VALUES (?,?,?,'TEST_EVENT','iam_account','FAILURE','free text','private')
+                """, request, actor, tenant);
+        mvc.perform(get(logs).header("Authorization", platform).param("tenant_id", tenant.toString())
+                .param("actor_id", actor.toString()).param("request_id", request).param("action", "TEST_EVENT"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.total").value(1))
+                .andExpect(jsonPath("$.items[0].request_id").value(request))
+                .andExpect(jsonPath("$.items[0].summary").value(org.hamcrest.Matchers.nullValue()))
+                .andExpect(jsonPath("$.items[0].device_info").doesNotHaveJsonPath())
+                .andExpect(jsonPath("$.items[0].ip").doesNotHaveJsonPath());
+        mvc.perform(get(logs).header("Authorization", platform).param("action", "TEST_EVENT").param("page", "2"))
+                .andExpect(jsonPath("$.total").value(1)).andExpect(jsonPath("$.items").isEmpty());
+    }
+
+    @Test
+    void keyMetadataOnly() throws Exception {
+        String keys = "/api/admin/keys";
+        mvc.perform(get(keys).header("Authorization", platform)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.items[0]", org.hamcrest.Matchers.aMapWithSize(4)))
+                .andExpect(jsonPath("$.items[0].kid").value("test"))
+                .andExpect(jsonPath("$.items[0].status").value("ACTIVE"))
+                .andExpect(jsonPath("$.items[0].activated_at").isNumber())
+                .andExpect(jsonPath("$.items[0].verify_until").value(org.hamcrest.Matchers.nullValue()));
+        mvc.perform(get(keys).header("Authorization", platform).param("page", "2"))
+                .andExpect(jsonPath("$.total").value(1)).andExpect(jsonPath("$.items").isEmpty());
+        jdbc.update("UPDATE iam_account SET platform_role='PLATFORM_AUDITOR' WHERE account_id=?", actor);
+        mvc.perform(get(keys).header("Authorization", platform)).andExpect(status().isForbidden());
+    }
+
+    @Test
+    void sessionSnapshotAndAdminClientAreRequired() throws Exception {
+        jdbc.update("UPDATE iam_refresh_session SET membership_version=2 WHERE account_id=? AND tenant_id=?", actor, tenant);
+        denied("MEMBERSHIP_VERSION_MISMATCH");
+        jdbc.update("UPDATE iam_refresh_session SET tenant_version=2 WHERE account_id=? AND tenant_id=?", actor, tenant);
+        denied("TENANT_VERSION_MISMATCH");
+        jdbc.update("UPDATE iam_refresh_session SET account_token_version=2 WHERE session_id=?", sid);
+        mvc.perform(get(TENANTS).header("Authorization", platform)).andExpect(status().isUnauthorized())
+                .andExpect(jsonPath("$.code").value("ACCOUNT_VERSION_MISMATCH"));
+        mvc.perform(get(TENANTS)).andExpect(status().isUnauthorized()).andExpect(jsonPath("$.code").value("INVALID_TOKEN"));
+    }
+
+    @Test
+    void disabledUsernameAloneBlocksCreation() throws Exception {
+        jdbc.update("""
+                INSERT INTO iam_account(username,password_hash,display_name,account_type,status)
+                VALUES ('blocked_admin','test','reserved','PLATFORM','DISABLED')
+                """);
+        mvc.perform(get(CHECK).header("Authorization", platform).param("tenant_code", "BLOCKED"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.available").value(false));
+        mvc.perform(post(TENANTS).header("Authorization", platform).contentType("application/json")
+                .content("{\"tenant_code\":\"BLOCKED\",\"tenant_name\":\"测试\"}"))
+                .andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("RESOURCE_CONFLICT"));
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM iam_tenant WHERE tenant_code='blocked'", Integer.class))
+                .isZero();
+    }
+}

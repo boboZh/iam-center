@@ -11,6 +11,7 @@ import com.iam.identity.AccountPasswordEncoder;
 import com.iam.identity.AccountPasswordPolicy;
 import com.iam.infrastructure.AuthStateKey;
 import com.iam.support.ContainerIntegrationTest;
+import com.iam.support.PlatformSessions;
 import com.iam.tenant.MemberService.Actor;
 import com.iam.tenant.MemberService.Patch;
 import com.iam.tenant.MemberService.Role;
@@ -226,6 +227,7 @@ class MemberServiceIT extends ContainerIntegrationTest {
         UUID person = members.add(admin, tenant, "13900007777", null).member().accountId();
         members.update(admin, tenant, person, new Patch(false, null, null, Role.TENANT_ADMIN));
         var other = new Actor(person, tenant);
+        var platform = PlatformSessions.bootstrap(jdbc);
 
         // 模拟保护已提交、业务尚未写入时进程退出。
         String key = "iam:membership:" + admin.accountId() + ":" + tenant;
@@ -234,7 +236,7 @@ class MemberServiceIT extends ContainerIntegrationTest {
                 key, operation);
         try {
             assertThat(demote(other)).isFalse();
-            assertThatThrownBy(() -> access.setStatus(person, AccountAccessService.Status.DISABLED))
+            assertThatThrownBy(() -> access.setStatus(platform, person, AccountAccessService.Status.DISABLED))
                     .isInstanceOf(BusinessException.class).hasMessage("RESOURCE_CONFLICT");
         } finally {
             jdbc.update("DELETE FROM iam_auth_state_guard WHERE state_key=? AND operation_id=?", key, operation);
@@ -274,10 +276,11 @@ class MemberServiceIT extends ContainerIntegrationTest {
         UUID tenant = actor.tenantId();
         UUID person = members.add(actor, tenant, "13900005555", null).member().accountId();
         members.update(actor, tenant, person, new Patch(false, null, null, Role.TENANT_ADMIN));
+        var platform = PlatformSessions.bootstrap(jdbc);
         var future = CompletableFuture.supplyAsync(() -> demote(actor));
         boolean disabled;
         try {
-            access.setStatus(person, AccountAccessService.Status.DISABLED);
+            access.setStatus(platform, person, AccountAccessService.Status.DISABLED);
             disabled = true;
         } catch (BusinessException ex) {
             assertThat(ex).hasMessage("RESOURCE_CONFLICT");

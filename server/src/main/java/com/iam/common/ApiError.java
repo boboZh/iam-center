@@ -13,7 +13,7 @@ public record ApiError(String code, String message, @JsonProperty("request_id") 
 
     static ApiError of(BusinessException failure, UUID requestId) {
         ErrorCode code = failure.code();
-        return new ApiError(code.name(), code.message(), requestId, failure.bindingTicket(),
+        return new ApiError(code.name(), failure.displayMessage(), requestId, failure.bindingTicket(),
                 code == ErrorCode.UNBOUND_EXTERNAL_IDENTITY ? 300 : null);
     }
 

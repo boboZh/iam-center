@@ -68,8 +68,21 @@ final class LoginFailures {
                 "iam:limit:login:ip:" + digest("ip:" + ip));
     }
 
+    // 微信登录码核验之前没有可信账号标识，只使用来源维度。
+    List<String> source(String ip) {
+        return List.of("iam:limit:login:ip:" + digest("ip:" + ip));
+    }
+
+    void checkSource(List<String> source) {
+        check(source, Integer.toString(ipLimit));
+    }
+
     void check(List<String> keys) {
-        Long retry = redis.execute(CHECK, keys, Integer.toString(accountLimit), Integer.toString(ipLimit));
+        check(keys, Integer.toString(accountLimit), Integer.toString(ipLimit));
+    }
+
+    private void check(List<String> keys, String... limits) {
+        Long retry = redis.execute(CHECK, keys, (Object[]) limits);
         if (retry == null || retry < 0) throw new BusinessException(ErrorCode.AUTH_STATE_UNAVAILABLE);
         if (retry > 0) {
             alerts.rejected(keys);
@@ -86,6 +99,10 @@ final class LoginFailures {
     void passwordChangeRejected(UUID actor) {
         String subject = digest("change-password:account:" + actor);
         alerts.rejected(SensitiveAction.CHANGE_PASSWORD, List.of(subject));
+    }
+
+    String wechatSubject(String appId, String openid) {
+        return digest("wechat-bind:" + appId.length() + ":" + appId + openid);
     }
 
     private String digest(String value) {

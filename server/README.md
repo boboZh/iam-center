@@ -172,9 +172,15 @@ V3 的 `must_change_password=true` 表示等待数据库换密。此时禁止签
 - 重置按目标账号类型独立生成密码，提交后仅一次返回。对外只映射 `initial_password` 和 `must_change_password`，不得缓存或记录明文。租户专用管理员、持有平台角色（含只读审计员）或具有 ACTIVE 租户管理员成员关系的账号须在 Web 改密，其余账号清除待改密标记。重置递增账号版本，撤销全部刷新会话、刷新令牌及 Web SSO，保留微信绑定。
 - 密码重置、账号状态和角色变更由 `GuardedAccountPublisher` 接入保护与补偿流程。返回 `COMMITTED_PENDING_PUBLICATION` 表示数据库已提交，等待 Outbox 补发，调用方不能重做业务写入。撤销单个会话时尝试即时发布。一次撤销多个会话时，账号版本和会话撤销在同一事务中提交，账号状态仍尝试即时发布，会话状态交由后台 Outbox 任务发布，返回上述待发布结果。
 
-### 手机号核验
+### 微信登录配置与手机号核验
 
-V1 仅注册 `WechatPhoneVerifyProvider`（`WECHAT_PHONE_CODE`）。阶段 3.4 的绑定服务消费一次性凭证、复核客户端映射后，按服务端配置引用读取 AppSecret，构造 `MiniApp` 并传入 `verify(app, phoneCode)`。每次核验普通模式获取微信稳定版令牌，再提交一次手机号授权码。只接受水印 AppID 一致、区号为 86 的号码，返回标准化的 11 位手机号。调用方仅用该结果匹配已有个人账号。
+仅启用的 FORM 小程序可通过服务端登记值调用微信。服务端按 `wechat_app_secret_ref` 读取外置配置，默认允许部署模板中的 `WECHAT_REPORT_APP_SECRET`。使用其他配置名时，在 `iam.wechat.secret-refs` 列出允许的微信配置名（逗号分隔，只填名称）。引用未获允许、未配置或为空时返回 503，不发送微信请求。登录码换取的结果只使用 openid。
+
+`POST /api/auth/wechat/login` 仅接收 `client_id`、`code`。先查登录来源 IP 额度，无效微信登录码计入 IP 失败次数。找到绑定后再检查账号与 IP 额度。未绑定返回 409 和 300 秒一次性 `binding_ticket`，不能用作会话。已绑定的个人账号按业务 Web 规则自动进入租户。签发事务重查绑定、注册和租户授权，保存会话和最近租户。无可用租户返回 403。
+
+V1 仅注册 `WechatPhoneVerifyProvider`（`WECHAT_PHONE_CODE`）。`POST /api/auth/wechat/bind` 只接收 `binding_ticket` 和 `phone_code`。绑定服务原子消费凭证、复核客户端映射后，按服务端配置引用读取 AppSecret，构造 `MiniApp` 并传入 `verify(app, phoneCode)`。每次核验普通模式获取微信稳定版令牌，再提交一次手机号授权码。只接受水印 AppID 一致、区号为 86 的号码，返回标准化的 11 位手机号。调用方仅用该结果匹配已有个人账号。
+
+未匹配到个人账号返回 403 并提示联系租户管理员。超级管理员禁止通过应用新增绑定，返回 403 FORBIDDEN_ADMIN_SCOPE。其他账号任一方向已有绑定返回 409。签发前再次核对注册、账号与租户，身份记录、会话及最近租户一起提交，失败需重新登录获取凭证。绑定按 AppID 和 openid 组合的带密钥摘要限流，默认每 600 秒 5 次，支持 `iam.wechat.bind-window-seconds` 和 `iam.wechat.bind-requests`。同一窗口时长内 3 次冲突或 5 分钟内 3 次 429 触发告警，同一规则和主体 10 分钟内合并。
 
 不得记录密钥、令牌、授权码、原始手机号或包含令牌的请求 URL。`SMS_CODE` 仅预留策略标识，未来可独立实现 `PhoneVerifyProvider<C>`，自行定义核验上下文。
 
@@ -264,7 +270,9 @@ iam:
 
 `RefreshTokenStore.create` 接收服务端已认证上下文，按状态键排序加锁，在同一事务内保存初始版本、签发 AT、仅持久化 256 位 RT 的 SHA-256 小写十六进制摘要并登记会话 Outbox。授权回调在该事务内执行，只接收 AT。提交后按 sid 发布。空闲期 `iam.refresh.idle-ttl` 默认为 7d，绝对期限 `iam.refresh.absolute-ttl` 默认为 30d，均须为正整数秒的时长。空闲截止不超过绝对截止。
 
-Web 的 `RefreshTokenRotationAuthenticationProvider` 接收 SAS 已通过 Basic 认证的请求。小程序使用 `RefreshTokenStore.refreshMini`。二者先核对归属，已消费凭证独立提交整条 sid 撤销并同步尝试发布，再报告重放。Web 将稳定业务码放入 OAuth2Error 的 description 供兑换端点映射到 code。正常轮换不更新版本、偏好和绝对截止。空闲截止只延后，不因实例间配置不同而提前，也不超过原绝对截止。刷新请求在确认凭证归属前被拒绝时，审计只记录固定目标和错误码，不记录凭证及请求参数。端点分别在 3.3 和 3.4 接入。
+Web 的 `RefreshTokenRotationAuthenticationProvider` 接收 SAS 已通过 Basic 认证的请求。小程序通过 `POST /api/auth/refresh` 提交 `client_id`、`refresh_token`，校验 FORM 小程序登记后调用 `RefreshTokenStore.refreshMini`。二者先核对归属，已消费凭证独立提交整条 sid 撤销并同步尝试发布，再报告重放。Web 将稳定业务码放入 OAuth2Error 的 description 供兑换端点映射到 code。正常轮换不更新版本、偏好和绝对截止。空闲截止只延后，不因实例间配置不同而提前，也不超过原绝对截止。刷新请求在确认凭证归属前被拒绝时，审计只记录固定目标和错误码，不记录凭证及请求参数。小程序刷新成功沿用原租户，`tenant_fallback=false`。重放返回 HTTP 401 和 `REFRESH_REPLAY_DETECTED`。
+
+小程序客户端或产品停用时，未消费的 RT 返回 403 ACCESS_DENIED，保留未消费状态。归属匹配的已消费 RT 仍触发重放撤销，重新启用后该会话也无法再刷新。
 
 业务订阅自然到期时，若 RT、会话和各项授权版本仍有效，Web 刷新返回 `invalid_grant` 并携带 `PRODUCT_NOT_SUBSCRIBED`，小程序刷新抛出同一业务码。失败审计记录该原因。签名期间跨过订阅截止时间也会回滚续期，保留原 RT 未消费状态。会话过期与已消费 RT 重放仍分别按 `SESSION_REVOKED` 和 `REFRESH_REPLAY_DETECTED` 处理。
 

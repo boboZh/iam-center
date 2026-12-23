@@ -89,6 +89,12 @@ public final class RefreshTokenStore {
         return create(input, verifyAuthorization, persistAuthorization, SecurityAudit.deviceInfo(input.userAgent()));
     }
 
+    /** 小程序签发和最近租户在同一事务中提交。 */
+    public Tokens createMini(NewSession input, Runnable verifyAuthorization) {
+        Assert.isTrue("WECHAT_MINI".equals(input.clientType()), "仅适用于小程序");
+        return create(input, verifyAuthorization, jwt -> rememberTenant(input));
+    }
+
     /** 浏览器设备类别在授权时已脱敏。兑换来自 BFF，不能使用其 User-Agent 代替。 */
     public Tokens createWeb(NewSession input, String browserDevice, Runnable verifyAuthorization, Consumer<Jwt> persistAuthorization) {
         Assert.isTrue("WEB".equals(input.clientType()), "仅适用于 Web 授权码");
@@ -252,6 +258,11 @@ public final class RefreshTokenStore {
         return rotate(raw, client, "WECHAT_MINI");
     }
 
+    /** 入口已发现登记停用时，只处理归属匹配的重放。正常轮换仍按锁内实时状态复核。 */
+    public Tokens refreshMini(String raw, RegisteredClient client, boolean registrationActive) {
+        return rotate(raw, client, "WECHAT_MINI", registrationActive);
+    }
+
     private record Owner(UUID sid, UUID account, UUID tenant, String audience) {}
     private record Current(String principal, String scopes, Instant idle, Instant absolute,
                            Instant issued, Instant expiry, boolean consumed, boolean revoked) {}
@@ -268,6 +279,10 @@ public final class RefreshTokenStore {
     }
 
     Tokens rotate(String raw, RegisteredClient client, String type) {
+        return rotate(raw, client, type, true);
+    }
+
+    private Tokens rotate(String raw, RegisteredClient client, String type, boolean registrationActive) {
         AuthStateTransactions.requireOutsideTransaction();
         String digest = SessionDigest.hash(raw);
         // 锁外查询只定位锁集合。不能据此决定是否允许刷新。
@@ -283,14 +298,15 @@ public final class RefreshTokenStore {
             throw auditedRejection(ErrorCode.AUTH_STATE_UNAVAILABLE);
         }
         if (owners.isEmpty()) {
-            throw auditedRejection(ErrorCode.INVALID_TOKEN);
+            throw auditedRejection(registrationActive ? ErrorCode.INVALID_TOKEN : ErrorCode.ACCESS_DENIED);
         }
         var owner = owners.getFirst();
         return audit.execute(owner.account(), owner.tenant(), "REFRESH", owner.sid().toString(), () -> {
             var locks = keys(owner.sid(), owner.account(), owner.tenant(), owner.audience());
             Tokens result;
             try {
-                result = transactions.executeWithResult(locks, ordered -> rotateLocked(owner, digest, client, type));
+                result = transactions.executeWithResult(locks,
+                        ordered -> rotateLocked(owner, digest, client, type, registrationActive));
             } catch (OAuth2AuthenticationException rejected) {
                 throw new BusinessException(ErrorCode.SESSION_REVOKED);
             }
@@ -303,7 +319,7 @@ public final class RefreshTokenStore {
         });
     }
 
-    private Tokens rotateLocked(Owner owner, String digest, RegisteredClient client, String type) {
+    private Tokens rotateLocked(Owner owner, String digest, RegisteredClient client, String type, boolean registrationActive) {
         UUID sid = owner.sid();
         var rows = jdbc.query("""
                 SELECT coalesce(a.username,a.phone),s.authorized_scopes,s.idle_expires_at,s.absolute_expires_at,
@@ -327,6 +343,7 @@ public final class RefreshTokenStore {
             revoke(sid, "REFRESH_REPLAY");
             return null;
         }
+        if (!registrationActive) throw new BusinessException(ErrorCode.ACCESS_DENIED);
         lockClient(client, type);
         Instant now = clock.instant().truncatedTo(ChronoUnit.SECONDS);
         if (current.revoked() || now.isBefore(current.issued()) || !now.isBefore(current.expiry())

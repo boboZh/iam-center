@@ -31,10 +31,14 @@ public final class WechatPhoneVerifyProvider implements PhoneVerifyProvider<Wech
     private final RestClient client;
 
     public WechatPhoneVerifyProvider() {
+        this(wechatClient());
+    }
+
+    static RestClient wechatClient() {
         HttpClient http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(3)).build();
         var factory = new JdkClientHttpRequestFactory(http);
         factory.setReadTimeout(Duration.ofSeconds(5));
-        client = RestClient.builder().requestFactory(factory).build();
+        return RestClient.builder().requestFactory(factory).build();
     }
 
     WechatPhoneVerifyProvider(RestClient client) {

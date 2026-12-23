@@ -3,19 +3,31 @@ package com.iam.auth;
 import java.io.IOException;
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 
 import com.iam.audit.SecurityAudit;
 import jakarta.servlet.FilterChain;
 import jakarta.servlet.ServletException;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
+import org.springframework.web.context.request.RequestContextHolder;
+import org.springframework.web.context.request.ServletRequestAttributes;
 import org.springframework.web.filter.OncePerRequestFilter;
 import org.springframework.security.web.servlet.util.matcher.MvcRequestMatcher;
 import org.springframework.web.servlet.handler.HandlerMappingIntrospector;
 
 /** 补记控制器或认证提供者之前的拒绝，已完成领域审计的请求不重复写入。 */
 final class AuthFailureAudit extends OncePerRequestFilter {
+    private static final String ACTOR = AuthFailureAudit.class.getName() + ".actor";
     private final SecurityAudit audit;
+
+    /** 微信已确认归属、尚未选定租户的拒绝也能定位账号。 */
+    static void authenticated(UUID account) {
+        if (RequestContextHolder.getRequestAttributes() instanceof ServletRequestAttributes attributes) {
+            attributes.getRequest().setAttribute(ACTOR, account);
+        }
+    }
+
     private record Route(MvcRequestMatcher matcher, String action) {}
     private final List<Route> routes;
 
@@ -40,7 +52,8 @@ final class AuthFailureAudit extends OncePerRequestFilter {
             if (action != null && (!completed || response.getStatus() >= 400) && !audit.recorded(request)) {
                 try {
                     // 身份尚未确认的拒绝只记录固定目标，不能使用请求参数或凭证作为目标。
-                    audit.record(request, null, null, action, "iam_account", false, null);
+                    var actor = (UUID) request.getAttribute(ACTOR);
+                    audit.record(request, actor, null, action, "iam_account", false, null);
                 } catch (RuntimeException unavailable) {
                     logger.error("Authentication rejection audit unavailable");
                 }

@@ -15,7 +15,7 @@ import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.data.redis.core.script.DefaultRedisScript;
 import org.springframework.stereotype.Component;
 
-/** 登录和改密限流的旁路观测，不写失败额度，也不改变原来的拒绝结果。 */
+/** 登录、改密和微信绑定的旁路观测，不写失败额度，也不改变原来的拒绝结果。 */
 @Component
 final class LoginAlerts {
     private static final Logger log = LoggerFactory.getLogger(LoginAlerts.class);
@@ -67,6 +67,14 @@ final class LoginAlerts {
     }
 
     void rejected(SensitiveAction action, List<String> subjects) {
+        observe(action, subjects, AlertRule.REPEATED_429, WINDOW_SECONDS);
+    }
+
+    void bindingConflict(String subject, int window) {
+        observe(SensitiveAction.WECHAT_BIND, List.of(subject), AlertRule.IDENTITY_CONFLICT, window);
+    }
+
+    private void observe(SensitiveAction action, List<String> subjects, AlertRule rule, int window) {
         UUID requestId;
         try {
             requestId = GlobalExceptionHandler.requestId(request);
@@ -75,17 +83,17 @@ final class LoginAlerts {
             return;
         }
         for (String subject : subjects) {
-            String key = "iam:alert:" + action + ":" + subject + ":REPEATED_429";
+            String key = "iam:alert:" + action + ":" + subject + ":" + rule;
             try {
                 Long emit = redis.execute(OBSERVE, List.of(key, key + ":sent"),
-                        Long.toString(clock.millis()), Integer.toString(WINDOW_SECONDS),
+                        Long.toString(clock.millis()), Integer.toString(window),
                         Integer.toString(THRESHOLD), requestId.toString(), Integer.toString(MERGE_SECONDS));
                 if (Long.valueOf(1).equals(emit)) {
                     log.warn("Authentication alert {}", new SensitiveAlert(action,
-                            AlertRule.REPEATED_429, THRESHOLD, WINDOW_SECONDS, requestId));
+                            rule, THRESHOLD, window, requestId));
                 }
             } catch (RuntimeException unavailableAlert) {
-                // 观测故障不覆盖原 429，也不阻止另一主体的观测。只输出安全定位信息。
+                // 观测故障不覆盖原拒绝，也不阻止另一主体的观测。只输出安全定位信息。
                 log.error("Authentication alert unavailable for request {}", requestId);
             }
         }

@@ -22,7 +22,9 @@ public class WebLoginSecurity {
     SecurityFilterChain webLogin(HttpSecurity http, SecurityAudit audit, HandlerMappingIntrospector mappings) throws Exception {
         // Portal 写操作核对 Origin 和会话绑定 CSRF，切换租户只接受 Bearer AT。
         var actions = Map.of("/api/auth/login", "LOGIN", "/api/auth/confirm-tenant", "CONFIRM_TENANT",
-                "/api/auth/change-password", "CHANGE_PASSWORD", "/api/auth/switch-tenant", "SWITCH_TENANT");
+                "/api/auth/change-password", "CHANGE_PASSWORD", "/api/auth/switch-tenant", "SWITCH_TENANT",
+                "/api/auth/wechat/login", "WECHAT_LOGIN", "/api/auth/wechat/bind", "WECHAT_BIND",
+                "/api/auth/refresh", "REFRESH");
         String[] paths = actions.keySet().toArray(String[]::new);
         return http.securityMatcher(paths)
                 .sessionManagement(s -> s.sessionCreationPolicy(SessionCreationPolicy.STATELESS))

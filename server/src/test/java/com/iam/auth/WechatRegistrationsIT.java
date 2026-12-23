@@ -1,0 +1,51 @@
+package com.iam.auth;
+
+import java.util.UUID;
+
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.iam.client.ClientService;
+import com.iam.support.ContainerIntegrationTest;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.test.context.TestPropertySource;
+
+import static org.assertj.core.api.Assertions.*;
+
+@TestPropertySource(properties = "WECHAT_REPORT_APP_SECRET=mock-wechat-secret")
+class WechatRegistrationsIT extends ContainerIntegrationTest {
+    @Autowired WechatRegistrations registrations;
+    @Autowired JdbcTemplate jdbc;
+    @Autowired ClientService clients;
+
+    @Test
+    void onlyActiveFormMiniAndServerConfiguredSecrets() {
+        var actor = jdbc.queryForObject("""
+                UPDATE iam_account SET must_change_password=false
+                WHERE platform_role='PLATFORM_SUPER_ADMIN' RETURNING account_id
+                """, UUID.class);
+        var product = jdbc.queryForObject("INSERT INTO iam_product(product_code,product_name) VALUES ('FORM','填报') RETURNING id", UUID.class);
+        var body = new ObjectMapper().createObjectNode().put("client_name", "填报").put("product_id", product.toString())
+                .put("client_type", "WECHAT_MINI").put("wechat_app_id", "wx123")
+                .put("wechat_app_secret_ref", "WECHAT_REPORT_APP_SECRET");
+        var id = clients.register(actor, body).client().clientId();
+        var mapping = registrations.active(id).mapping();
+        assertThat(mapping.productId()).isEqualTo(product);
+        assertThat(registrations.app(mapping).appSecret()).isEqualTo("mock-wechat-secret");
+        assertThat(mapping.toString()).doesNotContain("wx123", "WECHAT_REPORT_APP_SECRET");
+        var web = new ObjectMapper().createObjectNode().put("client_name", "填报").put("product_id", product.toString())
+                .put("client_type", "WEB");
+        web.putArray("redirect_uris").add("https://form.test/callback");
+        var webId = clients.register(actor, web).client().clientId();
+        assertThatThrownBy(() -> registrations.active(webId)).hasMessage("ACCESS_DENIED");
+        assertThatThrownBy(() -> registrations.active("iam-admin-web")).hasMessage("INVALID_REQUEST");
+        jdbc.update("UPDATE iam_client_metadata SET wechat_app_secret_ref='IAM_JWK_KEK' WHERE client_type='WECHAT_MINI'");
+        assertThatThrownBy(() -> registrations.app(registrations.active(id).mapping())).hasMessage("AUTH_STATE_UNAVAILABLE");
+        jdbc.update("UPDATE iam_client_metadata SET status='DISABLED' WHERE client_type='WECHAT_MINI'");
+        assertThatThrownBy(() -> registrations.active(id)).hasMessage("ACCESS_DENIED");
+        jdbc.update("UPDATE iam_client_metadata SET status='ACTIVE' WHERE client_type='WECHAT_MINI'");
+        jdbc.update("UPDATE iam_product SET status='DISABLED' WHERE id=?", product);
+        assertThatThrownBy(() -> registrations.active(id)).hasMessage("ACCESS_DENIED");
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM iam_external_identity", Integer.class)).isZero();
+    }
+}

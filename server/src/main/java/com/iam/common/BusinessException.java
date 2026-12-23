@@ -6,6 +6,7 @@ public final class BusinessException extends RuntimeException {
     private final ErrorCode code;
     private final String bindingTicket;
     private final Long retryAfter;
+    private final String displayMessage;
 
     public BusinessException(ErrorCode code) {
         this(code, null, null);
@@ -15,10 +16,23 @@ public final class BusinessException extends RuntimeException {
     }
 
     private BusinessException(ErrorCode code, String bindingTicket, Long retryAfter) {
+        this(code, bindingTicket, retryAfter, code.message());
+    }
+
+    private BusinessException(ErrorCode code, String bindingTicket, Long retryAfter, String displayMessage) {
         super(Objects.requireNonNull(code).name());
+        this.displayMessage = displayMessage;
         this.code = code;
         this.bindingTicket = bindingTicket;
         this.retryAfter = retryAfter;
+    }
+
+    public static BusinessException unmatchedPhone() {
+        return new BusinessException(ErrorCode.ACCESS_DENIED, null, null, "未匹配到个人账号，请联系租户管理员添加成员");
+    }
+
+    String displayMessage() {
+        return displayMessage;
     }
 
     public static BusinessException unbound(String ticket) {

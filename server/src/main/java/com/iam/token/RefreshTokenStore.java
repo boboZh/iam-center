@@ -1,0 +1,359 @@
+package com.iam.token;
+
+import java.security.SecureRandom;
+import java.sql.Timestamp;
+import java.time.Clock;
+import java.time.Duration;
+import java.time.Instant;
+import java.time.temporal.ChronoUnit;
+import java.util.ArrayList;
+import java.util.Base64;
+import java.util.List;
+import java.util.Set;
+import java.util.UUID;
+import java.util.function.Consumer;
+
+import com.iam.audit.SecurityAudit;
+import com.iam.common.BusinessException;
+import com.iam.common.ErrorCode;
+import com.iam.common.SessionDigest;
+import com.iam.identity.AccountAccessService;
+import com.iam.infrastructure.AuthStateTransactions;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.dao.DataAccessException;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.security.oauth2.core.AuthorizationGrantType;
+import org.springframework.security.oauth2.core.OAuth2AuthenticationException;
+import org.springframework.security.oauth2.core.OAuth2ErrorCodes;
+import org.springframework.security.oauth2.core.OAuth2RefreshToken;
+import org.springframework.security.oauth2.jwt.Jwt;
+import org.springframework.security.oauth2.server.authorization.client.RegisteredClient;
+import org.springframework.stereotype.Component;
+import org.springframework.transaction.TransactionException;
+import org.springframework.util.Assert;
+
+@Component
+public final class RefreshTokenStore {
+    private final JdbcTemplate jdbc;
+    private final AuthStateTransactions transactions;
+    private final OutboxOperations outbox;
+    private final SessionAccessTokens access;
+    private final Clock clock;
+    private final SecurityAudit audit;
+    private final SessionAuthority authority;
+    private final AccountAccessService accounts;
+    private final Duration idleTtl;
+    private final Duration absoluteTtl;
+    private final SecureRandom random = new SecureRandom();
+
+    RefreshTokenStore(JdbcTemplate jdbc, AuthStateTransactions transactions, OutboxOperations outbox,
+                      SessionAccessTokens access, Clock clock, SecurityAudit audit,
+                      SessionAuthority authority, AccountAccessService accounts,
+                      @Value("${iam.refresh.idle-ttl:7d}") Duration idleTtl,
+                      @Value("${iam.refresh.absolute-ttl:30d}") Duration absoluteTtl) {
+        Assert.isTrue(idleTtl.toSeconds() > 0 && absoluteTtl.toSeconds() > 0
+                && idleTtl.getNano() == 0 && absoluteTtl.getNano() == 0, "会话期限须为正整数秒");
+        this.jdbc = jdbc;
+        this.transactions = transactions;
+        this.outbox = outbox;
+        this.access = access;
+        this.clock = clock;
+        this.audit = audit;
+        this.authority = authority;
+        this.accounts = accounts;
+        this.idleTtl = idleTtl;
+        this.absoluteTtl = absoluteTtl;
+    }
+
+    /** 只接收服务端认证上下文，sid 由授权流程预分配。 */
+    public record NewSession(UUID sid, UUID account, long accountVersion, UUID tenant, String audience,
+                             RegisteredClient client, String clientType, Set<String> scopes, String userAgent) {
+        public NewSession {
+            scopes = Set.copyOf(scopes);
+        }
+        @Override public String toString() { return "NewSession[sid=" + sid + "]"; }
+    }
+
+    public record Tokens(Jwt accessToken, OAuth2RefreshToken refreshToken) {
+        @Override public String toString() { return "Tokens[REDACTED]"; }
+    }
+
+    /** 同一事务内完成签发和调用方的授权落库。回调只做数据库工作，不能取得 RT 明文。 */
+    public Tokens create(NewSession input, Consumer<Jwt> persistAuthorization) {
+        UUID sid = input.sid();
+        var locks = keys(sid, input.account(), input.tenant(), input.audience());
+        Tokens result = transactions.executeWithResult(locks, ordered -> {
+            var client = input.client();
+            boolean web = "WEB".equals(input.clientType());
+            var grant = web ? AuthorizationGrantType.AUTHORIZATION_CODE : new AuthorizationGrantType("urn:iam:wechat-mini");
+            if (!client.getAuthorizationGrantTypes().contains(grant) || !client.getScopes().containsAll(input.scopes())
+                    || !web && !input.scopes().isEmpty()) {
+                throw denied();
+            }
+            lockClient(client, input.clientType());
+            Instant now = clock.instant().truncatedTo(ChronoUnit.SECONDS);
+            Instant absolute = now.plus(absoluteTtl);
+            Instant idle = idleDeadline(now, absolute);
+            // 版本只取自权威行。签名时 AccessTokenCustomizer 再核对角色、状态、guard 和全部版本。
+            var principals = jdbc.queryForList("""
+                    INSERT INTO iam_refresh_session(session_id, account_id, tenant_id, client_id, client_type,
+                        audience, account_token_version, tenant_version, membership_version, entitlement_version,
+                        created_at, idle_expires_at, absolute_expires_at, authorized_scopes, device_info)
+                    SELECT ?, a.account_id, t.tenant_id, c.client_id, cm.client_type, coalesce(p.product_code,'IAM_ADMIN'),
+                           a.account_token_version,t.tenant_version,m.membership_version,e.entitlement_version,?,?,?,?,?
+                    FROM iam_account a CROSS JOIN oauth2_registered_client c
+                    JOIN iam_client_metadata cm ON cm.registered_client_id=c.id
+                    LEFT JOIN iam_product p ON p.id=cm.product_id
+                    LEFT JOIN iam_tenant t ON t.tenant_id=?
+                    LEFT JOIN iam_account_tenant m ON m.tenant_id=t.tenant_id AND m.account_id=a.account_id
+                    LEFT JOIN iam_tenant_subscription e ON e.tenant_id=t.tenant_id AND e.product_id=p.id
+                    WHERE a.account_id=? AND a.account_token_version=? AND c.id=?
+                      AND coalesce(p.product_code,'IAM_ADMIN')=?
+                      AND (?::uuid IS NULL OR m.id IS NOT NULL) AND (p.id IS NULL OR e.id IS NOT NULL)
+                    RETURNING (SELECT coalesce(username,phone) FROM iam_account WHERE account_id=?)
+                    """, String.class, sid, Timestamp.from(now), Timestamp.from(idle), Timestamp.from(absolute),
+                    String.join(" ", input.scopes().stream().sorted().toList()), SecurityAudit.deviceInfo(input.userAgent()),
+                    input.tenant(), input.account(), input.accountVersion(), client.getId(), input.audience(),
+                    input.tenant(), input.account());
+            if (principals.size() != 1) {
+                throw denied();
+            }
+            Jwt jwt = access.issue(client, principals.getFirst(), sid, input.tenant(), input.scopes(), grant);
+            var refresh = issue(sid, now, idle);
+            persistAuthorization.accept(jwt);
+            enqueue(sid);
+            return new Tokens(jwt, refresh);
+        });
+        publish(sid);
+        return result;
+    }
+
+    public Tokens refreshMini(String raw, RegisteredClient client) {
+        return rotate(raw, client, "WECHAT_MINI");
+    }
+
+    private record Owner(UUID sid, UUID account, UUID tenant, String audience) {}
+    private record Current(String principal, String scopes, Instant idle, Instant absolute,
+                           Instant issued, Instant expiry, boolean consumed, boolean revoked) {}
+
+    // 归属尚未确认时只记录固定目标和错误码，调用方负责抛出或转为 OAuth 错误。
+    BusinessException auditedRejection(ErrorCode reason) {
+        try {
+            return audit.execute(null, null, "REFRESH", "iam_refresh_token", () -> {
+                throw new BusinessException(reason);
+            });
+        } catch (BusinessException rejected) {
+            return rejected;
+        }
+    }
+
+    Tokens rotate(String raw, RegisteredClient client, String type) {
+        AuthStateTransactions.requireOutsideTransaction();
+        String digest = SessionDigest.hash(raw);
+        // 锁外查询只定位锁集合。不能据此决定是否允许刷新。
+        List<Owner> owners;
+        try {
+            owners = jdbc.query("""
+                    SELECT s.session_id,s.account_id,s.tenant_id,s.audience
+                    FROM iam_refresh_token r JOIN iam_refresh_session s USING(session_id)
+                    WHERE r.token_hash=? AND s.client_id=? AND s.client_type=?
+                    """, (row, i) -> new Owner(row.getObject(1, UUID.class), row.getObject(2, UUID.class),
+                    row.getObject(3, UUID.class), row.getString(4)), digest, client.getClientId(), type);
+        } catch (DataAccessException unavailable) {
+            throw auditedRejection(ErrorCode.AUTH_STATE_UNAVAILABLE);
+        }
+        if (owners.isEmpty()) {
+            throw auditedRejection(ErrorCode.INVALID_TOKEN);
+        }
+        var owner = owners.getFirst();
+        return audit.execute(owner.account(), owner.tenant(), "REFRESH", owner.sid().toString(), () -> {
+            var locks = keys(owner.sid(), owner.account(), owner.tenant(), owner.audience());
+            Tokens result;
+            try {
+                result = transactions.executeWithResult(locks, ordered -> rotateLocked(owner, digest, client, type));
+            } catch (OAuth2AuthenticationException rejected) {
+                throw new BusinessException(ErrorCode.SESSION_REVOKED);
+            }
+            // 此时独立的数据库事务已提交并释放连接。抛出协议错误不会回滚撤销。
+            publish(owner.sid());
+            if (result == null) {
+                throw new BusinessException(ErrorCode.REFRESH_REPLAY_DETECTED);
+            }
+            return result;
+        });
+    }
+
+    private Tokens rotateLocked(Owner owner, String digest, RegisteredClient client, String type) {
+        UUID sid = owner.sid();
+        var rows = jdbc.query("""
+                SELECT coalesce(a.username,a.phone),s.authorized_scopes,s.idle_expires_at,s.absolute_expires_at,
+                       r.issued_at,r.expires_at,r.consumed_at IS NOT NULL,
+                       s.status<>'ACTIVE' OR r.revoked_at IS NOT NULL
+                FROM iam_refresh_session s JOIN iam_refresh_token r USING(session_id)
+                JOIN iam_account a USING(account_id)
+                WHERE s.session_id=? AND r.token_hash=? AND s.client_id=? AND s.client_type=?
+                  AND s.account_id=? AND s.tenant_id IS NOT DISTINCT FROM ? AND s.audience=?
+                FOR UPDATE OF s,r
+                """, (row, i) -> new Current(row.getString(1), row.getString(2), row.getTimestamp(3).toInstant(),
+                row.getTimestamp(4).toInstant(), row.getTimestamp(5).toInstant(), row.getTimestamp(6).toInstant(),
+                row.getBoolean(7), row.getBoolean(8)), sid, digest, client.getClientId(), type,
+                owner.account(), owner.tenant(), owner.audience());
+        if (rows.size() != 1) {
+            throw denied();
+        }
+        Current current = rows.getFirst();
+        // 归属已复核。历史哈希即使早已过期也必须先识别重放。
+        if (current.consumed()) {
+            revoke(sid, "REFRESH_REPLAY");
+            return null;
+        }
+        lockClient(client, type);
+        Instant now = clock.instant().truncatedTo(ChronoUnit.SECONDS);
+        if (current.revoked() || now.isBefore(current.issued()) || !now.isBefore(current.expiry())
+                || !now.isBefore(current.idle()) || !now.isBefore(current.absolute())) {
+            throw denied();
+        }
+        Set<String> scopes = current.scopes() == null || current.scopes().isBlank()
+                ? Set.of() : Set.of(current.scopes().split(" "));
+        if (!client.getScopes().containsAll(scopes) || "WECHAT_MINI".equals(type) && !scopes.isEmpty()) {
+            throw denied();
+        }
+        // 不同实例的 idle 配置可能不同。与 Redis 的单调写入规则一致，续期不能缩短已发布的期限。
+        Instant candidate = idleDeadline(now, current.absolute());
+        Instant idle = candidate.isAfter(current.idle()) ? candidate : current.idle();
+        // 旧期限已通过校验。AT 按续期后的期限签发，签发器在消费前复核所有授权和初始版本。
+        int extended = jdbc.update("""
+                UPDATE iam_refresh_session SET last_refresh_at=?,idle_expires_at=?
+                WHERE session_id=? AND status='ACTIVE'
+                """, Timestamp.from(now), Timestamp.from(idle), sid);
+        if (extended != 1) {
+            throw denied();
+        }
+        Jwt jwt;
+        try {
+            jwt = access.issue(client, current.principal(), sid, owner.tenant(), scopes, AuthorizationGrantType.REFRESH_TOKEN);
+        } catch (Rs256JwtEncoder.ExpiredAccessToken expired) {
+            throw expiredDuringSigning(sid, client, current, clock.instant());
+        }
+        Instant consumptionTime = clock.instant();
+        if (!jwt.getExpiresAt().isAfter(consumptionTime)) {
+            throw expiredDuringSigning(sid, client, current, consumptionTime);
+        }
+        int consumed = jdbc.update("""
+                UPDATE iam_refresh_token SET consumed_at=?
+                WHERE token_hash=? AND session_id=? AND consumed_at IS NULL AND revoked_at IS NULL AND expires_at>?
+                """, Timestamp.from(now), digest, sid, Timestamp.from(consumptionTime));
+        if (consumed != 1) {
+            throw denied();
+        }
+        var next = issue(sid, now, idle);
+        enqueue(sid);
+        return new Tokens(jwt, next);
+    }
+
+    private OAuth2AuthenticationException expiredDuringSigning(UUID sid, RegisteredClient client,
+                                                              Current current, Instant now) {
+        // 仅签发跨过截止时间时，在原事务和状态锁内复核原因。旧 RT 或会话失效仍优先拒绝。
+        if (now.isBefore(current.expiry()) && now.isBefore(current.idle()) && now.isBefore(current.absolute())) {
+            authority.loadForIssuance(sid.toString(), client.getClientId(), now, true);
+        }
+        return denied();
+    }
+
+    public void logout(AccessTokenVerifier.Claims claims) {
+        var locks = keys(claims.sid(), claims.actor(), claims.tenant(), claims.audience());
+        transactions.execute(locks, ordered -> {
+            authority.require(claims, clock.instant(), false);
+            revoke(claims.sid(), "LOGOUT");
+        });
+        publish(claims.sid());
+    }
+
+    public void logoutAll(AccessTokenVerifier.Claims claims) {
+        // change 的第一阶段保证账号 guard 唯一，第二阶段核对其归属。仍须核验其他所有 guard。
+        accounts.logoutAll(claims.actor(), claims.version(), () -> authority.require(claims, clock.instant(), true));
+    }
+
+    private void revoke(UUID sid, String reason) {
+        Timestamp now = Timestamp.from(clock.instant());
+        jdbc.update("""
+                UPDATE iam_refresh_session SET status='REVOKED',revoked_at=?,revoke_reason=?
+                WHERE session_id=? AND status='ACTIVE'
+                """, now, reason, sid);
+        jdbc.update("UPDATE iam_refresh_token SET revoked_at=? WHERE session_id=? AND revoked_at IS NULL", now, sid);
+        boolean complete = jdbc.queryForObject("""
+                SELECT status='REVOKED' AND NOT EXISTS (
+                    SELECT FROM iam_refresh_token WHERE session_id=? AND revoked_at IS NULL)
+                FROM iam_refresh_session WHERE session_id=?
+                """, Boolean.class, sid, sid);
+        if (!complete) {
+            throw new BusinessException(ErrorCode.AUTH_STATE_UNAVAILABLE);
+        }
+        enqueue(sid);
+    }
+
+    private void lockClient(RegisteredClient client, String type) {
+        var ids = jdbc.queryForList("""
+                SELECT c.id FROM oauth2_registered_client c
+                JOIN iam_client_metadata cm ON cm.registered_client_id=c.id
+                WHERE c.id=? AND c.client_id=? AND cm.client_type=? AND cm.status='ACTIVE'
+                  AND c.client_secret IS NOT DISTINCT FROM ?
+                FOR SHARE OF c,cm
+                """, String.class, client.getId(), client.getClientId(), type, client.getClientSecret());
+        if (ids.size() != 1) {
+            throw denied();
+        }
+    }
+
+    private static List<String> keys(UUID sid, UUID account, UUID tenant, String audience) {
+        var keys = new ArrayList<String>();
+        keys.add("iam:session:state:" + sid);
+        keys.add("iam:account:ver:" + account);
+        if (tenant != null) {
+            keys.add("iam:tenant:" + tenant);
+            keys.add("iam:membership:" + account + ":" + tenant);
+            if (!"IAM_ADMIN".equals(audience)) {
+                keys.add("iam:entitlement:" + tenant + ":" + audience);
+            }
+        }
+        return keys;
+    }
+
+    private Instant idleDeadline(Instant now, Instant absolute) {
+        Instant idle = now.plus(idleTtl);
+        return idle.isBefore(absolute) ? idle : absolute;
+    }
+
+    private OAuth2RefreshToken issue(UUID sid, Instant now, Instant idle) {
+        byte[] bytes = new byte[32];
+        random.nextBytes(bytes);
+        String raw = Base64.getUrlEncoder().withoutPadding().encodeToString(bytes);
+        int inserted = jdbc.update("""
+                INSERT INTO iam_refresh_token(token_hash,session_id,issued_at,expires_at) VALUES (?,?,?,?)
+                """, SessionDigest.hash(raw), sid, Timestamp.from(now), Timestamp.from(idle));
+        Assert.state(inserted == 1, "刷新凭证写入失败");
+        return new OAuth2RefreshToken(raw, now, idle);
+    }
+
+    private void enqueue(UUID sid) {
+        int queued = jdbc.update("""
+                INSERT INTO iam_auth_state_outbox(state_key,next_retry_at)
+                VALUES (?,clock_timestamp()+interval '2 seconds')
+                ON CONFLICT (state_key) DO UPDATE SET next_retry_at=excluded.next_retry_at,
+                    updated_at=clock_timestamp(), retry_count=0, last_error=NULL, guard_id=NULL
+                """, "iam:session:state:" + sid);
+        Assert.state(queued == 1, "会话补偿记录写入失败");
+    }
+
+    private void publish(UUID sid) {
+        try {
+            outbox.retry("iam:session:state:" + sid);
+        } catch (BusinessException | DataAccessException | TransactionException pending) {
+            // 已提交的会话不能重建，后台按最新状态重试。
+        }
+    }
+
+    private static OAuth2AuthenticationException denied() {
+        return new OAuth2AuthenticationException(OAuth2ErrorCodes.INVALID_GRANT);
+    }
+}

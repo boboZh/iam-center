@@ -121,7 +121,7 @@ SELECT redirect_uris FROM oauth2_registered_client WHERE client_id = 'iam-admin-
 
 `AccessTokenCustomizer` 沿用 POC 的 SAS 接口。服务端先建立会话，授权记录的 `sid` 和适用的 `tenant_id` 使用规范 UUID 字符串。主体名沿用 POC 的 `coalesce(username, phone)`，AT 的 `sub` 始终取账号 UUID。Web 授权范围分别为 `openid`、`openid platform` 和 `openid tenant`。签发前从同一数据库快照核对客户端、产品、账号、角色、会话、guard 和适用版本。过期时间取签发后 1800 秒与适用截止时间的最小值。
 
-`Rs256JwtEncoder` 使用 ACTIVE 行共享锁协调轮换，按原始 JSON 签署单元素受众数组。ID Token 保留客户端受众及 nonce。使用 `AccessTokenVerifier.verify(token, expectedAudience)` 时，受众须来自可信配置。验签检查签名、签发方、受众、声明类型及时间，接口继续核验当前授权和会话状态。会话建立、RT 轮换和浏览器流程分别由后续阶段接入。
+`Rs256JwtEncoder` 使用 ACTIVE 行共享锁协调轮换，按原始 JSON 签署单元素受众数组。ID Token 保留客户端受众及 nonce。使用 `AccessTokenVerifier.verify(token, expectedAudience)` 时，受众须来自可信配置。验签检查签名、签发方、受众、声明类型及时间，接口继续核验当前授权和会话状态。浏览器登录流程由后续阶段接入。
 
 ## 公共管理端 API
 
@@ -216,7 +216,7 @@ V4 新增 `iam_refresh_session_archive`。每个实例默认每分钟归档最�
 
 V5 给 `iam_auth_state_guard` 增加 `recovering`。V6 增加可空的 `existed_before`，记录写入保护时权威行是否存在。旧记录保持 NULL，不推断历史状态。所有实例升级完成后再开放恢复操作。调用 `AuthStateService.change` 时，参数、权限、约束与影响集合检查都放在 `validate`，首次检查失败不会创建保护记录。业务事务重新检查归属和前置条件。`validate` 只读，可加行锁，所有业务写入放到 `mutate`。
 
-**二次校验拒绝**　只有在保护归属核验通过、尚未进入 `mutate` 时，`validate` 抛出的 `FORBIDDEN_ADMIN_SCOPE`、`ACCESS_DENIED` 或 `RESOURCE_CONFLICT` 才走自动补偿。服务回退到二次校验前的保存点，跳过业务写入，为有权威行的键在同一事务登记 Outbox。提交后重读最新状态，按操作号发布并释放保护。调用方收到原业务错误。Redis 发布失败由 Outbox 重试，不重放业务写入。
+**二次校验拒绝**　只有在保护归属核验通过、尚未进入 `mutate` 时，`validate` 抛出的 `FORBIDDEN_ADMIN_SCOPE`、`ACCESS_DENIED`、`RESOURCE_CONFLICT`、`SESSION_REVOKED`、`INVALID_TOKEN` 或 `TOKEN_EXPIRED` 才走自动补偿。服务回退到二次校验前的保存点，跳过业务写入，为有权威行的键在同一事务登记 Outbox。提交后重读最新状态，按操作号发布并释放保护。调用方收到原业务错误。Redis 发布失败由 Outbox 重试，不重放业务写入。
 
 缺少权威行的键保留保护，不新建补偿记录，按下方超时恢复流程处理。归属变化、其他校验异常、业务写入异常或事务失败不走上述拒绝分支，不能据此解除保护。事务提交结果未知时以数据库中已提交的 Outbox 和 guard 为准。
 
@@ -259,3 +259,31 @@ iam:
 登记客户端叶证书 DER 的 64 位小写十六进制 SHA-256 指纹。每张证书只能登记一次，每个服务只对应一个产品。轮换期间允许同一服务同时登记新旧证书，切换后撤下旧登记。来源填写直连地址或 CIDR。未登记任何服务时，内部成员接口默认拒绝所有调用。
 
 成员检索与批量回填按服务 ID 和操作分别限流，所有租户共享该服务的操作额度。`iam.internal.members-per-minute` 默认 120，可按实际调用量调整为正整数。通过身份和来源验证后开始计数，Redis 原子计数窗口为 60 秒。超出额度返回 429 和 `Retry-After`，限流或授权依赖不可用时拒绝读取并返回 503。独立审计记录服务、产品、路径租户、操作、请求 ID 和结果，不记录关键词或批量 ID 列表。
+
+## 刷新会话
+
+`RefreshTokenStore.create` 接收服务端已认证上下文，按状态键排序加锁，在同一事务内保存初始版本、签发 AT、仅持久化 256 位 RT 的 SHA-256 小写十六进制摘要并登记会话 Outbox。授权回调在该事务内执行，只接收 AT。提交后按 sid 发布。空闲期 `iam.refresh.idle-ttl` 默认为 7d，绝对期限 `iam.refresh.absolute-ttl` 默认为 30d，均须为正整数秒的时长。空闲截止不超过绝对截止。
+
+Web 的 `RefreshTokenRotationAuthenticationProvider` 接收 SAS 已通过 Basic 认证的请求。小程序使用 `RefreshTokenStore.refreshMini`。二者先核对归属，已消费凭证独立提交整条 sid 撤销并同步尝试发布，再报告重放。Web 将稳定业务码放入 OAuth2Error 的 description 供兑换端点映射到 code。正常轮换不更新版本、偏好和绝对截止。空闲截止只延后，不因实例间配置不同而提前，也不超过原绝对截止。刷新请求在确认凭证归属前被拒绝时，审计只记录固定目标和错误码，不记录凭证及请求参数。端点分别在 3.3 和 3.4 接入。
+
+业务订阅自然到期时，若 RT、会话和各项授权版本仍有效，Web 刷新返回 `invalid_grant` 并携带 `PRODUCT_NOT_SUBSCRIBED`，小程序刷新抛出同一业务码。失败审计记录该原因。签名期间跨过订阅截止时间也会回滚续期，保留原 RT 未消费状态。会话过期与已消费 RT 重放仍分别按 `SESSION_REVOKED` 和 `REFRESH_REPLAY_DETECTED` 处理。
+
+## 内部授权状态回源
+
+`POST /internal/iam/auth-state` 与成员接口共用 mTLS、证书产品映射和来源白名单。各实例按已登记的服务 ID 独立限流，`iam.internal.auth-state-per-minute` 默认 120 次，计数不依赖 Redis。指标 `iam.auth.state.lookup.limited` 记录限流，`iam.auth.state.lookup.pending` 记录需要补偿的请求。
+
+回源与内部成员接口均使用 UTF-8 JSON。使用 [回源协议](../docs/iam-cross-language-integration-guide.md) 中的 accountId、tenantId、productCode、sid。200 只代表同一 PostgreSQL 快照读取成功，业务方仍须检查 BLOCKED、撤销、版本和时间窗。缓存写入在事务外执行，保护态由原操作或受控恢复任务处理。Redis 不可用时同样返回数据库快照，未发布的普通状态和会话按键登记补偿。登记前按序取得状态锁并复核会话，已归档的会话不再排队。普通回源仅在读标记仍有效时修复损坏的缓存，不能覆盖保护态、已撤销会话或更新的版本。
+
+## 当前退出
+
+两个退出接口 `/api/auth/logout` 和 `/api/auth/logout-all` 使用 AT 时均要求 `Authorization: Bearer <AT>`，方案名大小写须与 `Bearer` 完全一致。小写 `bearer` 或其他大小写组合返回 `401 INVALID_TOKEN`，不会撤销会话。仅使用 Portal Cookie 的调用不受影响。
+
+BFF 以 Bearer AT 调用 `POST /api/auth/logout`，成功返回 204。该调用只撤销已验签且仍有效的当前 sid 及其 RT，提交后同步尝试发布 REVOKED，发布失败保留 Outbox。随后 BFF 清理本站会话并顶层跳转 Portal。Portal 在同源页面用 `__Host-iam`、Origin 和 `X-CSRF-Token` 调用相同接口，不携带 Authorization。仅撤销当前 SSO 并清除该 Cookie，退出页不自动发起授权。
+
+Portal 的可信来源取固定 `IAM_ISSUER` 的 HTTPS Origin，按浏览器格式使用小写主机名，省略默认端口 443，保留其他端口。服务端页面应使用 `PortalSession.csrf` 对高熵随机 Cookie 生成会话绑定的 CSRF 值并注入页面，数据库只存 Cookie 的 SHA-256 摘要。Portal 建会话与页面分别由后续登录和前端阶段接入。
+
+## 全局退出
+
+`POST /api/auth/logout-all` 使用 Bearer AT 或经同源及 CSRF 校验的 Portal Cookie。两者同时出现时先核对 Cookie 的保护条件和账号归属。成功返回 204，携带 Portal 凭证时清理当前浏览器的 `__Host-iam`。BFF 仍须清理自己的会话和 Cookie。
+
+在账号锁内，写保护前和提交前各复核来源。递增账号版本、撤销全账号刷新会话、RT 及 SSO、写入 Outbox 同事务完成。沿用账号停用的发布机制，提交后立即尝试发布账号和单条会话，多条会话由后台分批发布。即使会话键仍在排队，账号新版本或 BLOCKED 已使原 AT 失效。保护失败返回 503，保留 guard 供受控恢复。提交后发布失败由 Outbox 处理，避免重复递增。

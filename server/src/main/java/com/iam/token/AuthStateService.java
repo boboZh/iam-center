@@ -41,13 +41,17 @@ public class AuthStateService {
     public boolean publishSession(UUID sessionId) {
         AuthStateTransactions.requireOutsideTransaction();
         Assert.notNull(sessionId, "Missing session id");
-        return cache.publishSession(sessionId, () -> jdbc.queryForObject("""
+        return cache.publishSession(sessionId, () -> sessionSnapshot(jdbc, sessionId));
+    }
+
+    static String sessionSnapshot(JdbcTemplate jdbc, UUID sessionId) {
+        return jdbc.queryForObject("""
                 SELECT json_build_object(
                     'status', status,
                     'idleExpiresAt', floor(extract(epoch FROM idle_expires_at))::bigint,
                     'absoluteExpiresAt', floor(extract(epoch FROM absolute_expires_at))::bigint)::text
                 FROM iam_refresh_session WHERE session_id = ?
-                """, String.class, sessionId));
+                """, String.class, sessionId);
     }
 
     /** 仅在缺键时调用。若 Redis 丢失保护记录，也不能把受保护的数据库快照写回。 */
@@ -149,7 +153,8 @@ public class AuthStateService {
                 validate.run();
             } catch (BusinessException ex) {
                 if (ex.code() != ErrorCode.FORBIDDEN_ADMIN_SCOPE && ex.code() != ErrorCode.ACCESS_DENIED
-                        && ex.code() != ErrorCode.RESOURCE_CONFLICT) {
+                        && ex.code() != ErrorCode.RESOURCE_CONFLICT && ex.code() != ErrorCode.SESSION_REVOKED
+                        && ex.code() != ErrorCode.INVALID_TOKEN && ex.code() != ErrorCode.TOKEN_EXPIRED) {
                     throw ex;
                 }
                 connection.rollback(beforeValidation);

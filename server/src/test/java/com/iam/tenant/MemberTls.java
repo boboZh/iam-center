@@ -15,15 +15,15 @@ import javax.net.ssl.TrustManagerFactory;
 import org.springframework.test.context.DynamicPropertyRegistry;
 
 /** 每次测试生成一次性服务器与服务证书，双方仅信任对方的测试证书。 */
-final class MemberTls {
+public final class MemberTls {
     private final String password = UUID.randomUUID().toString();
-    final HttpClient service;
-    final HttpClient anonymous;
+    public final HttpClient service;
+    public final HttpClient anonymous;
     final String fingerprint;
     final Path server;
     final Path trust;
 
-    MemberTls() {
+    public MemberTls() {
         try {
             server = generate();
             var serverKeys = KeyStore.getInstance(server.toFile(), password.toCharArray());
@@ -67,7 +67,7 @@ final class MemberTls {
         return file;
     }
 
-    void configure(DynamicPropertyRegistry registry) {
+    public void configure(DynamicPropertyRegistry registry) {
         registry.add("server.ssl.enabled", () -> true);
         registry.add("server.ssl.key-store", () -> server.toUri().toString());
         registry.add("server.ssl.key-store-password", () -> password);

@@ -253,7 +253,50 @@ public class AccountAccessService {
         }
     }
 
-    private enum Revocation { PLATFORM_ROLE_CHANGED, ACCOUNT_DISABLED, PASSWORD_RESET }
+    /** 仅由已认证入口调用。两阶段都在账号状态锁和账号行锁内复核来源凭证。 */
+    public void logoutAll(UUID id, long version, Runnable verifySource) {
+        try {
+            states.change(id, () -> {
+                Target target = lockTarget(id);
+                if (target.version() != version || target.status() != Status.ACTIVE) {
+                    throw new BusinessException(ErrorCode.SESSION_REVOKED);
+                }
+                if (version == 9_007_199_254_740_991L) {
+                    throw new BusinessException(ErrorCode.AUTH_STATE_UNAVAILABLE);
+                }
+                verifySource.run();
+            }, () -> {
+                int changed = jdbc.update("""
+                        UPDATE iam_account SET account_token_version=account_token_version+1,updated_at=now()
+                        WHERE account_id=? AND account_token_version=?
+                        """, id, version);
+                if (changed != 1) {
+                    throw new BusinessException(ErrorCode.AUTH_STATE_UNAVAILABLE);
+                }
+                var pending = revokeSessions(id, Revocation.LOGOUT_ALL);
+                boolean complete = jdbc.queryForObject("""
+                        SELECT account_token_version=? AND status='ACTIVE'
+                           AND NOT EXISTS (SELECT FROM iam_refresh_session WHERE account_id=? AND status='ACTIVE')
+                           AND NOT EXISTS (SELECT FROM iam_sso_session WHERE account_id=? AND revoked_at IS NULL)
+                           AND NOT EXISTS (SELECT FROM iam_refresh_token r JOIN iam_refresh_session s USING(session_id)
+                                           WHERE s.account_id=? AND r.revoked_at IS NULL)
+                        FROM iam_account WHERE account_id=?
+                        """, Boolean.class, version + 1, id, id, id, id);
+                if (!complete) {
+                    throw new BusinessException(ErrorCode.AUTH_STATE_UNAVAILABLE);
+                }
+                return pending;
+            });
+        } catch (BusinessException rejection) {
+            // 保护冲突时不可确认全局退出。登录接口的错误集不暴露运维冲突。
+            if (rejection.code() == ErrorCode.RESOURCE_CONFLICT) {
+                throw new BusinessException(ErrorCode.AUTH_STATE_UNAVAILABLE);
+            }
+            throw rejection;
+        }
+    }
+
+    private enum Revocation { PLATFORM_ROLE_CHANGED, ACCOUNT_DISABLED, PASSWORD_RESET, LOGOUT_ALL }
 
     private List<String> revokeSessions(UUID id, Revocation reason) {
         boolean adminOnly = reason == Revocation.PLATFORM_ROLE_CHANGED;

@@ -35,7 +35,7 @@ public class AccessTokenVerifier {
     }
 
     public record Claims(UUID actor, UUID tenant, UUID sid, long version, String audience, String clientId,
-                         String clientType, long tenantVersion, long membershipVersion, Long entitlementVersion) {}
+                         String clientType, long tenantVersion, long membershipVersion, Long entitlementVersion, long expiresAt) {}
 
     public Claims verify(String compact, String expectedAudience) {
         Claims claims = verifyForAudit(compact);
@@ -116,7 +116,7 @@ public class AccessTokenVerifier {
             throw new BusinessException(ErrorCode.TOKEN_EXPIRED);
         }
         return new Claims(actor, tenant, sid, version, audience, client, type,
-                tenantVersion, membershipVersion, entitlement);
+                tenantVersion, membershipVersion, entitlement, expires);
     }
 
     private static long version(Object value) {

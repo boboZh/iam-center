@@ -1,10 +1,7 @@
 package com.iam.tenant;
 
-import java.io.BufferedReader;
 import java.io.IOException;
 import java.io.InputStream;
-import java.io.InputStreamReader;
-import java.nio.charset.StandardCharsets;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.util.ArrayList;
@@ -18,6 +15,7 @@ import com.fasterxml.jackson.core.JsonToken;
 import com.iam.common.BusinessException;
 import com.iam.common.ErrorCode;
 import com.iam.common.InputNormalizer;
+import com.iam.common.InternalJson;
 import com.iam.common.LogSanitizer;
 import com.iam.tenant.MemberReadAccess.Scope;
 import jakarta.servlet.http.HttpServletRequest;
@@ -54,17 +52,9 @@ class InternalMemberController {
         this.negotiation = negotiation;
     }
 
-    // 先确认客户端接受 UTF-8，再固定 JSON 类型，避免写出时重新选中其他字符集。
     @ModelAttribute
     void prepareJson(ServletWebRequest request, HttpServletResponse response) throws HttpMediaTypeNotAcceptableException {
-        for (MediaType type : negotiation.resolveMediaTypes(request)) {
-            if (type.isCompatibleWith(MediaType.APPLICATION_JSON) && type.getQualityValue() > 0
-                    && (type.getCharset() == null || StandardCharsets.UTF_8.equals(type.getCharset()))) {
-                response.setContentType(MediaType.APPLICATION_JSON_VALUE);
-                return;
-            }
-        }
-        throw new HttpMediaTypeNotAcceptableException(List.of(MediaType.APPLICATION_JSON));
+        InternalJson.prepareResponse(negotiation, request, response);
     }
 
     record Member(UUID account_id, String display_name, String phone_masked, String member_status) {}
@@ -136,7 +126,7 @@ class InternalMemberController {
     @PostMapping(value = "/batch", consumes = MediaType.APPLICATION_JSON_VALUE)
     List<Member> batch(@AuthenticationPrincipal Scope scope, @RequestHeader(HttpHeaders.CONTENT_TYPE) MediaType type,
                        InputStream body) {
-        if (type.getCharset() != null && !StandardCharsets.UTF_8.equals(type.getCharset())) {
+        if (!InternalJson.supportsUtf8(type)) {
             throw invalid();
         }
         var ids = accountIds(body);
@@ -150,7 +140,7 @@ class InternalMemberController {
 
     // 流式读取唯一允许的字段，遇到第 201 个元素立即拒绝，不构造无界列表。
     private static Set<UUID> accountIds(InputStream body) {
-        try (var input = JSON.createParser(utf8Body(body))) {
+        try (var input = JSON.createParser(InternalJson.utf8Body(body))) {
             if (input.nextToken() != JsonToken.START_OBJECT || !"account_ids".equals(input.nextFieldName())
                     || input.nextToken() != JsonToken.START_ARRAY) {
                 throw invalid();
@@ -172,16 +162,6 @@ class InternalMemberController {
         } catch (IOException malformed) {
             throw invalid();
         }
-    }
-
-    // 固定严格 UTF-8 解码，保留原先对 UTF-8 BOM 的兼容，不让 Jackson 自动切换到 UTF-16/32。
-    private static BufferedReader utf8Body(InputStream body) throws IOException {
-        var reader = new BufferedReader(new InputStreamReader(body, StandardCharsets.UTF_8.newDecoder()));
-        reader.mark(1);
-        if (reader.read() != '\uFEFF') {
-            reader.reset();
-        }
-        return reader;
     }
 
     private static String single(MultiValueMap<String, String> params, String key) {

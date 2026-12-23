@@ -92,7 +92,7 @@ public class SecurityAudit {
     }
 
     // 只记录固定设备类别，避免写入原始请求头中的标识符或凭证。
-    private static String deviceInfo(String agent) {
+    public static String deviceInfo(String agent) {
         if (agent == null || agent.isBlank()) {
             return "UNKNOWN";
         }

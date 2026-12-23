@@ -8,6 +8,7 @@ import java.util.List;
 import java.util.Map;
 
 import com.iam.common.BusinessException;
+import com.iam.common.ErrorCode;
 import com.nimbusds.jose.JOSEException;
 import com.nimbusds.jose.JWSAlgorithm;
 import com.nimbusds.jose.JWSHeader;
@@ -83,7 +84,12 @@ class Rs256JwtEncoder implements JwtEncoder {
         } else {
             try {
                 verifier.validate(payload);
-            } catch (BusinessException | IllegalArgumentException malformed) {
+            } catch (BusinessException rejected) {
+                if (rejected.code() == ErrorCode.TOKEN_EXPIRED) {
+                    throw new ExpiredAccessToken();
+                }
+                throw invalid();
+            } catch (IllegalArgumentException malformed) {
                 throw invalid();
             }
         }
@@ -97,6 +103,13 @@ class Rs256JwtEncoder implements JwtEncoder {
         }
         return new Jwt(jws.serialize(), claims.getIssuedAt(), claims.getExpiresAt(),
                 jws.getHeader().toJSONObject(), claims.getClaims());
+    }
+
+    // 等待签名密钥期间 AT 可能到期，刷新事务需要复核具体期限。其他编码错误照常上报。
+    static final class ExpiredAccessToken extends JwtEncodingException {
+        ExpiredAccessToken() {
+            super("JWT 签发参数无效");
+        }
     }
 
     private static JwtEncodingException invalid() {

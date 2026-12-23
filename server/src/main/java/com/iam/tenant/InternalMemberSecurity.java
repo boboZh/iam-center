@@ -8,6 +8,7 @@ import com.iam.audit.SecurityAudit;
 import com.iam.common.ApiError;
 import com.iam.common.BusinessException;
 import com.iam.common.ErrorCode;
+import com.iam.token.AuthStateLookup;
 import jakarta.servlet.FilterChain;
 import jakarta.servlet.ServletException;
 import jakarta.servlet.http.HttpServletRequest;
@@ -41,11 +42,12 @@ public class InternalMemberSecurity {
     @Bean
     @Order(2)
     SecurityFilterChain internalMembers(HttpSecurity http, MemberServiceIdentity identities, MemberReadAccess access,
-            SecurityAudit audit, @Qualifier("mvcHandlerMappingIntrospector") HandlerMappingIntrospector mappings,
+            AuthStateLookup lookup, SecurityAudit audit, @Qualifier("mvcHandlerMappingIntrospector") HandlerMappingIntrospector mappings,
             @Qualifier("handlerExceptionResolver") HandlerExceptionResolver errors) throws Exception {
         var search = new MvcRequestMatcher(mappings, PATH);
         var batch = new MvcRequestMatcher(mappings, PATH + "/batch");
-        return http.securityMatcher(new OrRequestMatcher(search, batch))
+        var state = new MvcRequestMatcher(mappings, AuthStateLookup.PATH);
+        return http.securityMatcher(new OrRequestMatcher(search, batch, state))
                 .sessionManagement(session -> session.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
                 .csrf(csrf -> csrf.disable())
                 .authorizeHttpRequests(auth -> auth.anyRequest().authenticated())
@@ -55,7 +57,8 @@ public class InternalMemberSecurity {
                                                     FilterChain chain) throws IOException, ServletException {
                         request.setAttribute(ApiError.class.getName(), MediaType.APPLICATION_JSON);
                         var match = batch.matcher(request);
-                        String action = match.isMatch() ? "MEMBER_BATCH" : "MEMBER_SEARCH";
+                        boolean recovery = state.matches(request);
+                        String action = recovery ? "AUTH_STATE" : match.isMatch() ? "MEMBER_BATCH" : "MEMBER_SEARCH";
                         String pathId = (match.isMatch() ? match : search.matcher(request)).getVariables().get("tenant");
                         UUID tenant = parseId(pathId);
                         MemberServiceIdentity.Caller caller = null;
@@ -65,9 +68,13 @@ public class InternalMemberSecurity {
                             try {
                                 caller = identities.authenticate(request);
                                 caller.checkSource(request);
-                                access.limit(caller.serviceId(), action);
-                                if (tenant == null) {
-                                    throw new BusinessException(ErrorCode.INVALID_REQUEST);
+                                if (recovery) {
+                                    lookup.limit(caller.serviceId());
+                                } else {
+                                    access.limit(caller.serviceId(), action);
+                                    if (tenant == null) {
+                                        throw new BusinessException(ErrorCode.INVALID_REQUEST);
+                                    }
                                 }
                             } catch (BusinessException ex) {
                                 error = ex.code();
@@ -75,7 +82,7 @@ public class InternalMemberSecurity {
                                 errors.resolveException(request, response, null, ex);
                                 return;
                             }
-                            var scope = new MemberReadAccess.Scope(tenant, caller.productCode());
+                            Object scope = recovery ? caller.productCode() : new MemberReadAccess.Scope(tenant, caller.productCode());
                             SecurityContextHolder.getContext().setAuthentication(
                                     UsernamePasswordAuthenticationToken.authenticated(scope, null, List.of()));
                             chain.doFilter(request, response);
@@ -85,10 +92,13 @@ public class InternalMemberSecurity {
                                 error = ex.code();
                             }
                             try {
+                                if (recovery) {
+                                    tenant = (UUID) request.getAttribute(AuthStateLookup.PATH);
+                                }
                                 audit.recordService(request, caller == null ? null : caller.serviceId(), tenant, action,
                                         caller == null ? null : caller.productCode(), completed && response.getStatus() < 300, error);
                             } catch (DataAccessException | TransactionException ex) {
-                                logger.error("Internal member audit unavailable");
+                                logger.error("Internal service audit unavailable");
                             }
                         }
                     }

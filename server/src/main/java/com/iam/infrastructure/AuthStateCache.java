@@ -18,7 +18,20 @@ public class AuthStateCache {
     // 仅允许在本次读库之前登记的标记仍有效时写入。清库、并发保护或新发布都会使旧读失效。
     private static final Duration READ_TTL = Duration.ofSeconds(30);
 
-    private static final DefaultRedisScript<Long> SAFE_SET_SESSION = new DefaultRedisScript<>("""
+    // PG 快照给出当前键的完整字段集合。缺字段和额外字段均不能作为更新依据。
+    private static final String SAME_FIELDS = """
+            local function sameFields(current, snapshot)
+                for name in pairs(current) do
+                    if snapshot[name] == nil then return false end
+                end
+                for name in pairs(snapshot) do
+                    if current[name] == nil then return false end
+                end
+                return true
+            end
+            """;
+
+    private static final DefaultRedisScript<Long> SAFE_SET_SESSION = new DefaultRedisScript<>(SAME_FIELDS + """
             local incoming = cjson.decode(ARGV[1])
             local deadline = incoming.absoluteExpiresAt
             if incoming.status == 'REVOKED' then
@@ -29,9 +42,21 @@ public class AuthStateCache {
                 deadline = deadline + 3600
                 local value = redis.call('GET', KEYS[1])
                 if value then
-                    local current = cjson.decode(value)
-                    if current.status == 'REVOKED' or current.idleExpiresAt > incoming.idleExpiresAt then
+                    local ok, current = pcall(cjson.decode, value)
+                    if not ok or type(current) ~= 'table' then
+                        if ARGV[3] ~= 'lookup' then return redis.error_reply('Invalid session state') end
+                    elseif current.status == 'REVOKED' or current.status == 'BLOCKED' then
                         return 0
+                    elseif type(current.idleExpiresAt) ~= 'number' then
+                        if ARGV[3] ~= 'lookup' then return redis.error_reply('Invalid session expiry') end
+                    elseif current.idleExpiresAt > incoming.idleExpiresAt then
+                        -- 同一 sid 的绝对截止不变，只有合法的整秒续期才可能比快照新。
+                        local renewed = current.status == 'ACTIVE'
+                            and current.absoluteExpiresAt == incoming.absoluteExpiresAt
+                            and current.idleExpiresAt <= incoming.absoluteExpiresAt
+                            and current.idleExpiresAt % 1 == 0
+                            and sameFields(current, incoming)
+                        if ARGV[3] ~= 'lookup' or renewed then return 0 end
                     end
                 end
             end
@@ -80,15 +105,39 @@ public class AuthStateCache {
     // 仅在锁内确认创建回滚后使用。独立于 JSON 快照，绝不写入状态键。
     public static final String ABSENT_BEFORE_AND_AFTER = "ABSENT_BEFORE_AND_AFTER";
 
-    private static final DefaultRedisScript<Long> RECOVER = new DefaultRedisScript<>("""
+    private static final DefaultRedisScript<Long> RECOVER = new DefaultRedisScript<>(SAME_FIELDS + """
+            local function validVersionedState(state)
+                local v = state.version
+                if v < 1 or v > 9007199254740991 or v % 1 ~= 0 then return false end
+                if state.status == 'REMOVED' then return string.find(KEYS[1], '^iam:membership:') ~= nil end
+                if state.status ~= 'ACTIVE' and state.status ~= 'DISABLED' then return false end
+                if string.find(KEYS[1], '^iam:entitlement:') then
+                    local function seconds(t)
+                        return type(t) == 'number' and t >= 0 and t <= 253402300799 and t % 1 == 0
+                    end
+                    return seconds(state.startsAt) and (state.expiresAt == cjson.null or
+                        (seconds(state.expiresAt) and state.expiresAt > state.startsAt))
+                end
+                return true
+            end
             if redis.call('GET', KEYS[3]) ~= ARGV[1] then return 0 end
             local current = redis.call('GET', KEYS[1])
             if current then
-                local state = cjson.decode(current)
-                if state.status == 'BLOCKED' then
+                local ok, state = pcall(cjson.decode, current)
+                if not ok or type(state) ~= 'table' then
+                    if ARGV[5] ~= 'lookup' then return redis.error_reply('Invalid authorization state') end
+                elseif state.status == 'BLOCKED' then
                     if ARGV[2] == '' or state.operationId ~= ARGV[2] then return 0 end
-                elseif ARGV[5] == 'absent' or not state.version or state.version > cjson.decode(ARGV[3]).version then
+                elseif ARGV[5] == 'absent' or state.status == 'REVOKED' then
                     return 0
+                elseif type(state.version) ~= 'number' then
+                    if ARGV[5] ~= 'lookup' then return 0 end
+                else
+                    local incoming = cjson.decode(ARGV[3])
+                    if state.version > incoming.version and (ARGV[5] ~= 'lookup' or
+                        (sameFields(state, incoming) and validVersionedState(state))) then
+                        return 0
+                    end
                 end
             end
             redis.call('DEL', KEYS[2], KEYS[3])
@@ -117,6 +166,35 @@ public class AuthStateCache {
         String marker = UUID.randomUUID().toString();
         redis.opsForValue().set(markerKey, marker, READ_TTL);
         return marker;
+    }
+
+    private static final DefaultRedisScript<Long> MARK_READS = new DefaultRedisScript<>("""
+            for _, key in ipairs(KEYS) do
+                redis.call('SET',key,ARGV[1],'EX',ARGV[2])
+            end
+            return 1
+            """, Long.class);
+
+    /** 在 PG 快照之前批量登记普通读标记，不能顶掉运维恢复许可。 */
+    public String beginLookup(List<String> names) {
+        AuthStateTransactions.requireOutsideTransaction();
+        String marker = UUID.randomUUID().toString();
+        var reads = names.stream().map(name -> "iam:pending-read:" + name).toList();
+        redis.execute(MARK_READS, reads, marker, Long.toString(READ_TTL.toSeconds()));
+        return marker;
+    }
+
+    public void recoverLookup(String key, String snapshot, String marker) {
+        AuthStateTransactions.requireOutsideTransaction();
+        var keys = stateKeys(key);
+        // 仅带读标记的回源能用同一 PG 快照修复损坏值。保留可识别的保护、撤销和更新版本。
+        if (key.startsWith("iam:session:state:")) {
+            redis.execute(SAFE_SET_SESSION, keys.subList(0, 2), snapshot, marker, "lookup");
+        } else {
+            // RECOVER 要求第三个 key 持有本次许可，空 owner 永远不能解除 BLOCKED。
+            redis.execute(RECOVER, List.of(key, keys.get(2), keys.get(1)), marker, "", snapshot,
+                    Long.toString(STATE_TTL.toSeconds()), "lookup");
+        }
     }
 
     public boolean publishSession(UUID sessionId, Supplier<String> readSnapshot) {

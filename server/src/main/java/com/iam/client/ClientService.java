@@ -35,7 +35,7 @@ import org.springframework.util.StringUtils;
 public class ClientService {
     @JsonNaming(PropertyNamingStrategies.SnakeCaseStrategy.class)
     @JsonInclude(JsonInclude.Include.ALWAYS)
-    public record Client(String clientId, String clientName, String clientType, UUID productId, String status,
+    public record Client(String clientId, String clientName, String clientType, UUID productId,
                          List<String> redirectUris, String wechatAppId, String wechatAppSecretRef) {}
 
     @JsonNaming(PropertyNamingStrategies.SnakeCaseStrategy.class)
@@ -88,7 +88,7 @@ public class ClientService {
             String hash = secret == null ? null : encoder.encode(secret);
             for (int attempt = 0; attempt < 3; attempt++) {
                 String publicId = ClientIds.newBusinessClientId();
-                var client = new Client(publicId, name, type, product, "ACTIVE", config.redirects(),
+                var client = new Client(publicId, name, type, product, config.redirects(),
                         config.appId(), config.secretRef());
                 var registered = build(id, client, hash);
                 Boolean inserted = transaction.execute(tx -> {
@@ -118,7 +118,6 @@ public class ClientService {
         });
     }
 
-    public enum Status { ACTIVE, DISABLED }
     public record Page(List<Client> items, long page, int size, long total) {}
 
     @JsonNaming(PropertyNamingStrategies.SnakeCaseStrategy.class)
@@ -141,7 +140,7 @@ public class ClientService {
             // 同一条查询共享快照。即使请求的页为空，左连接也会保留总数。
             return jdbc.query("""
                     WITH matching AS NOT MATERIALIZED (
-                        SELECT c.client_id, c.client_name, m.client_type, m.product_id, m.status,
+                        SELECT c.client_id, c.client_name, m.client_type, m.product_id,
                                c.redirect_uris, m.wechat_app_id, m.wechat_app_secret_ref
                         FROM oauth2_registered_client c JOIN iam_client_metadata m ON m.registered_client_id=c.id
                         WHERE strpos(lower(c.client_id),lower(?))>0 OR strpos(lower(c.client_name),lower(?))>0
@@ -158,7 +157,7 @@ public class ClientService {
                     if (row.getString("client_id") != null) {
                         String redirects = row.getString("redirect_uris");
                         items.add(new Client(row.getString("client_id"), row.getString("client_name"),
-                                row.getString("client_type"), row.getObject("product_id", UUID.class), row.getString("status"),
+                                row.getString("client_type"), row.getObject("product_id", UUID.class),
                                 redirects == null || redirects.isEmpty() ? List.of() : List.of(redirects.split(",")),
                                 row.getString("wechat_app_id"), row.getString("wechat_app_secret_ref")));
                     }
@@ -166,17 +165,6 @@ public class ClientService {
                 return new Page(items, page, size, total);
             }, term, term, size, (page - 1) * size);
         }));
-    }
-
-    public void setStatus(UUID actor, String clientId, Status status) {
-        change(actor, clientId, "CLIENT_STATUS", client -> {
-            if (status == null) {
-                throw new BusinessException(ErrorCode.INVALID_REQUEST);
-            }
-            jdbc.update("UPDATE iam_client_metadata SET status=? WHERE registered_client_id=?",
-                    status.name(), client.id());
-            return null;
-        });
     }
 
     public void configure(UUID actor, String clientId, JsonNode body) {

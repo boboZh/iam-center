@@ -137,8 +137,6 @@ class ClientServiceIT extends ContainerIntegrationTest {
         var created = clients.register(actor, web);
         String id = created.client().clientId();
         var original = repository.findByClientId(id);
-        clients.setStatus(actor, id, ClientService.Status.DISABLED);
-        assertThat(clients.list(actor, 1, 1, id).items().getFirst().status()).isEqualTo("DISABLED");
         var config = mapper.createObjectNode();
         String uri = "https://x/" + "a".repeat(990);
         config.putArray("redirect_uris").add(uri);
@@ -146,7 +144,6 @@ class ClientServiceIT extends ContainerIntegrationTest {
         config.withArray("redirect_uris").add("https://y/");
         assertThatThrownBy(() -> clients.configure(actor, id, config)).hasMessage("INVALID_REDIRECT_URI");
         var rotation = clients.rotateSecret(actor, id);
-        clients.setStatus(actor, id, ClientService.Status.ACTIVE);
         var saved = repository.findByClientId(id);
         assertThat(saved.getId()).isEqualTo(original.getId());
         assertThat(saved.getRedirectUris()).containsExactly(uri);
@@ -157,7 +154,7 @@ class ClientServiceIT extends ContainerIntegrationTest {
         var page = clients.list(actor, 1, 10, id);
         assertThat(page.total()).isOne();
         var item = page.items().getFirst();
-        assertThat(item.status()).isEqualTo("ACTIVE");
+        assertThat(item.clientId()).isEqualTo(id);
         assertThat(item.productId()).isEqualTo(created.client().productId());
         assertThat(item.redirectUris()).containsExactly(uri);
         assertThat(mapper.writeValueAsString(page) + rotation + logs.getAll()
@@ -169,20 +166,20 @@ class ClientServiceIT extends ContainerIntegrationTest {
     void miniConfigurationCannotChangeTypeOrIssueSecret() {
         var created = clients.register(actor, mini);
         String id = created.client().clientId();
-        clients.setStatus(actor, id, ClientService.Status.DISABLED);
         var config = mapper.createObjectNode().put("wechat_app_id", "wx2").put("wechat_app_secret_ref", "WX_REF");
+        assertThatThrownBy(() -> clients.configure(UUID.randomUUID(), id, config)).hasMessage("FORBIDDEN_ADMIN_SCOPE");
         clients.configure(actor, id, config);
         assertThatThrownBy(() -> clients.rotateSecret(actor, id)).hasMessage("INVALID_REQUEST");
         var wrong = mapper.createObjectNode();
         wrong.putArray("redirect_uris").add("https://example.org");
         assertThatThrownBy(() -> clients.configure(actor, id, wrong)).hasMessage("INVALID_REQUEST");
+        assertThatThrownBy(() -> clients.configure(actor, id, config.deepCopy().put("status", "DISABLED")))
+                .hasMessage("INVALID_REQUEST");
         assertThatThrownBy(() -> clients.configure(actor, id, config.put("client_id", id))).hasMessage("INVALID_REQUEST");
-        assertThatThrownBy(() -> clients.setStatus(UUID.randomUUID(), id, ClientService.Status.ACTIVE))
-                .hasMessage("FORBIDDEN_ADMIN_SCOPE");
         var item = clients.list(actor, 1, 1, id).items().getFirst();
         assertThat(item.wechatAppId()).isEqualTo("wx2");
         assertThat(item.wechatAppSecretRef()).isEqualTo("WX_REF");
-        assertThat(item.status()).isEqualTo("DISABLED");
+        assertThat(item.clientId()).isEqualTo(id);
         assertThat(item.redirectUris()).isEmpty();
         assertThat(repository.findByClientId(id).getClientSecret()).isNull();
         assertThat(clients.list(actor, 1, 1, ClientIds.ADMIN_WEB).items().getFirst().productId()).isNull();

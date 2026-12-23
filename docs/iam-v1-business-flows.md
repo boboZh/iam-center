@@ -1,6 +1,6 @@
 # IAM Center V1 业务流程与字段实现指南
 
-2026-12-18 · 面向后端、前端、业务系统接入和测试。本文描述目标行为和实现方案。仓库已有基础工程和契约，本文不代表各业务接口已上线。文中“建议”是工程选择，未新增对外契约。
+2026-12-23 修订 · 面向后端、前端、业务系统接入和测试。Web 和微信小程序共用产品及租户订阅的授权规则，客户端没有独立启停开关。
 
 **按任务阅读**　[开户与登记](#开户与登记) · [订阅与取消](#订阅与取消) · [Web 登录](#web-登录) · [微信绑定](#微信绑定) · [默认租户与切换](#默认租户与切换) · [启停与撤权](#启停与撤权) · [会话与密码](#会话与密码) · [业务鉴权与协同](#业务鉴权与协同) · [联调脚本](#联调脚本) · [数据库字段索引](#数据库字段索引) · [接口字段索引](#接口字段索引) · [响应对象字典](#响应对象字典)
 
@@ -14,7 +14,7 @@
 |---|---|---|---|
 | 平台管理 | 用户名或手机号，`openid platform` | 账号启用且有 platform_role，无租户要求 | `["IAM_ADMIN"]` |
 | 租户管理 | 用户名或手机号，`openid tenant` | 账号、租户、成员均有效且 iam_role=TENANT_ADMIN，无订阅要求 | `["IAM_ADMIN"]` |
-| 业务 Web / 微信 | PERSONAL 手机号或已绑微信，Web 为 `openid` | 启用的客户端、产品、账号、租户，有效成员和订阅，业务端另查本地权限 | 如 `["FORM"]` |
+| 业务 Web / 微信 | PERSONAL 手机号或已绑微信，Web 为 `openid` | 客户端登记与类型匹配，产品、账号和租户启用，成员和订阅有效，业务端另查本地权限 | 如 `["FORM"]` |
 
 所有管理请求校验管理 AT、sid、适用版本和实时角色。下文管理路径省略 `/api/admin`。仅 `/tenants/{tenant_id}/members` 及其子路径由当前租户管理员操作，路径租户必须等于令牌租户。其他管理路径用平台入口，PLATFORM_AUDITOR 只读审计，平台角色授撤限 PLATFORM_SUPER_ADMIN。个人可兼任多角色，切换入口需获得相应授权。
 
@@ -24,8 +24,8 @@
 2. [建产品](#createproduct)写 `iam_product(id,product_code,product_name,status)`。id 为生成的 UUID，对外称 product_id。编码唯一、符合 `^[A-Z][A-Z0-9_]{0,31}$`，保留 IAM_ADMIN。名称非空白，初始 ACTIVE。更名和启停用 [PATCH](#updateproduct)，无改码或删除入口。
 3. [登记客户端](#registerclient)按 product_id 查产品。同一事务插入 `oauth2_registered_client` 和 `iam_client_metadata`。请求不得携带 client_id 或 client_secret，否则返回 400。IAM 以 cli_ 加去掉连字符的小写 UUID v4 生成公开 client_id，由 sas_client_identifier 唯一索引兜底。冲突时回滚并重新生成，禁止覆盖已有记录。两类客户端均从响应 client.client_id 取得标识。client_name 最多 200 字符。扩展表主外键 registered_client_id 指向 SAS 内部 id。业务受众用扩展表 product_id 关联产品得到，不能由调用方临时指定。
 4. WEB 要求至少一个互异的 redirect_uris，单条和含分隔符的整列均 ≤1000 字符。按默认 SAS 映射拒绝原始逗号，回读集合须一致。配置 Basic、授权码与刷新、S256、openid。登记和轮换时分别用安全随机数生成器生成 32 字节，按无填充 Base64URL 编码为 client_secret。IAM 仅存单向哈希，明文一次交 BFF。扩展表两微信列为 NULL。
-5. WECHAT_MINI 要求非空白 wechat_app_id、wechat_app_secret_ref，仅保存服务端配置引用，不能传入或回显明文 AppSecret。V1 微信只接 FORM。返回 client，无 client_secret。两类均写 client_type、status，建议按客户端类型隔离授权入口，禁止小程序走 Web 兑换。
-6. 启停、配置和轮换均沿用登记返回的 client_id，禁止修改该标识。[替换配置](#configureclient)按原类型整组替换白名单或两个微信字段，不变更产品或类型。[轮换机密](#rotateclientsecret)仅 WEB，一次展示。[启停客户端](#setclientstatus)改元数据 status，登录、兑换、刷新及切换均复核。现有五类状态键不含客户端，不能承诺停用后在途 AT 即时失效。如需即时失效，建议另按 client_id 撤销对应 sid 并发布会话状态，需先确认此策略。
+5. WECHAT_MINI 要求非空白 wechat_app_id、wechat_app_secret_ref，仅保存服务端配置引用，不能传入或回显明文 AppSecret。V1 微信只接 FORM。返回 client，无 client_secret。两类都记录 client_type，按客户端类型隔离授权入口，禁止小程序走 Web 兑换。
+6. [替换配置](#configureclient)按原类型整组替换白名单或两个微信字段，不变更产品或类型。[轮换密钥](#rotateclientsecret)仅限 WEB，新密钥只展示一次。两项操作都沿用原 client_id。客户端没有独立启停开关，登记响应和列表均不含客户端状态。
 
 ### 租户和初始管理员
 
@@ -72,12 +72,12 @@
 
 1. 三字段都必传。时间为 UTC Unix 整秒，范围 0–253402300799，非空截止严格晚于开始。拒绝毫秒、浮点、字符串和倒序，返回 400 INVALID_REQUEST，不能先写保护记录。
 2. 检查租户和产品存在，锁定对应授权键。按 `iam_tenant_subscription UNIQUE(tenant_id,product_id)` 新建或更新，id 为 UUID，时间转 timestamptz。新行 entitlement_version=1，已有行状态或窗口变更加一，建议相同 PUT 保持版本不变。返回 200 Subscription，版本保留在库和授权状态中。
-3. 依[撤权协议](#启停与撤权)发布有效状态。保留 startsAt、expiresAt，未来生效仍存 ACTIVE。产品整体停用时所有相关租户的该产品均拒绝，递增相关订阅版本。建议以产品和订阅状态合成缓存 status，保留各租户手动取消的原值，启用产品时重新计算。与并发新增订阅协调，避免漏发。
-4. 例如 T1 取消 FORM，T1 的另一产品、T2 的 FORM 和 T1 管理入口不受影响。T1 的 FORM 旧 RT 不能通过续期拿到新版本。若唯一租户失效，下次业务登录返回 403。
+3. 依[撤权协议](#启停与撤权)发布有效状态。保留 startsAt、expiresAt，未来生效仍存 ACTIVE。产品全局停用时，所有租户的该产品均拒绝访问。产品状态变化递增全部关联订阅版本。缓存 status 在产品停用时为 DISABLED，产品重新启用后取各租户原有的订阅状态。与并发新增订阅协调，避免漏发。
+4. 例如 T1 停用 FORM 订阅，T1 的 Web 和微信小程序都不能使用 FORM。T1 的另一产品、T2 的 FORM 和 T1 管理入口不受影响。T1 的 FORM 旧 RT 不能通过续期拿到新版本。若唯一租户失效，下次业务登录返回 403。
 
 ## Web 登录
 
-1. 浏览器访问业务 BFF `/auth/login`，管理 BFF 使用 `/bff/admin/` 路由前缀。BFF 在服务端保存一次性 state、nonce、code_verifier 和站内回跳位置。重定向到[授权端点](#authorize)，使用 S256，challenge 为 verifier 的 ASCII 字节做 SHA-256 后无填充 Base64url 编码。IAM 按 client_id 精确核对白名单和入口，非法回调本地拒绝，绝不向该地址跳转。
+1. 浏览器访问业务 BFF `/auth/login`，管理 BFF 使用 `/bff/admin/` 路由前缀。BFF 在服务端保存一次性 state、nonce、code_verifier 和站内回跳位置。重定向到[授权端点](#authorize)，使用 S256，challenge 为 verifier 的 ASCII 字节做 SHA-256 后无填充 Base64url 编码。IAM 按 client_id 核对 WEB 登记、精确回调白名单和入口，业务入口还须检查关联产品已启用，非法回调本地拒绝，绝不向该地址跳转。
 2. Portal 保存原授权请求。已有 SSO 用 Cookie 哈希查 `iam_sso_session.session_hash`，复核 account_id、account_token_version、revoked_at、idle_expires_at、absolute_expires_at。有效则按入口重新查权，更新 last_seen_at 及空闲截止，空闲 8 小时、绝对 24 小时。无有效登录态则创建预会话，注入 CSRF。
 3. [登录](#login)只交 identifier 和 password。业务按标准化手机号匹配，管理可按手机号或去首尾空白并转小写的 username 匹配。username 唯一，最长 64，禁纯 11 位数字。核对 status 和 password_hash，按账号与 IP 限流。密码建议 Argon2id，禁止静默截断。凭据错误 401 INVALID_CREDENTIALS。成功响应按下表推进。
 
@@ -87,7 +87,7 @@
 | CONFIRM_TENANT | 展示至少两个 TenantChoice，向[确认接口](#confirmtenant)提交 tenant_id | 仅多候选租户管理。复核当前账号在该租户的管理员资格，204 后继续原请求。单个自动进入，零个拒绝 |
 | CONTINUE | 恢复原授权请求 | 平台查角色，业务执行下文默认租户算法，租户管理查有效管理员关系 |
 
-4. SAS 持久化 `oauth2_authorization` 的 registered_client_id、principal_name、authorized_scopes、state、authorization_code_value、签发与截止时间。attributes 保存 PKCE、nonce、sid 及适用租户上下文。302 带 code 和原 state 返回。BFF 消费本次 state，用 Basic 和表单向[兑换接口](#exchange)提交原 URI、code、verifier。服务端校验归属、期限、PKCE 和一次性，建议锁授权行并在同一事务完成消费、授权复查与会话落库。
+4. SAS 持久化 `oauth2_authorization` 的 registered_client_id、principal_name、authorized_scopes、state、authorization_code_value、签发与截止时间。attributes 保存 PKCE、nonce、sid 及适用租户上下文。302 带 code 和原 state 返回。BFF 消费本次 state，用 Basic 和表单向[兑换接口](#exchange)提交原 URI、code、verifier。签码和兑换时均在客户端共享锁内复核登记、回调和适用的产品与租户授权。兑换时锁定授权行，校验归属、期限、PKCE 和一次性，在同一事务完成消费、授权复查与会话落库。
 5. BFF 按原请求和入口核对响应。校验 ID Token 签名、iss、客户端受众、exp、sub 和本次 nonce，缺失或错配拒绝建会话。API 只用 AT。BFF 保存双令牌，浏览器只拿本站会话 Cookie。Portal 的 `__Host-iam` 与各 BFF Cookie 独立，HttpOnly、Secure、SameSite=Lax、Path=/，无 Domain。认证后轮换标识，Cookie 写操作校验 Origin 和会话绑定的 X-CSRF-Token。
 
 | Web 成功响应 | 业务 | 平台管理 | 租户管理 |
@@ -100,7 +100,7 @@
 
 ## 微信绑定
 
-1. 小程序调用 wx.login()，把 `{"client_id":"cli_8f392ab7e6414d56a703128bcf912530","code":"<临时代码>"}` 发给[微信登录](#wechatlogin)。IAM 校验 WECHAT_MINI、客户端和产品启用，用登记的 AppID 和密钥引用向微信换 openid。查 `iam_external_identity(provider='WECHAT_MINI',app_id,openid)`。命中则取 account_id 进入业务租户判定，跳过手机号授权。
+1. 小程序调用 wx.login()，把 `{"client_id":"cli_8f392ab7e6414d56a703128bcf912530","code":"<临时代码>"}` 发给[微信登录](#wechatlogin)。IAM 校验客户端已登记为 WECHAT_MINI、关联产品为 FORM 且产品已启用，用登记的 AppID 和密钥引用向微信换 openid。查 `iam_external_identity(provider='WECHAT_MINI',app_id,openid)`。命中则取 account_id 进入业务租户判定，跳过手机号授权。
 2. 未绑定返回 409 UNBOUND_EXTERNAL_IDENTITY、message、request_id、binding_ticket、expires_in=300。IAM 私有 Redis 保存 client_id、product_code、app_id、openid。建议使用随机票据的摘要作键，附配置指纹以识别引用变化，设置 300 秒 TTL。禁止业务 Redis 账号读取。
 3. 用户同意手机号授权后，[绑定](#wechatbind)只交 binding_ticket、phone_code。建议用 Redis GETDEL 原子消费。过期、重用、映射变化或失效均重新发起登录。IAM 调 getPhoneNumber，标准化返回号码，匹配已有 PERSONAL。找不到返回 403 ACCESS_DENIED 并提示联系管理员。不得用客户端提交的明文手机号、openid、unionid 建号或合并账号。
 4. 签发前再次读取注册映射、账号与产品授权。建议外部调用放事务外，事务内复查并写入身份、会话和最近租户，一起提交。身份表主键 id UUID，保存 account_id、provider、app_id、openid、created_at、updated_at，unionid 可空且不参与关联。唯一键 `(provider,app_id,openid)` 防同微信绑多人，`(provider,app_id,account_id)` 防同人绑多个同应用身份，并发冲突返回 409 IDENTITY_CONFLICT。成功返回 BusinessTokens。
@@ -108,7 +108,7 @@
 
 ## 默认租户与切换
 
-**业务登录候选查询建议**　先通过注册行校验客户端类型和 status，提取 product_id。以下参数由 IAM 绑定，:now 为统一时钟的 timestamptz，不能取请求体中的身份。仅用于业务入口。
+**业务登录候选查询建议**　先核对客户端登记及类型，从注册关系取得 product_id。下方 p.status 表示产品状态。以下参数由 IAM 绑定，:now 为统一时钟的 timestamptz，不能取请求体中的身份。仅用于业务入口。
 
 ```sql
 SELECT t.tenant_id, t.tenant_name, t.tenant_code, m.joined_at,
@@ -141,7 +141,7 @@ ORDER BY m.joined_at, t.tenant_id
 **主动切换**
 
 1. 个人页显示当前租户，打开入口重新[读取本人](#me)，取 account_id、display_name、tenant_id、tenants。平台租户为空且列表为空。业务有多个候选才展示选择，提示未保存修改。本人[产品](#productsfortenant)和[成员关系](#mymembership)接口须校验本人对路径租户的访问资格。
-2. Web 经 BFF `/auth/switch-tenant`，小程序携业务 AT，向[切换接口](#switchtenant)只提交 target_tenant_id。当前契约认证为 Bearer AT，未要求额外 BFF Basic。IAM 从原 sid 取得账号、客户端和产品，校验原会话期限、版本、注册和状态，按相同条件复查目标，不能信任旧列表或接受替换账号和产品。
+2. Web 经 BFF `/auth/switch-tenant`，小程序携业务 AT，向[切换接口](#switchtenant)只提交 target_tenant_id。当前契约认证为 Bearer AT，未要求额外 BFF Basic。IAM 从原 sid 取得账号、客户端和产品，复核原会话期限与版本、客户端登记及归属、产品启用状态，再复查目标租户、成员和订阅，不能信任旧列表或接受替换账号和产品。
 3. 来源有效但目标失权返回 403，原上下文和偏好不变。来源已撤销按凭证失效处理。成功创建新 sid，写目标版本、双令牌和偏好，绝对截止沿用原值，tenant_fallback=false。原 sid 保持独立刷新、退出能力。
 4. BFF 原子替换当前令牌并增加上下文版本，拒绝旧标签携旧版本的写操作。小程序成功后替换本地凭证。两端丢弃旧租户缓存、过期异步响应，重建 SSE，重新加载档案、权限和数据。目标本地无权返回 403 LOCAL_USER_NOT_AUTHORIZED，不自动换回。
 
@@ -154,7 +154,8 @@ ORDER BY m.joined_at, t.tenant_id
 | [全局停用](#setaccountstatus) | iam_account.status 改 DISABLED，account_token_version 加一，撤销全部刷新会话和 SSO。重复停用不再递增。启用只改 ACTIVE | `iam:account:ver:{A}` 和全部目标会话。跨租户、产品和设备重新登录 |
 | [租户停用或恢复](#settenantstatus) | iam_tenant.status 变化，tenant_version 加一 | `iam:tenant:{T}`，影响本租户管理与业务，不影响平台 |
 | 成员启停、移除、恢复或角色变化 | iam_account_tenant.status、removed_at 或 iam_role，membership_version 加一 | `iam:membership:{A}:{T}`，只影响该人在该租户的权限。单改称呼无需撤权 |
-| 订阅变更或产品整体启停 | 相关订阅 entitlement_version 加一 | `iam:entitlement:{T}:{P}`，单笔只影响该租户该产品，产品状态变化覆盖全部相关租户 |
+| [产品全局启停](#updateproduct) | 产品状态变化时，全部关联订阅的 entitlement_version 各加一 | 更新所有相关租户的 `iam:entitlement:{T}:{P}`，覆盖该产品各端，管理入口不受影响 |
+| [租户订阅变更](#subscribe) | 已有订阅状态或时间窗变化时，仅该条 entitlement_version 加一 | 仅更新对应租户和产品的 `iam:entitlement:{T}:{P}`，Web 与小程序共用 |
 | [授撤平台角色](#assignplatformrole) | platform_role 传枚举或 null，account_token_version 加一，撤销既有管理会话 | 账号版本也用于业务和 SSO，旧版本校验会失败。仅授角色不触发强制改密 |
 | 当前退出或 RT 重放 | iam_refresh_session.status=REVOKED，写 revoked_at、revoke_reason | `iam:session:state:{S}`，不连带独立 sid |
 | 业务本地禁用 | 业务库更新本人在该租户的本地档案 | 仅该业务拒绝数据操作，IAM 不设成员级产品开关 |
@@ -184,8 +185,8 @@ ORDER BY m.joined_at, t.tenant_id
 ### 刷新和退出
 
 1. 仅 401 TOKEN_EXPIRED 可合并刷新一次。Web BFF 按 sid 跨实例加锁，复读最新凭证，以 Basic 向 /oauth2/token 提交 refresh_token grant。小程序用[刷新接口](#refreshmini)交 client_id 和 refresh_token。禁止盲重发结果未知的 RT 或非幂等业务写入。
-2. 哈希定位会话，在统一锁顺序下重读 RT 与会话。校验客户端归属、状态、期限、guard、角色和全部适用版本。未消费且有效才可更新 consumed_at，插入新哈希，更新 last_refresh_at 与 idle_expires_at=min(now+7天,absolute_expires_at)。新会话默认绝对期限 30 天，刷新不顺延。不换租户，不改快照和偏好。
-3. 若已消费，独立提交整条 sid 撤销，再返回 REFRESH_REPLAY_DETECTED。Web 用 HTTP 400 和 error=invalid_grant，小程序用 401。Web 兑换端的 401 专指 invalid_client 和 INVALID_CREDENTIALS。已消费哈希至少保留至所属会话终态，不能按单条 expires_at 清理。
+2. 按哈希定位会话，依统一顺序加锁后重读 RT 与会话，复核客户端登记、类型及令牌归属。若凭证已消费，即使产品停用也要独立提交整条 sid 撤销，再返回 REFRESH_REPLAY_DETECTED。Web 用 HTTP 400 和 error=invalid_grant，小程序用 401。已消费哈希至少保留至所属会话终态，不能按单条 expires_at 清理。
+3. 正常轮换复核会话期限、guard、角色、全部适用版本和业务产品、租户、成员、订阅授权。产品停用时小程序普通刷新返回 403 ACCESS_DENIED，未消费的 RT 保持未消费。只有全部通过才更新 consumed_at，插入新哈希，更新 last_refresh_at 和空闲期限（默认 7 天，不超过原绝对截止）。新会话默认绝对期限 30 天。刷新不换租户，不改快照和偏好。Web 兑换端的 401 专指 invalid_client 和 INVALID_CREDENTIALS。
 4. [当前退出](#logout)带 AT 撤销当前 sid，BFF 清本站会话后顶层导航 Portal，以同源 CSRF POST 清当前 SSO，停留退出完成页。单用 Portal Cookie 仅清当前 SSO。[全部退出](#logoutall)增加账号版本，撤销所有 sid、SSO，发布状态并清当前 Cookie，不改变账号启停。
 
 ### 自助改密和平台重置
@@ -206,19 +207,20 @@ ORDER BY m.joined_at, t.tenant_id
 
 ## 联调脚本
 
-下面是可复现的验收步骤，未在真实环境执行。准备两个租户 T1、T2、两个产品 FORM、P2、同一个 PERSONAL 和两套不同的本地角色。保留每一步旧凭证用于负向验证，禁止写日志。完整矩阵见[接入规范 §7](iam-cross-language-integration-guide.md#L299)。
+下面是可复现的验收步骤，未在真实环境执行。准备两个租户 T1、T2、两个产品 FORM、P2、同一个 PERSONAL 和两套不同的本地角色。保留每一步旧凭证用于负向验证，禁止写日志。完整矩阵见[接入规范 §7](iam-cross-language-integration-guide.md#L302)。
 
 | 步骤 | 操作 | 观察 HTTP、数据库和业务侧 |
 |---|---|---|
-| 0a | 分别登记 WEB 和小程序，尝试手填标识和密钥 | 手填返回 400。正常登记返回不同的业务标识，仅 WEB 返回一次密钥。列表可查标识，不含密钥 |
+| 0a | 分别登记 WEB 和小程序，尝试手填标识和密钥 | 手填返回 400。正常登记返回不同的业务标识，仅 WEB 返回一次密钥。列表可查标识，不含密钥。登记和列表中的客户端对象均不含 status |
 | 0b | 并发登记不同客户端，测试中注入一次重复标识 | 验证唯一索引拒绝冲突、回滚重试后标识互异，原记录未覆盖，元数据无孤行 |
-| 0c | 按返回的标识分别停用、启用、替换配置，轮换 WEB 密钥 | 均命中原客户端，标识不变。新密钥可用，旧密钥失效，小程序不能轮换 |
+| 0c | 按返回的标识替换配置，轮换 WEB 密钥 | 均命中原客户端，标识不变。新密钥可用，旧密钥失效，小程序不能轮换 |
 | 1 | 平台创建 T1、T2，专用管理员首次登录，分别添加同一号码 | 首次改密后重登。首次加人有密码，第二次 created=false，同一 account_id、两条成员关系 |
 | 2 | 业务先无订阅，再开 T1，最后开 T2 | 依次 403、进入 T1、优先 T1。无偏好的另一账号验证 joined_at 同秒按 tenant_id 排序 |
 | 3 | 微信未绑、核验手机号、重复使用票据、重新登录 | 409 带 300 秒票据，首次成功仅一条身份记录，重用拒绝，再登复用绑定。另测换 AppID 后拒绝旧票据 |
 | 4 | 列表后停用 T2 成员再切，恢复后切 T2 | 首次 403 不动来源和偏好。成功后新旧 sid 不同且绝对截止一致，旧标签写拒绝。另一端重登 FORM 进入 T2，P2 偏好不变 |
-| 5 | 取消 T2 的 FORM 后重新登录，再恢复订阅 | 进入 T1 且 fallback 为 true，T2 的 P2 不受影响。重开后 T2 原 AT、RT 仍不可用。推进时钟验证等于开始放行、等于截止拒绝 |
-| 6 | 依次移除重加、停租恢复、全局停用两次再启用 | 前两次分别只升成员、租户版本。全局停用只升一次账号版本，所有旧会话和 SSO 失效。并发降级最后管理员须拒绝 |
+| 5 | 停用 T2 的 FORM 订阅后从两端重新登录，再恢复订阅 | 原先选中 T2 的账号回退到 T1，首次回退时 tenant_fallback 为 true。T2 的 P2 不受影响。重开后 T2 原 AT、RT 仍不可用。推进时钟验证等于开始放行、等于截止拒绝 |
+| 5a | 在 T1 轮换 RT，全局停用 FORM，分别提交新旧 RT，再启用产品。另测 T2 订阅已停用时重复此流程 | 所有租户的两端均无法进入 FORM、正常刷新或切换。重放旧 RT 撤销对应 sid。管理入口可用。产品恢复后旧凭证仍无效，原先停用的订阅保持停用 |
+| 6 | 依次移除重加、停租恢复、全局停用账号两次再启用 | 前两次分别只升成员、租户版本。全局停用只升一次账号版本，所有旧会话和 SSO 失效。并发降级最后管理员须拒绝 |
 | 7 | 同一码并发兑换，轮换后重放 RT，再模拟缺键和双故障 | 授权码仅一次成功。重放撤销该 sid。缺键同组仅回源一次，双故障拒绝。核验脱敏审计和补偿记录 |
 
 ## 数据库字段索引
@@ -267,33 +269,33 @@ ORDER BY m.joined_at, t.tenant_id
 
 **[iam_client_metadata](iam-v1.sql#L178)**　主键 `registered_client_id`
 
-`registered_client_id varchar(100)`、`product_id uuid?`、`client_type text`、`status iam_status`、`wechat_app_id text?`、`wechat_app_secret_ref text?`
+`registered_client_id varchar(100)`、`product_id uuid?`、`client_type text`、`wechat_app_id text?`、`wechat_app_secret_ref text?`
 
-**[iam_refresh_session](iam-v1.sql#L191)**　主键 `session_id`
+**[iam_refresh_session](iam-v1.sql#L190)**　主键 `session_id`
 
 `session_id uuid`、`account_id uuid`、`tenant_id uuid?`、`client_id varchar(100)`、`client_type text`、`audience text`、`status text`、`account_token_version iam_version`、`tenant_version iam_version?`、`membership_version iam_version?`、`entitlement_version iam_version?`、`created_at timestamptz`、`last_refresh_at timestamptz?`、`idle_expires_at timestamptz`、`absolute_expires_at timestamptz`、`revoked_at timestamptz?`、`revoke_reason text?`、`device_info text?`、`oidc_session_id text?`、`oidc_auth_time timestamptz?`、`authorized_scopes text?`
 
-**[iam_refresh_token](iam-v1.sql#L228)**　主键 `token_hash`
+**[iam_refresh_token](iam-v1.sql#L227)**　主键 `token_hash`
 
 `token_hash text`、`session_id uuid`、`issued_at timestamptz`、`expires_at timestamptz`、`consumed_at timestamptz?`、`revoked_at timestamptz?`
 
-**[iam_auth_state_guard](iam-v1.sql#L240)**　主键 `state_key`
+**[iam_auth_state_guard](iam-v1.sql#L239)**　主键 `state_key`
 
 `state_key text`、`operation_id uuid`、`recovering boolean`、`existed_before boolean?`、`created_at timestamptz`
 
-**[iam_auth_state_outbox](iam-v1.sql#L246)**　主键 `state_key`
+**[iam_auth_state_outbox](iam-v1.sql#L247)**　主键 `state_key`
 
 `state_key text`、`guard_id uuid?`、`retry_count integer`、`next_retry_at timestamptz`、`last_error text?`、`created_at timestamptz`、`updated_at timestamptz`
 
-**[iam_audit_log](iam-v1.sql#L257)**　主键 `id`
+**[iam_audit_log](iam-v1.sql#L258)**　主键 `id`
 
 `id uuid`、`request_id text`、`actor_id uuid?`、`service_id text?`、`tenant_id uuid?`、`action text`、`target text`、`result text`、`ip inet?`、`device_info text?`、`summary text?`、`created_at timestamptz`
 
-**[iam_jwk_key](iam-v1.sql#L276)**　主键 `kid`
+**[iam_jwk_key](iam-v1.sql#L277)**　主键 `kid`
 
 `kid text`、`status text`、`public_jwk jsonb`、`private_key_ciphertext bytea`、`kek_ref text`、`created_at timestamptz`、`activated_at timestamptz`、`verify_until timestamptz?`、`retired_at timestamptz?`
 
-**[iam_sso_session](iam-v1.sql#L300)**　主键 `session_hash`
+**[iam_sso_session](iam-v1.sql#L301)**　主键 `session_hash`
 
 `session_hash text`、`account_id uuid`、`account_token_version iam_version`、`created_at timestamptz`、`last_seen_at timestamptz`、`idle_expires_at timestamptz`、`absolute_expires_at timestamptz`、`revoked_at timestamptz?`
 
@@ -309,21 +311,21 @@ ORDER BY m.joined_at, t.tenant_id
 
 #### readDiscovery
 
-[`GET /.well-known/openid-configuration`](openapi-v1.yaml#L12) · 公开或凭正文认证
+[`GET /.well-known/openid-configuration`](openapi-v1.yaml#L13) · 公开或凭正文认证
 
 - 200 `Discovery`
 - 错误 HTTP 503
 
 #### readJWKS
 
-[`GET /.well-known/jwks.json`](openapi-v1.yaml#L28) · 公开或凭正文认证
+[`GET /.well-known/jwks.json`](openapi-v1.yaml#L29) · 公开或凭正文认证
 
 - 200 `JWKS`
 - 错误 HTTP 503
 
 #### authorize
 
-[`GET /oauth2/authorize`](openapi-v1.yaml#L44) · 公开或凭正文认证
+[`GET /oauth2/authorize`](openapi-v1.yaml#L45) · 公开或凭正文认证
 
 - query `client_id ClientId`
 - query `redirect_uri uri(1..1000)`
@@ -338,7 +340,7 @@ ORDER BY m.joined_at, t.tenant_id
 
 #### exchange
 
-[`POST /oauth2/token`](openapi-v1.yaml#L126) · Client
+[`POST /oauth2/token`](openapi-v1.yaml#L128) · Client
 
 - 表单 `({grant_type: authorization_code, code: string(1..∞), redirect_uri: uri(1..1000), code_verifier: string(1..∞) ^[A-Za-z0-9._~-]{43,128}$} 或 {grant_type: refresh_token, refresh_token: string(1..∞)})`
 - 200 `(AuthorizationCodeTokens / RefreshTokens)`
@@ -348,7 +350,7 @@ ORDER BY m.joined_at, t.tenant_id
 
 #### login
 
-[`POST /api/auth/login`](openapi-v1.yaml#L274) · Portal+CSRF
+[`POST /api/auth/login`](openapi-v1.yaml#L277) · Portal+CSRF
 
 - JSON `{identifier: string(1..∞), password: string(1..∞)}`
 - 200 `({next: CONTINUE} 或 {next: CHANGE_PASSWORD} 或 {next: CONFIRM_TENANT, tenants: [TenantChoice](2..∞)})`
@@ -356,7 +358,7 @@ ORDER BY m.joined_at, t.tenant_id
 
 #### confirmTenant
 
-[`POST /api/auth/confirm-tenant`](openapi-v1.yaml#L352) · Portal+CSRF
+[`POST /api/auth/confirm-tenant`](openapi-v1.yaml#L355) · Portal+CSRF
 
 - JSON `{tenant_id: uuid(1..∞)}`
 - 204 成功，无正文
@@ -364,7 +366,7 @@ ORDER BY m.joined_at, t.tenant_id
 
 #### changePassword
 
-[`POST /api/auth/change-password`](openapi-v1.yaml#L388) · AT 或 Portal+CSRF
+[`POST /api/auth/change-password`](openapi-v1.yaml#L391) · AT 或 Portal+CSRF
 
 - JSON `{old_password: string(1..∞), new_password: string(1..∞)}`
 - 204 成功，无正文
@@ -372,7 +374,7 @@ ORDER BY m.joined_at, t.tenant_id
 
 #### wechatLogin
 
-[`POST /api/auth/wechat/login`](openapi-v1.yaml#L430) · 公开或凭正文认证
+[`POST /api/auth/wechat/login`](openapi-v1.yaml#L433) · 公开或凭正文认证
 
 - JSON `{client_id: BusinessClientId, code: string(1..∞)}`
 - 200 `BusinessTokens`
@@ -380,7 +382,7 @@ ORDER BY m.joined_at, t.tenant_id
 
 #### wechatBind
 
-[`POST /api/auth/wechat/bind`](openapi-v1.yaml#L474) · 公开或凭正文认证
+[`POST /api/auth/wechat/bind`](openapi-v1.yaml#L477) · 公开或凭正文认证
 
 - JSON `{binding_ticket: string(1..∞), phone_code: string(1..∞)}`
 - 200 `BusinessTokens`
@@ -388,7 +390,7 @@ ORDER BY m.joined_at, t.tenant_id
 
 #### refreshMini
 
-[`POST /api/auth/refresh`](openapi-v1.yaml#L520) · 公开或凭正文认证
+[`POST /api/auth/refresh`](openapi-v1.yaml#L523) · 公开或凭正文认证
 
 - JSON `{client_id: BusinessClientId, refresh_token: string(1..∞)}`
 - 200 `BusinessSessionTokens`
@@ -396,7 +398,7 @@ ORDER BY m.joined_at, t.tenant_id
 
 #### switchTenant
 
-[`POST /api/auth/switch-tenant`](openapi-v1.yaml#L562) · AT
+[`POST /api/auth/switch-tenant`](openapi-v1.yaml#L565) · AT
 
 - JSON `{target_tenant_id: uuid(1..∞)}`
 - 200 `BusinessSessionTokens`
@@ -404,28 +406,28 @@ ORDER BY m.joined_at, t.tenant_id
 
 #### logout
 
-[`POST /api/auth/logout`](openapi-v1.yaml#L604) · AT 或 Portal+CSRF
+[`POST /api/auth/logout`](openapi-v1.yaml#L607) · AT 或 Portal+CSRF
 
 - 204 成功，无正文
 - 错误 HTTP 400、401、403、429、503
 
 #### logoutAll
 
-[`POST /api/auth/logout-all`](openapi-v1.yaml#L627) · AT 或 Portal+CSRF
+[`POST /api/auth/logout-all`](openapi-v1.yaml#L630) · AT 或 Portal+CSRF
 
 - 204 成功，无正文
 - 错误 HTTP 400、401、403、429、503
 
 #### me
 
-[`GET /api/iam/me`](openapi-v1.yaml#L650) · AT 或 Portal
+[`GET /api/iam/me`](openapi-v1.yaml#L653) · AT 或 Portal
 
 - 200 `{account_id: uuid(1..∞), display_name: string(1..∞) \S, tenant_id: (uuid(1..∞) / null), tenants: [TenantChoice]}`
 - 错误 HTTP 400、401、403、429、503
 
 #### productsForTenant
 
-[`GET /api/iam/tenants/{tenant_id}/products`](openapi-v1.yaml#L705) · AT 或 Portal
+[`GET /api/iam/tenants/{tenant_id}/products`](openapi-v1.yaml#L708) · AT 或 Portal
 
 - path `tenant_id uuid(1..∞)`
 - 200 `[Product]`
@@ -433,7 +435,7 @@ ORDER BY m.joined_at, t.tenant_id
 
 #### myMembership
 
-[`GET /api/iam/tenants/{tenant_id}/membership`](openapi-v1.yaml#L741) · AT 或 Portal
+[`GET /api/iam/tenants/{tenant_id}/membership`](openapi-v1.yaml#L744) · AT 或 Portal
 
 - path `tenant_id uuid(1..∞)`
 - 200 `Membership`
@@ -443,7 +445,7 @@ ORDER BY m.joined_at, t.tenant_id
 
 #### listTenants
 
-[`GET /api/admin/tenants`](openapi-v1.yaml#L775) · AT
+[`GET /api/admin/tenants`](openapi-v1.yaml#L778) · AT
 
 - query `page? integer(1..9007199254740991) 默认1`
 - query `size? integer(1..100) 默认20`
@@ -453,7 +455,7 @@ ORDER BY m.joined_at, t.tenant_id
 
 #### createTenant
 
-[`POST /api/admin/tenants`](openapi-v1.yaml#L849) · AT
+[`POST /api/admin/tenants`](openapi-v1.yaml#L852) · AT
 
 - JSON `{tenant_code: TenantCodeInput, tenant_name: string(1..100) \S}`
 - 200 `{tenant: Tenant, account_id: uuid(1..∞), username: string(1..∞), initial_password: string(1..∞)}`
@@ -461,7 +463,7 @@ ORDER BY m.joined_at, t.tenant_id
 
 #### checkTenantCodeAvailability
 
-[`GET /api/admin/tenant-code-availability`](openapi-v1.yaml#L921) · AT · 平台管理员或超级管理员
+[`GET /api/admin/tenant-code-availability`](openapi-v1.yaml#L924) · AT · 平台管理员或超级管理员
 
 - 必填查询参数 `tenant_code` 与创建接口使用相同规则。
 - 200 示例 `{"tenant_code":"shjd","username":"shjd_admin","available":true}`。编码或用户名已占用时返回 200 和 `available=false`。
@@ -469,7 +471,7 @@ ORDER BY m.joined_at, t.tenant_id
 
 #### listAccounts
 
-[`GET /api/admin/accounts`](openapi-v1.yaml#L963) · AT
+[`GET /api/admin/accounts`](openapi-v1.yaml#L966) · AT
 
 - query `page? integer(1..9007199254740991) 默认1`
 - query `size? integer(1..100) 默认20`
@@ -479,7 +481,7 @@ ORDER BY m.joined_at, t.tenant_id
 
 #### createAccount
 
-[`POST /api/admin/accounts`](openapi-v1.yaml#L1037) · AT
+[`POST /api/admin/accounts`](openapi-v1.yaml#L1040) · AT
 
 - JSON `{phone: string(1..∞) ^\s*(?:\+86\s*)?(?:[0-9]\s*){11}$, display_name?: string(1..∞) \S}`
 - 200 `{account: Account, initial_password: string(1..∞)}`
@@ -487,7 +489,7 @@ ORDER BY m.joined_at, t.tenant_id
 
 #### listProducts
 
-[`GET /api/admin/products`](openapi-v1.yaml#L1098) · AT
+[`GET /api/admin/products`](openapi-v1.yaml#L1101) · AT
 
 - query `page? integer(1..9007199254740991) 默认1`
 - query `size? integer(1..100) 默认20`
@@ -497,7 +499,7 @@ ORDER BY m.joined_at, t.tenant_id
 
 #### createProduct
 
-[`POST /api/admin/products`](openapi-v1.yaml#L1172) · AT
+[`POST /api/admin/products`](openapi-v1.yaml#L1175) · AT
 
 - JSON `{product_code: string(1..∞) ^[A-Z][A-Z0-9_]{0,31}$ 排除 IAM_ADMIN, product_name: string(1..∞) \S}`
 - 200 `Product`
@@ -505,7 +507,7 @@ ORDER BY m.joined_at, t.tenant_id
 
 #### listClients
 
-[`GET /api/admin/clients`](openapi-v1.yaml#L1224) · AT
+[`GET /api/admin/clients`](openapi-v1.yaml#L1227) · AT
 
 - query `page? integer(1..9007199254740991) 默认1`
 - query `size? integer(1..100) 默认20`
@@ -515,7 +517,7 @@ ORDER BY m.joined_at, t.tenant_id
 
 #### registerClient
 
-[`POST /api/admin/clients`](openapi-v1.yaml#L1298) · AT
+[`POST /api/admin/clients`](openapi-v1.yaml#L1301) · AT
 
 - JSON `({client_name: string(1..200) \S, product_id: uuid(1..∞), client_type: WEB, redirect_uris: 去重[uri(1..1000)](1..∞)} 或 {client_name: string(1..200) \S, product_id: uuid(1..∞), client_type: WECHAT_MINI, wechat_app_id: string(1..∞) \S, wechat_app_secret_ref: string(1..∞) \S})`
 - 200 `({client: (Client ∩ {client_id: BusinessClientId, client_type?: WEB, product_id?: uuid}), client_secret: ClientSecret} 或 {client: (Client ∩ {client_id: BusinessClientId, client_type?: WECHAT_MINI})})`
@@ -523,7 +525,7 @@ ORDER BY m.joined_at, t.tenant_id
 
 #### listKeys
 
-[`GET /api/admin/keys`](openapi-v1.yaml#L1433) · AT
+[`GET /api/admin/keys`](openapi-v1.yaml#L1436) · AT
 
 - query `page? integer(1..9007199254740991) 默认1`
 - query `size? integer(1..100) 默认20`
@@ -532,7 +534,7 @@ ORDER BY m.joined_at, t.tenant_id
 
 #### listGuards
 
-[`GET /api/admin/auth-state/guards`](openapi-v1.yaml#L1501) · AT
+[`GET /api/admin/auth-state/guards`](openapi-v1.yaml#L1504) · AT
 
 - query `page? integer(1..9007199254740991) 默认1`
 - query `size? integer(1..100) 默认20`
@@ -541,7 +543,7 @@ ORDER BY m.joined_at, t.tenant_id
 
 #### listOutboxs
 
-[`GET /api/admin/auth-state/outbox`](openapi-v1.yaml#L1569) · AT
+[`GET /api/admin/auth-state/outbox`](openapi-v1.yaml#L1572) · AT
 
 - query `page? integer(1..9007199254740991) 默认1`
 - query `size? integer(1..100) 默认20`
@@ -550,7 +552,7 @@ ORDER BY m.joined_at, t.tenant_id
 
 #### listAudit
 
-[`GET /api/admin/audit-logs`](openapi-v1.yaml#L1637) · AT
+[`GET /api/admin/audit-logs`](openapi-v1.yaml#L1640) · AT
 
 - query `page? integer(1..9007199254740991) 默认1`
 - query `size? integer(1..100) 默认20`
@@ -565,7 +567,7 @@ ORDER BY m.joined_at, t.tenant_id
 
 #### renameTenant
 
-[`PATCH /api/admin/tenants/{tenant_id}`](openapi-v1.yaml#L1733) · AT
+[`PATCH /api/admin/tenants/{tenant_id}`](openapi-v1.yaml#L1736) · AT
 
 - path `tenant_id uuid(1..∞)`
 - JSON `{tenant_name: string(1..100) \S}`
@@ -574,7 +576,7 @@ ORDER BY m.joined_at, t.tenant_id
 
 #### setTenantStatus
 
-[`PUT /api/admin/tenants/{tenant_id}/status`](openapi-v1.yaml#L1783) · AT
+[`PUT /api/admin/tenants/{tenant_id}/status`](openapi-v1.yaml#L1786) · AT
 
 - path `tenant_id uuid(1..∞)`
 - JSON `{status: ACTIVE/DISABLED}`
@@ -583,25 +585,16 @@ ORDER BY m.joined_at, t.tenant_id
 
 #### setAccountStatus
 
-[`PUT /api/admin/accounts/{account_id}/status`](openapi-v1.yaml#L1832) · AT
+[`PUT /api/admin/accounts/{account_id}/status`](openapi-v1.yaml#L1835) · AT
 
 - path `account_id uuid(1..∞)`
 - JSON `{status: ACTIVE/DISABLED}`
 - 204 成功，无正文
 - 错误 HTTP 400、401、403、404、409、429、503
 
-#### setClientStatus
-
-[`PUT /api/admin/clients/{client_id}/status`](openapi-v1.yaml#L1886) · AT
-
-- path `client_id ClientId`
-- JSON `{status: ACTIVE/DISABLED}`
-- 204 成功，无正文
-- 错误 HTTP 400、401、403、404、409、429、503
-
 #### renameAccount
 
-[`PATCH /api/admin/accounts/{account_id}`](openapi-v1.yaml#L1933) · AT
+[`PATCH /api/admin/accounts/{account_id}`](openapi-v1.yaml#L1889) · AT
 
 - path `account_id uuid(1..∞)`
 - JSON `{display_name: string(1..∞) \S}`
@@ -610,7 +603,7 @@ ORDER BY m.joined_at, t.tenant_id
 
 #### assignPlatformRole
 
-[`PUT /api/admin/accounts/{account_id}/platform-role`](openapi-v1.yaml#L1982) · AT
+[`PUT /api/admin/accounts/{account_id}/platform-role`](openapi-v1.yaml#L1938) · AT
 
 - path `account_id uuid(1..∞)`
 - JSON `{platform_role: (PLATFORM_ADMIN/PLATFORM_AUDITOR / null)}`。超级管理员仅通过数据库创建，不能通过此接口授予或撤销。
@@ -619,7 +612,7 @@ ORDER BY m.joined_at, t.tenant_id
 
 #### resetPassword
 
-[`POST /api/admin/accounts/{account_id}/reset-password`](openapi-v1.yaml#L2034) · AT
+[`POST /api/admin/accounts/{account_id}/reset-password`](openapi-v1.yaml#L1990) · AT
 
 - path `account_id uuid(1..∞)`
 - 200 `{initial_password: string(1..∞), must_change_password: boolean}`
@@ -627,7 +620,7 @@ ORDER BY m.joined_at, t.tenant_id
 
 #### identities
 
-[`GET /api/admin/accounts/{account_id}/identities`](openapi-v1.yaml#L2095) · AT
+[`GET /api/admin/accounts/{account_id}/identities`](openapi-v1.yaml#L2051) · AT
 
 - path `account_id uuid(1..∞)`
 - 200 `[Identity]`
@@ -635,7 +628,7 @@ ORDER BY m.joined_at, t.tenant_id
 
 #### unbind
 
-[`DELETE /api/admin/accounts/{account_id}/identities/{identity_id}`](openapi-v1.yaml#L2131) · AT
+[`DELETE /api/admin/accounts/{account_id}/identities/{identity_id}`](openapi-v1.yaml#L2087) · AT
 
 - path `account_id uuid(1..∞)`
 - path `identity_id uuid(1..∞)`
@@ -646,7 +639,7 @@ ORDER BY m.joined_at, t.tenant_id
 
 #### listMembers
 
-[`GET /api/admin/tenants/{tenant_id}/members`](openapi-v1.yaml#L2172) · AT
+[`GET /api/admin/tenants/{tenant_id}/members`](openapi-v1.yaml#L2128) · AT
 
 - path `tenant_id uuid(1..∞)`
 - query `page? integer(1..9007199254740991) 默认1`
@@ -657,7 +650,7 @@ ORDER BY m.joined_at, t.tenant_id
 
 #### addMember
 
-[`POST /api/admin/tenants/{tenant_id}/members`](openapi-v1.yaml#L2253) · AT
+[`POST /api/admin/tenants/{tenant_id}/members`](openapi-v1.yaml#L2209) · AT
 
 - path `tenant_id uuid(1..∞)`
 - JSON `{phone: string(1..∞) ^\s*(?:\+86\s*)?(?:[0-9]\s*){11}$, member_name?: string(1..∞) \S}`
@@ -666,7 +659,7 @@ ORDER BY m.joined_at, t.tenant_id
 
 #### updateMember
 
-[`PATCH /api/admin/tenants/{tenant_id}/members/{account_id}`](openapi-v1.yaml#L2339) · AT
+[`PATCH /api/admin/tenants/{tenant_id}/members/{account_id}`](openapi-v1.yaml#L2295) · AT
 
 - path `tenant_id uuid(1..∞)`
 - path `account_id uuid(1..∞)`
@@ -676,7 +669,7 @@ ORDER BY m.joined_at, t.tenant_id
 
 #### removeMember
 
-[`DELETE /api/admin/tenants/{tenant_id}/members/{account_id}`](openapi-v1.yaml#L2405) · AT
+[`DELETE /api/admin/tenants/{tenant_id}/members/{account_id}`](openapi-v1.yaml#L2361) · AT
 
 - path `tenant_id uuid(1..∞)`
 - path `account_id uuid(1..∞)`
@@ -687,7 +680,7 @@ ORDER BY m.joined_at, t.tenant_id
 
 #### updateProduct
 
-[`PATCH /api/admin/products/{product_id}`](openapi-v1.yaml#L2446) · AT
+[`PATCH /api/admin/products/{product_id}`](openapi-v1.yaml#L2402) · AT
 
 - path `product_id uuid(1..∞)`
 - JSON `至少一项 {product_name?: string(1..∞) \S, status?: ACTIVE/DISABLED}`
@@ -696,7 +689,7 @@ ORDER BY m.joined_at, t.tenant_id
 
 #### subscriptions
 
-[`GET /api/admin/tenants/{tenant_id}/subscriptions`](openapi-v1.yaml#L2499) · AT
+[`GET /api/admin/tenants/{tenant_id}/subscriptions`](openapi-v1.yaml#L2455) · AT
 
 - path `tenant_id uuid(1..∞)`
 - query `page? integer(1..9007199254740991) 默认1`
@@ -706,7 +699,7 @@ ORDER BY m.joined_at, t.tenant_id
 
 #### subscribe
 
-[`PUT /api/admin/tenants/{tenant_id}/subscriptions/{product_id}`](openapi-v1.yaml#L2574) · AT
+[`PUT /api/admin/tenants/{tenant_id}/subscriptions/{product_id}`](openapi-v1.yaml#L2530) · AT
 
 - path `tenant_id uuid(1..∞)`
 - path `product_id uuid(1..∞)`
@@ -716,7 +709,7 @@ ORDER BY m.joined_at, t.tenant_id
 
 #### configureClient
 
-[`PUT /api/admin/clients/{client_id}/configuration`](openapi-v1.yaml#L2646) · AT
+[`PUT /api/admin/clients/{client_id}/configuration`](openapi-v1.yaml#L2602) · AT
 
 - path `client_id ClientId`
 - JSON `({redirect_uris: 去重[uri(1..1000)](1..∞)} 或 {wechat_app_id: string(1..∞) \S, wechat_app_secret_ref: string(1..∞) \S})`
@@ -725,7 +718,7 @@ ORDER BY m.joined_at, t.tenant_id
 
 #### rotateClientSecret
 
-[`POST /api/admin/clients/{client_id}/rotate-secret`](openapi-v1.yaml#L2715) · AT
+[`POST /api/admin/clients/{client_id}/rotate-secret`](openapi-v1.yaml#L2671) · AT
 
 - path `client_id ClientId`
 - 200 `{client_secret: ClientSecret}`
@@ -735,14 +728,14 @@ ORDER BY m.joined_at, t.tenant_id
 
 #### rotateKey
 
-[`POST /api/admin/keys/rotate`](openapi-v1.yaml#L2757) · AT
+[`POST /api/admin/keys/rotate`](openapi-v1.yaml#L2713) · AT
 
 - 200 `Key`
 - 错误 HTTP 400、401、403、404、409、429、503
 
 #### recoverGuard
 
-[`POST /api/admin/auth-state/guards/recover`](openapi-v1.yaml#L2787) · AT
+[`POST /api/admin/auth-state/guards/recover`](openapi-v1.yaml#L2743) · AT
 
 - JSON `{state_key: string(1..∞), operation_id: uuid(1..∞)}`
 - 204 成功，无正文
@@ -750,7 +743,7 @@ ORDER BY m.joined_at, t.tenant_id
 
 #### retryOutbox
 
-[`POST /api/admin/auth-state/outbox/retry`](openapi-v1.yaml#L2832) · AT
+[`POST /api/admin/auth-state/outbox/retry`](openapi-v1.yaml#L2788) · AT
 
 - JSON `{state_key: string(1..∞)}`
 - 204 成功，无正文
@@ -760,7 +753,7 @@ ORDER BY m.joined_at, t.tenant_id
 
 #### authState
 
-[`POST /internal/iam/auth-state`](openapi-v1.yaml#L2872) · Service
+[`POST /internal/iam/auth-state`](openapi-v1.yaml#L2828) · Service
 
 - JSON `{accountId: uuid(1..∞), tenantId: uuid(1..∞), productCode: string(1..∞) ^[A-Z][A-Z0-9_]{0,31}$ 排除 IAM_ADMIN, sid: uuid(1..∞)}`
 - 200 `AuthState`
@@ -768,7 +761,7 @@ ORDER BY m.joined_at, t.tenant_id
 
 #### searchMembers
 
-[`GET /internal/iam/tenants/{tenant_id}/members`](openapi-v1.yaml#L2954) · Service
+[`GET /internal/iam/tenants/{tenant_id}/members`](openapi-v1.yaml#L2910) · Service
 
 - path `tenant_id uuid(1..∞)`
 - query `page? integer(1..9007199254740991) 默认1`
@@ -779,7 +772,7 @@ ORDER BY m.joined_at, t.tenant_id
 
 #### batchMembers
 
-[`POST /internal/iam/tenants/{tenant_id}/members/batch`](openapi-v1.yaml#L3035) · Service
+[`POST /internal/iam/tenants/{tenant_id}/members/batch`](openapi-v1.yaml#L2991) · Service
 
 - path `tenant_id uuid(1..∞)`
 - JSON `{account_ids: 去重[uuid(1..∞)](1..200)}`
@@ -788,43 +781,43 @@ ORDER BY m.joined_at, t.tenant_id
 
 ### 响应对象字典
 
-- [`Error400`](openapi-v1.yaml#L3124) `{code: INVALID_REQUEST/INVALID_REDIRECT_URI/INVALID_PKCE/INVALID_AUTH_STATE_REQUEST, message: string(1..∞), request_id: string(1..∞)}`
-- [`Error401`](openapi-v1.yaml#L3147) `{code: INVALID_CREDENTIALS/INVALID_TOKEN/TOKEN_EXPIRED/SESSION_REVOKED/ACCOUNT_DISABLED/ACCOUNT_VERSION_MISMATCH/TENANT_DISABLED/TENANT_VERSION_MISMATCH/MEMBERSHIP_REVOKED/MEMBERSHIP_VERSION_MISMATCH/ENTITLEMENT_VERSION_MISMATCH/REFRESH_REPLAY_DETECTED, message: string(1..∞), request_id: string(1..∞)}`
-- [`Error403`](openapi-v1.yaml#L3178) `{code: PRODUCT_NOT_SUBSCRIBED/NO_AVAILABLE_TENANT/LOCAL_USER_NOT_AUTHORIZED/FORBIDDEN_ADMIN_SCOPE/ACCESS_DENIED, message: string(1..∞), request_id: string(1..∞)}`
-- [`Error404`](openapi-v1.yaml#L3202) `{code: AUTH_CONTEXT_NOT_FOUND/NOT_FOUND, message: string(1..∞), request_id: string(1..∞)}`
-- [`Error409`](openapi-v1.yaml#L3223) `({code: UNBOUND_EXTERNAL_IDENTITY, message: string(1..∞), request_id: string(1..∞), binding_ticket: string(1..∞), expires_in: 300} 或 {code: IDENTITY_CONFLICT/RESOURCE_CONFLICT, message: string(1..∞), request_id: string(1..∞)})`
-- [`Error429`](openapi-v1.yaml#L3272) `{code: RATE_LIMITED, message: string(1..∞), request_id: string(1..∞)}`
-- [`Error503`](openapi-v1.yaml#L3292) `{code: AUTH_STATE_UNAVAILABLE, message: string(1..∞), request_id: string(1..∞)}`
-- [`Discovery`](openapi-v1.yaml#L3312) `{issuer: uri(1..∞), authorization_endpoint: uri(1..∞), token_endpoint: uri(1..∞), jwks_uri: uri(1..∞), response_types_supported: [string(1..∞)], subject_types_supported: [string(1..∞)], id_token_signing_alg_values_supported: [string(1..∞)]}`
-- [`JWKS`](openapi-v1.yaml#L3358) `{keys: [{kty: RSA, kid: string(1..∞) \S, n: string(1..∞) 排除 [^A-Za-z0-9_-], e: string(1..∞) 排除 [^A-Za-z0-9_-]}](1..∞)}`
-- [`AuthorizationCodeTokens`](openapi-v1.yaml#L3400) `(BusinessWebTokens 或 PlatformAdminTokens 或 TenantAdminTokens)` grant_type=authorization_code。三个 Web 入口均须返回 ID Token。
-- [`RefreshTokens`](openapi-v1.yaml#L3408) `(BusinessWebTokens 或 PlatformAdminTokens 或 TenantAdminTokens)` grant_type=refresh_token。ID Token 可选，沿用原会话入口和租户，禁止自动回退。
-- [`BusinessWebTokens`](openapi-v1.yaml#L3418) `(WebTokenFields ∩ {scope?: openid})` 业务 Web 必须返回实际进入的租户及是否自动回退。
-- [`PlatformAdminTokens`](openapi-v1.yaml#L3427) `(WebTokenFields ∩ {scope?: openid platform/platform openid})` 平台管理不绑定租户，禁止返回两个租户字段。
-- [`TenantAdminTokens`](openapi-v1.yaml#L3439) `(WebTokenFields ∩ {scope?: openid tenant/tenant openid})` 租户管理必须返回已确认的租户，禁止返回业务回退标志。
-- [`WebTokenFields`](openapi-v1.yaml#L3450) `{access_token: string(1..∞), refresh_token: string(1..∞), expires_in: integer(1..9007199254740991), token_type: Bearer, tenant_id?: uuid(1..∞), tenant_fallback?: boolean, id_token?: string(1..∞), scope?: string(1..∞)}`
-- [`BusinessTokens`](openapi-v1.yaml#L3491) `{access_token: string(1..∞), refresh_token: string(1..∞), expires_in: integer(1..9007199254740991), token_type: Bearer, tenant_id: uuid(1..∞), tenant_fallback: boolean, scope?: string(1..∞)}`
-- [`BusinessSessionTokens`](openapi-v1.yaml#L3529) `(BusinessTokens ∩ {tenant_fallback?: false})` 刷新业务会话或主动切换租户成功时，租户回退标志固定为 false。
-- [`TenantChoice`](openapi-v1.yaml#L3537) `{tenant_id: uuid(1..∞), tenant_name: string(1..100) \S}`
-- [`Tenant`](openapi-v1.yaml#L3554) `{tenant_id: uuid(1..∞), tenant_code: string(2..20) ^[a-z][a-z0-9]{1,19}$, tenant_name: string(1..100) \S, status: ACTIVE/DISABLED}`
-- [`Account`](openapi-v1.yaml#L3580) `{account_id: uuid(1..∞), username: (string(1..∞) / null), phone_masked: (string(1..∞) / null), display_name: string(1..∞) \S, account_type: PERSONAL/TENANT_ADMIN/PLATFORM, platform_role: (PLATFORM_SUPER_ADMIN/PLATFORM_ADMIN/PLATFORM_AUDITOR / null), status: ACTIVE/DISABLED, must_change_password: boolean}`
-- [`Member`](openapi-v1.yaml#L3636) `{account_id: uuid(1..∞), display_name: string(1..∞) \S, phone_masked: (string(1..∞) / null), member_status: ACTIVE/DISABLED/REMOVED}`
-- [`Membership`](openapi-v1.yaml#L3666) `{account_id: uuid(1..∞), display_name: string(1..∞) \S, phone_masked: (string(1..∞) / null), member_status: ACTIVE/DISABLED/REMOVED, member_name: (string(1..∞) \S / null), iam_role: MEMBER/TENANT_ADMIN, joined_at: integer(0..9007199254740991)}`
-- [`Product`](openapi-v1.yaml#L3715) `{product_id: uuid(1..∞), product_code: string(1..∞) ^[A-Z][A-Z0-9_]{0,31}$ 排除 IAM_ADMIN, product_name: string(1..∞) \S, status: ACTIVE/DISABLED}`
-- [`Subscription`](openapi-v1.yaml#L3744) `{product_id: uuid(1..∞), status: ACTIVE/DISABLED, starts_at: integer(0..253402300799), expires_at: (integer(0..253402300799) / null)}`
-- [`BusinessClientId`](openapi-v1.yaml#L3772) `cli_` 加去掉连字符的小写 UUID v4，共 36 字符。
-- [`ClientId`](openapi-v1.yaml#L3778) 业务标识或预置的 `iam-admin-web`。
-- [`ClientSecret`](openapi-v1.yaml#L3784) 32 字节随机值的无填充 Base64URL 编码，共 43 字符。
-- [`Client`](openapi-v1.yaml#L3790) `{client_id: ClientId, client_name: string(1..200) \S, client_type: WEB/WECHAT_MINI, product_id: (uuid(1..∞) / null), status: ACTIVE/DISABLED, redirect_uris: [uri(1..1000)], wechat_app_id: (string(1..∞) \S / null), wechat_app_secret_ref: (string(1..∞) \S / null)}` WEB 的 `redirect_uris` 至少包含一个地址且不得重复，两个微信字段为 null。小程序的 `redirect_uris` 可为空数组，产品与两个微信字段均非 null。
-- [`Identity`](openapi-v1.yaml#L3883) `{id: uuid(1..∞), provider: WECHAT_MINI, app_id: string(1..∞), created_at: integer(0..9007199254740991)}`
-- [`Key`](openapi-v1.yaml#L3908) `{kid: string(1..∞) \S, status: ACTIVE/VERIFY_ONLY/RETIRED, activated_at: integer(0..9007199254740991), verify_until: (integer(0..9007199254740991) / null)}`
-- [`Audit`](openapi-v1.yaml#L3938) `{id: uuid(1..∞), request_id: string(1..∞), actor_id: (uuid(1..∞) / null), tenant_id: (uuid(1..∞) / null), action: string(1..∞), target: string(1..∞), result: string(1..∞), summary: (string(1..∞) / null), created_at: integer(0..9007199254740991)}`
-- [`Guard`](openapi-v1.yaml#L3994) `{state_key: string(1..∞), operation_id: uuid(1..∞), created_at: integer(0..9007199254740991)}`
-- [`Outbox`](openapi-v1.yaml#L4014) `{state_key: string(1..∞), guard_id: (uuid(1..∞) / null), retry_count: integer(0..9007199254740991), next_retry_at: integer(0..9007199254740991), last_error: (string(1..∞) / null)}`
-- [`AccountState`](openapi-v1.yaml#L4048) `({status: ACTIVE/DISABLED, version: integer(1..9007199254740991)} 或 {status: BLOCKED, operationId: uuid(1..∞)})`
-- [`TenantState`](openapi-v1.yaml#L4079) `({status: ACTIVE/DISABLED, version: integer(1..9007199254740991)} 或 {status: BLOCKED, operationId: uuid(1..∞)})`
-- [`MembershipState`](openapi-v1.yaml#L4110) `({status: ACTIVE/DISABLED/REMOVED, version: integer(1..9007199254740991)} 或 {status: BLOCKED, operationId: uuid(1..∞)})`
-- [`EntitlementState`](openapi-v1.yaml#L4142) `({status: ACTIVE/DISABLED, version: integer(1..9007199254740991), startsAt: integer(0..253402300799), expiresAt: (integer(0..253402300799) / null)} 或 {status: BLOCKED, operationId: uuid(1..∞)})`
-- [`SessionState`](openapi-v1.yaml#L4185) `{status: ACTIVE/REVOKED, idleExpiresAt: integer(0..9007199254740991), absoluteExpiresAt: integer(0..9007199254740991)}`
-- [`AuthState`](openapi-v1.yaml#L4206) `{account: AccountState, tenant: TenantState, membership: MembershipState, entitlement: EntitlementState, session: SessionState}`
-- [`ActiveMember`](openapi-v1.yaml#L4226) `Member ∩ {member_status: ACTIVE}`
+- [`Error400`](openapi-v1.yaml#L3080) `{code: INVALID_REQUEST/INVALID_REDIRECT_URI/INVALID_PKCE/INVALID_AUTH_STATE_REQUEST, message: string(1..∞), request_id: string(1..∞)}`
+- [`Error401`](openapi-v1.yaml#L3103) `{code: INVALID_CREDENTIALS/INVALID_TOKEN/TOKEN_EXPIRED/SESSION_REVOKED/ACCOUNT_DISABLED/ACCOUNT_VERSION_MISMATCH/TENANT_DISABLED/TENANT_VERSION_MISMATCH/MEMBERSHIP_REVOKED/MEMBERSHIP_VERSION_MISMATCH/ENTITLEMENT_VERSION_MISMATCH/REFRESH_REPLAY_DETECTED, message: string(1..∞), request_id: string(1..∞)}`
+- [`Error403`](openapi-v1.yaml#L3134) `{code: PRODUCT_NOT_SUBSCRIBED/NO_AVAILABLE_TENANT/LOCAL_USER_NOT_AUTHORIZED/FORBIDDEN_ADMIN_SCOPE/ACCESS_DENIED, message: string(1..∞), request_id: string(1..∞)}`
+- [`Error404`](openapi-v1.yaml#L3158) `{code: AUTH_CONTEXT_NOT_FOUND/NOT_FOUND, message: string(1..∞), request_id: string(1..∞)}`
+- [`Error409`](openapi-v1.yaml#L3179) `({code: UNBOUND_EXTERNAL_IDENTITY, message: string(1..∞), request_id: string(1..∞), binding_ticket: string(1..∞), expires_in: 300} 或 {code: IDENTITY_CONFLICT/RESOURCE_CONFLICT, message: string(1..∞), request_id: string(1..∞)})`
+- [`Error429`](openapi-v1.yaml#L3228) `{code: RATE_LIMITED, message: string(1..∞), request_id: string(1..∞)}`
+- [`Error503`](openapi-v1.yaml#L3248) `{code: AUTH_STATE_UNAVAILABLE, message: string(1..∞), request_id: string(1..∞)}`
+- [`Discovery`](openapi-v1.yaml#L3268) `{issuer: uri(1..∞), authorization_endpoint: uri(1..∞), token_endpoint: uri(1..∞), jwks_uri: uri(1..∞), response_types_supported: [string(1..∞)], subject_types_supported: [string(1..∞)], id_token_signing_alg_values_supported: [string(1..∞)]}`
+- [`JWKS`](openapi-v1.yaml#L3314) `{keys: [{kty: RSA, kid: string(1..∞) \S, n: string(1..∞) 排除 [^A-Za-z0-9_-], e: string(1..∞) 排除 [^A-Za-z0-9_-]}](1..∞)}`
+- [`AuthorizationCodeTokens`](openapi-v1.yaml#L3356) `(BusinessWebTokens 或 PlatformAdminTokens 或 TenantAdminTokens)` grant_type=authorization_code。三个 Web 入口均须返回 ID Token。
+- [`RefreshTokens`](openapi-v1.yaml#L3364) `(BusinessWebTokens 或 PlatformAdminTokens 或 TenantAdminTokens)` grant_type=refresh_token。ID Token 可选，沿用原会话入口和租户，禁止自动回退。
+- [`BusinessWebTokens`](openapi-v1.yaml#L3374) `(WebTokenFields ∩ {scope?: openid})` 业务 Web 必须返回实际进入的租户及是否自动回退。
+- [`PlatformAdminTokens`](openapi-v1.yaml#L3383) `(WebTokenFields ∩ {scope?: openid platform/platform openid})` 平台管理不绑定租户，禁止返回两个租户字段。
+- [`TenantAdminTokens`](openapi-v1.yaml#L3395) `(WebTokenFields ∩ {scope?: openid tenant/tenant openid})` 租户管理必须返回已确认的租户，禁止返回业务回退标志。
+- [`WebTokenFields`](openapi-v1.yaml#L3406) `{access_token: string(1..∞), refresh_token: string(1..∞), expires_in: integer(1..9007199254740991), token_type: Bearer, tenant_id?: uuid(1..∞), tenant_fallback?: boolean, id_token?: string(1..∞), scope?: string(1..∞)}`
+- [`BusinessTokens`](openapi-v1.yaml#L3447) `{access_token: string(1..∞), refresh_token: string(1..∞), expires_in: integer(1..9007199254740991), token_type: Bearer, tenant_id: uuid(1..∞), tenant_fallback: boolean, scope?: string(1..∞)}`
+- [`BusinessSessionTokens`](openapi-v1.yaml#L3485) `(BusinessTokens ∩ {tenant_fallback?: false})` 刷新业务会话或主动切换租户成功时，租户回退标志固定为 false。
+- [`TenantChoice`](openapi-v1.yaml#L3493) `{tenant_id: uuid(1..∞), tenant_name: string(1..100) \S}`
+- [`Tenant`](openapi-v1.yaml#L3510) `{tenant_id: uuid(1..∞), tenant_code: string(2..20) ^[a-z][a-z0-9]{1,19}$, tenant_name: string(1..100) \S, status: ACTIVE/DISABLED}`
+- [`Account`](openapi-v1.yaml#L3536) `{account_id: uuid(1..∞), username: (string(1..∞) / null), phone_masked: (string(1..∞) / null), display_name: string(1..∞) \S, account_type: PERSONAL/TENANT_ADMIN/PLATFORM, platform_role: (PLATFORM_SUPER_ADMIN/PLATFORM_ADMIN/PLATFORM_AUDITOR / null), status: ACTIVE/DISABLED, must_change_password: boolean}`
+- [`Member`](openapi-v1.yaml#L3592) `{account_id: uuid(1..∞), display_name: string(1..∞) \S, phone_masked: (string(1..∞) / null), member_status: ACTIVE/DISABLED/REMOVED}`
+- [`Membership`](openapi-v1.yaml#L3622) `{account_id: uuid(1..∞), display_name: string(1..∞) \S, phone_masked: (string(1..∞) / null), member_status: ACTIVE/DISABLED/REMOVED, member_name: (string(1..∞) \S / null), iam_role: MEMBER/TENANT_ADMIN, joined_at: integer(0..9007199254740991)}`
+- [`Product`](openapi-v1.yaml#L3671) `{product_id: uuid(1..∞), product_code: string(1..∞) ^[A-Z][A-Z0-9_]{0,31}$ 排除 IAM_ADMIN, product_name: string(1..∞) \S, status: ACTIVE/DISABLED}`
+- [`Subscription`](openapi-v1.yaml#L3700) `{product_id: uuid(1..∞), status: ACTIVE/DISABLED, starts_at: integer(0..253402300799), expires_at: (integer(0..253402300799) / null)}`
+- [`BusinessClientId`](openapi-v1.yaml#L3728) `cli_` 加去掉连字符的小写 UUID v4，共 36 字符。
+- [`ClientId`](openapi-v1.yaml#L3734) 业务标识或预置的 `iam-admin-web`。
+- [`ClientSecret`](openapi-v1.yaml#L3740) 32 字节随机值的无填充 Base64URL 编码，共 43 字符。
+- [`Client`](openapi-v1.yaml#L3746) `{client_id: ClientId, client_name: string(1..200) \S, client_type: WEB/WECHAT_MINI, product_id: (uuid(1..∞) / null), redirect_uris: [uri(1..1000)], wechat_app_id: (string(1..∞) \S / null), wechat_app_secret_ref: (string(1..∞) \S / null)}` WEB 的 `redirect_uris` 至少包含一个地址且不得重复，两个微信字段为 null。小程序的 `redirect_uris` 可为空数组，产品与两个微信字段均非 null。
+- [`Identity`](openapi-v1.yaml#L3833) `{id: uuid(1..∞), provider: WECHAT_MINI, app_id: string(1..∞), created_at: integer(0..9007199254740991)}`
+- [`Key`](openapi-v1.yaml#L3858) `{kid: string(1..∞) \S, status: ACTIVE/VERIFY_ONLY/RETIRED, activated_at: integer(0..9007199254740991), verify_until: (integer(0..9007199254740991) / null)}`
+- [`Audit`](openapi-v1.yaml#L3888) `{id: uuid(1..∞), request_id: string(1..∞), actor_id: (uuid(1..∞) / null), tenant_id: (uuid(1..∞) / null), action: string(1..∞), target: string(1..∞), result: string(1..∞), summary: (string(1..∞) / null), created_at: integer(0..9007199254740991)}`
+- [`Guard`](openapi-v1.yaml#L3944) `{state_key: string(1..∞), operation_id: uuid(1..∞), created_at: integer(0..9007199254740991)}`
+- [`Outbox`](openapi-v1.yaml#L3964) `{state_key: string(1..∞), guard_id: (uuid(1..∞) / null), retry_count: integer(0..9007199254740991), next_retry_at: integer(0..9007199254740991), last_error: (string(1..∞) / null)}`
+- [`AccountState`](openapi-v1.yaml#L3998) `({status: ACTIVE/DISABLED, version: integer(1..9007199254740991)} 或 {status: BLOCKED, operationId: uuid(1..∞)})`
+- [`TenantState`](openapi-v1.yaml#L4029) `({status: ACTIVE/DISABLED, version: integer(1..9007199254740991)} 或 {status: BLOCKED, operationId: uuid(1..∞)})`
+- [`MembershipState`](openapi-v1.yaml#L4060) `({status: ACTIVE/DISABLED/REMOVED, version: integer(1..9007199254740991)} 或 {status: BLOCKED, operationId: uuid(1..∞)})`
+- [`EntitlementState`](openapi-v1.yaml#L4092) `({status: ACTIVE/DISABLED, version: integer(1..9007199254740991), startsAt: integer(0..253402300799), expiresAt: (integer(0..253402300799) / null)} 或 {status: BLOCKED, operationId: uuid(1..∞)})`
+- [`SessionState`](openapi-v1.yaml#L4135) `{status: ACTIVE/REVOKED, idleExpiresAt: integer(0..9007199254740991), absoluteExpiresAt: integer(0..9007199254740991)}`
+- [`AuthState`](openapi-v1.yaml#L4156) `{account: AccountState, tenant: TenantState, membership: MembershipState, entitlement: EntitlementState, session: SessionState}`
+- [`ActiveMember`](openapi-v1.yaml#L4176) `Member ∩ {member_status: ACTIVE}`

@@ -6,6 +6,7 @@ info:
     成功响应直接返回所列 JSON 或 204。时间为 Unix 秒。管理接口要求 IAM_ADMIN，管理端 members 路径限当前租户管理角色，其余限平台角色。
     参数校验在写入前完成，非法输入返回 400 INVALID_REQUEST，回调白名单格式、总长或精确匹配失败返回 400 INVALID_REDIRECT_URI。
     OAuth 端点遵循各自响应格式。详见同目录 IAM 跨语言接入规范。
+    客户端不设独立启停。业务端共用关联产品和租户订阅的授权规则，iam-admin-web 按管理角色授权，无需业务产品或订阅。
 paths:
   /.well-known/openid-configuration:
     get:
@@ -43,6 +44,7 @@ paths:
     get:
       operationId: authorize
       summary: 精确回调白名单，未认证进入 Portal，管理入口按 scope 区分
+      description: 复核已登记的 WEB 客户端、回调白名单和授权范围。业务入口要求关联产品启用，签发授权码前复核当前租户授权。
       security: []
       responses:
         '400':
@@ -127,6 +129,7 @@ paths:
       summary: 机密客户端兑换一次性 code（含 ID Token）或轮换 RT
       description: |
         授权码兑换必须返回 id_token，BFF 校验签名及本次登录的 nonce。刷新可省略 id_token，须核对原会话和全部适用版本，拒绝过期或失效的会话。
+        业务端兑换和刷新均复核客户端归属、产品启用状态及有效订阅。产品停用期间仍检测归属匹配的已消费 RT 重放并撤销该会话。
         业务结果必须含 tenant_id 和 tenant_fallback，刷新时后者固定为 false。平台管理不含租户字段，租户管理只带 tenant_id。
         重放已消费 RT 返回 400 invalid_grant 和 REFRESH_REPLAY_DETECTED，401 仅用于客户端认证失败。
       security:
@@ -429,7 +432,7 @@ paths:
     post:
       operationId: wechatLogin
       summary: 已绑定直接签发，未绑定返回 409 和一次性凭证
-      description: 仅接受启用的 WECHAT_MINI 客户端，按服务端登记解析产品和微信配置。V1 仅接入 FORM。
+      description: 按 client_id 核对 WECHAT_MINI 登记和微信配置。V1 仅接入 FORM，要求产品已启用。
       security: []
       responses:
         '200':
@@ -473,7 +476,7 @@ paths:
     post:
       operationId: wechatBind
       summary: 凭证一次性消费，核验微信手机号并绑定已有个人账号
-      description: 签发前重新核验客户端、产品和微信映射。映射变化、失效、凭证过期或重用均拒绝并要求重新登录。
+      description: 绑定及签发前复核客户端登记、产品启用状态和微信映射。映射变化、失效、凭证过期或重用均拒绝并要求重新登录。
       security: []
       responses:
         '200':
@@ -519,7 +522,7 @@ paths:
     post:
       operationId: refreshMini
       summary: 小程序刷新并轮换
-      description: 核对原会话及账号、租户、成员和订阅四项版本快照，任一状态无效或版本不符时拒绝刷新，禁止覆盖创建时快照。
+      description: 先核对小程序登记和 RT 归属。重放已消费 RT 时撤销该会话并返回 401 REFRESH_REPLAY_DETECTED。产品停用时，未消费的 RT 返回 403 ACCESS_DENIED 且不消费。正常刷新复核会话及账号、租户、成员和订阅四项状态与版本，禁止覆盖创建时快照。
       security: []
       responses:
         '200':
@@ -597,7 +600,7 @@ paths:
       tags:
       - 认证与会话
       description: |
-        业务 Web 必须由 BFF 发起。重查原会话、账号及适用版本、客户端与产品，复核目标租户、本人关系和订阅时间窗。
+        业务 Web 必须由 BFF 发起。重查原会话、账号及适用版本、客户端登记和产品启用状态，复核目标租户、本人关系和订阅状态及时间窗。
         目标不再可用返回 403，保留原会话与偏好。成功签发独立会话，业务后端另查新租户的本地权限。
   /api/auth/logout:
     post:
@@ -1881,53 +1884,6 @@ paths:
         通过 guard 和 Outbox 发布账号与会话状态。重复停用不重复递增。
         重新启用仅恢复登录资格，不回退版本、不恢复旧会话。旧 AT、RT、SSO 均失效，须重新登录。
         并发刷新、切换及静默登录须重查账号状态和版本，禁止按旧快照签发。
-  /api/admin/clients/{client_id}/status:
-    put:
-      operationId: setClientStatus
-      summary: 启停 Client
-      security:
-      - AT: []
-      responses:
-        '204':
-          description: 成功，无正文
-        '400':
-          $ref: '#/components/responses/Error400'
-        '401':
-          $ref: '#/components/responses/Error401'
-        '403':
-          $ref: '#/components/responses/Error403'
-        '404':
-          $ref: '#/components/responses/Error404'
-        '409':
-          $ref: '#/components/responses/Error409'
-        '429':
-          $ref: '#/components/responses/Error429'
-        '503':
-          $ref: '#/components/responses/Error503'
-      parameters:
-      - name: client_id
-        in: path
-        required: true
-        schema:
-          $ref: '#/components/schemas/ClientId'
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              type: object
-              additionalProperties: false
-              required:
-              - status
-              properties:
-                status:
-                  type: string
-                  enum:
-                  - ACTIVE
-                  - DISABLED
-      tags:
-      - 平台管理
-      description: IAM_ADMIN，平台管理会话。审计员仅可查审计，平台角色授撤仅超级管理员。
   /api/admin/accounts/{account_id}:
     patch:
       operationId: renameAccount
@@ -2493,7 +2449,7 @@ paths:
               minProperties: 1
       tags:
       - 平台管理
-      description: IAM_ADMIN，平台管理会话。审计员仅可查审计，平台角色授撤仅超级管理员。 产品只能修改、停用和启用，不提供删除操作。
+      description: IAM_ADMIN，平台管理会话。审计员仅可查审计，平台角色授撤仅超级管理员。 产品只能修改、停用和启用，不提供删除操作。状态变化影响所有租户的该产品及其各端，递增全部关联订阅的 entitlement_version，保留租户各自的订阅状态和时间窗。
   /api/admin/tenants/{tenant_id}/subscriptions:
     get:
       operationId: subscriptions
@@ -2640,7 +2596,7 @@ paths:
                   - type: 'null'
       tags:
       - 平台管理
-      description: IAM_ADMIN，平台管理会话。审计员仅可查审计，平台角色授撤仅超级管理员。 起止时间按 UTC Unix 秒传入，永久订阅的 expires_at 为 null。非空截止须晚于开始，越界或逆序返回 400 INVALID_REQUEST。
+      description: IAM_ADMIN，平台管理会话。审计员仅可查审计，平台角色授撤仅超级管理员。 仅影响指定租户的指定产品，Web 和小程序共用该订阅。状态或时间窗变更时递增该订阅的 entitlement_version。起止时间按 UTC Unix 秒传入，永久订阅的 expires_at 为 null。非空截止须晚于开始，越界或逆序返回 400 INVALID_REQUEST。
   /api/admin/clients/{client_id}/configuration:
     put:
       operationId: configureClient
@@ -3780,7 +3736,7 @@ components:
       oneOf:
       - $ref: '#/components/schemas/BusinessClientId'
       - const: iam-admin-web
-      description: 业务客户端标识或系统引导时预置的管理端标识。配置、启停和轮换均保持原值。
+      description: 业务客户端标识或系统引导时预置的管理端标识。替换配置和轮换密钥均保持原值。
     ClientSecret:
       type: string
       minLength: 43
@@ -3829,7 +3785,6 @@ components:
       - client_name
       - client_type
       - product_id
-      - status
       - redirect_uris
       - wechat_app_id
       - wechat_app_secret_ref
@@ -3853,11 +3808,6 @@ components:
             minLength: 1
             format: uuid
           - type: 'null'
-        status:
-          type: string
-          enum:
-          - ACTIVE
-          - DISABLED
         redirect_uris:
           description: 精确回调白名单。按 SAS 写入格式拼接后总长含分隔符最多 1000 个字符，服务端须在写入前校验并保证读回集合完全一致。
           type: array

@@ -96,6 +96,8 @@ SELECT redirect_uris FROM oauth2_registered_client WHERE client_id = 'iam-admin-
 
 ## OAuth 客户端配置
 
+> **2026-12-23 客户端契约变更**　服务端和 [OpenAPI](../docs/openapi-v1.yaml) 已移除客户端独立启停接口，登记及列表不再返回 `Client.status`。应用启动时由 [Flyway V7](src/main/resources/db/migration/V7__drop_client_status.sql) 删除 `iam_client_metadata.status`，保留 V1～V6 及 V3 引导校验。升级时先停止依赖旧列的实例。项目处于初始开发阶段，无需单独处理关联会话，也无需手工执行[空库基线](../docs/iam-v1.sql)。
+
 按使用方选择 [配置模板](../deploy/clients/)，分别注入对应进程。模板中的空值需要在部署时填写，禁止将填好的密钥提交到仓库或传给前端构建工具。
 
 | 使用方 | 公开标识 | 服务端密钥 |
@@ -104,9 +106,11 @@ SELECT redirect_uris FROM oauth2_registered_client WHERE client_id = 'iam-admin-
 | [业务 WEB BFF](../deploy/clients/web-bff/.env.example) | `IAM_CLIENT_ID` | `IAM_BFF_CLIENT_SECRET`，仅注入该业务的 BFF |
 | [微信小程序](../deploy/clients/mini/.env.example) | `IAM_CLIENT_ID` | 不签发 IAM 客户端密钥，微信 AppSecret 仅由服务端按引用读取 |
 
-业务登记请求不得指定 `client_id` 或 `client_secret`。每个客户端分别使用 IAM 返回的 `client.client_id`。启停、替换配置和轮换密钥时保留原标识。业务 WEB 的 `client_secret` 仅在登记或轮换成功时展示一次，轮换后更新对应 BFF 的密钥。
+业务登记请求不得指定 `client_id` 或 `client_secret`。每个客户端分别使用 IAM 返回的 `client.client_id`。替换配置和轮换密钥时保留原标识。业务 WEB 的 `client_secret` 仅在登记或轮换成功时展示一次，轮换后更新对应 BFF 的密钥。
 
-业务登记、分页查询、启停、配置替换及密钥轮换由 `ClientService` 提供，公共 HTTP 入口为 `/api/admin/clients`。WEB 回调地址按 SAS 格式拼接后最多 1000 字符，拒绝原始逗号并校验读回集合。小程序仅接入 FORM，登记时提交服务端配置引用，禁止提交微信 AppSecret。V3 完成后管理端读取缺失的 BFF 密钥时会报错。
+业务登记、分页查询、配置替换及密钥轮换由 `ClientService` 提供，公共 HTTP 入口为 `/api/admin/clients`。WEB 回调地址按 SAS 格式拼接后最多 1000 字符，拒绝原始逗号并校验读回集合。小程序仅接入 FORM，登记时提交服务端配置引用，禁止提交微信 AppSecret。V3 完成后管理端读取缺失的 BFF 密钥时会报错。
+
+全局停用产品使用 `PATCH /api/admin/products/{product_id}`，影响所有租户的该产品。停用单个租户的订阅使用 `PUT /api/admin/tenants/{tenant_id}/subscriptions/{product_id}`，仅影响指定租户的该产品。两种操作均覆盖 Web 和小程序。`iam-admin-web` 无业务产品，仍按平台或租户管理角色授权。
 
 ## 工程约定
 
@@ -119,7 +123,7 @@ SELECT redirect_uris FROM oauth2_registered_client WHERE client_id = 'iam-admin-
 
 ## RS256 签发与验签
 
-`AccessTokenCustomizer` 沿用 POC 的 SAS 接口。服务端先建立会话，授权记录的 `sid` 和适用的 `tenant_id` 使用规范 UUID 字符串。主体名沿用 POC 的 `coalesce(username, phone)`，AT 的 `sub` 始终取账号 UUID。Web 授权范围分别为 `openid`、`openid platform` 和 `openid tenant`。签发前从同一数据库快照核对客户端、产品、账号、角色、会话、guard 和适用版本。过期时间取签发后 1800 秒与适用截止时间的最小值。
+`AccessTokenCustomizer` 沿用 POC 的 SAS 接口。服务端先建立会话，授权记录的 `sid` 和适用的 `tenant_id` 使用规范 UUID 字符串。主体名沿用 POC 的 `coalesce(username, phone)`，AT 的 `sub` 始终取账号 UUID。Web 授权范围分别为 `openid`、`openid platform` 和 `openid tenant`。签发前从同一数据库快照核对客户端登记与类型、适用的产品和订阅、账号、角色、会话、guard 和适用版本。过期时间取签发后 1800 秒与适用截止时间的最小值。
 
 `Rs256JwtEncoder` 使用 ACTIVE 行共享锁协调轮换，按原始 JSON 签署单元素受众数组。ID Token 保留客户端受众及 nonce。使用 `AccessTokenVerifier.verify(token, expectedAudience)` 时，受众须来自可信配置。验签检查签名、签发方、受众、声明类型及时间，接口继续核验当前授权和会话状态。浏览器登录流程由后续阶段接入。
 
@@ -174,7 +178,7 @@ V3 的 `must_change_password=true` 表示等待数据库换密。此时禁止签
 
 ### 微信登录配置与手机号核验
 
-仅启用的 FORM 小程序可通过服务端登记值调用微信。服务端按 `wechat_app_secret_ref` 读取外置配置，默认允许部署模板中的 `WECHAT_REPORT_APP_SECRET`。使用其他配置名时，在 `iam.wechat.secret-refs` 列出允许的微信配置名（逗号分隔，只填名称）。引用未获允许、未配置或为空时返回 503，不发送微信请求。登录码换取的结果只使用 openid。
+微信登录要求登记类型为 `WECHAT_MINI`，关联产品为 `FORM` 且产品已启用。服务端按 `wechat_app_secret_ref` 读取外置配置，默认允许部署模板中的 `WECHAT_REPORT_APP_SECRET`。使用其他配置名时，在 `iam.wechat.secret-refs` 列出允许的微信配置名（逗号分隔，只填名称）。引用未获允许、未配置或为空时返回 503，不发送微信请求。登录码换取的结果只使用 openid。
 
 `POST /api/auth/wechat/login` 仅接收 `client_id`、`code`。先查登录来源 IP 额度，无效微信登录码计入 IP 失败次数。找到绑定后再检查账号与 IP 额度。未绑定返回 409 和 300 秒一次性 `binding_ticket`，不能用作会话。已绑定的个人账号按业务 Web 规则自动进入租户。签发事务重查绑定、注册和租户授权，保存会话和最近租户。无可用租户返回 403。
 
@@ -272,7 +276,7 @@ iam:
 
 Web 的 `RefreshTokenRotationAuthenticationProvider` 接收 SAS 已通过 Basic 认证的请求。小程序通过 `POST /api/auth/refresh` 提交 `client_id`、`refresh_token`，校验 FORM 小程序登记后调用 `RefreshTokenStore.refreshMini`。二者先核对归属，已消费凭证独立提交整条 sid 撤销并同步尝试发布，再报告重放。Web 将稳定业务码放入 OAuth2Error 的 description 供兑换端点映射到 code。正常轮换不更新版本、偏好和绝对截止。空闲截止只延后，不因实例间配置不同而提前，也不超过原绝对截止。刷新请求在确认凭证归属前被拒绝时，审计只记录固定目标和错误码，不记录凭证及请求参数。小程序刷新成功沿用原租户，`tenant_fallback=false`。重放返回 HTTP 401 和 `REFRESH_REPLAY_DETECTED`。
 
-小程序客户端或产品停用时，未消费的 RT 返回 403 ACCESS_DENIED，保留未消费状态。归属匹配的已消费 RT 仍触发重放撤销，重新启用后该会话也无法再刷新。
+FORM 产品停用时，小程序提交未消费的 RT 返回 `403 ACCESS_DENIED`，保留未消费状态。归属匹配的已消费 RT 仍触发重放撤销。通过产品或订阅管理接口停用再恢复后，受影响的旧会话因订阅版本变化无法继续刷新。
 
 业务订阅自然到期时，若 RT、会话和各项授权版本仍有效，Web 刷新返回 `invalid_grant` 并携带 `PRODUCT_NOT_SUBSCRIBED`，小程序刷新抛出同一业务码。失败审计记录该原因。签名期间跨过订阅截止时间也会回滚续期，保留原 RT 未消费状态。会话过期与已消费 RT 重放仍分别按 `SESSION_REVOKED` 和 `REFRESH_REPLAY_DETECTED` 处理。
 
@@ -330,7 +334,7 @@ SSO 已接入服务端密码登录、改密门禁和 SAS 授权。`WebSasIT` 用
 
 令牌请求在表单预检、Basic 认证、PKCE 或授权码归属检查时被拒绝，服务端在写出错误响应前用独立事务记录 `WEB_TOKEN`，目标固定为 `oauth2_token`，摘要只含稳定错误码。补记时不采信请求中的身份，不保存密钥、授权码、校验值或令牌。已有 `WEB_EXCHANGE` 或 `REFRESH` 审计的请求不重复记录。审计库不可用时保留原拒绝响应并记录脱敏错误。
 
-授权入口在成功签码或业务拒绝时独立记录 `WEB_AUTHORIZE`，仅使用已核实的身份和租户。签码和兑换均在客户端共享锁内重新核对回调白名单。签码时仅保存浏览器设备类别，兑换后沿用该类别，不保存原始 User-Agent。签名等待期间订阅截止会回滚兑换并返回 OAuth 错误。兑换与刷新响应中的 `expires_in` 为 AT 签发有效期，按 JWT 的 `exp - iat` 计算整秒数。实际授权截止仍由 `exp` 和实时状态约束。
+授权入口在成功签码或业务拒绝时独立记录 `WEB_AUTHORIZE`，仅使用已核实的身份和租户。签码和兑换均在客户端共享锁内重新核对登记、回调白名单及适用的产品和订阅授权。签码时仅保存浏览器设备类别，兑换后沿用该类别，不保存原始 User-Agent。签名等待期间订阅截止会回滚兑换并返回 OAuth 错误。兑换与刷新响应中的 `expires_in` 为 AT 签发有效期，按 JWT 的 `exp - iat` 计算整秒数。实际授权截止仍由 `exp` 和实时状态约束。
 
 签码仅使用 Portal SSO，关闭 SAS 额外的 Servlet 会话登记。授权参数名经解码校验后统一传给 SAS，回调及 ID Token 保留原 state 和 nonce。SAS 自行拒绝的授权也记录 WEB_AUTHORIZE。兑换在授权、偏好和 Outbox 写入后再次检查 AT 截止时间，到期则回滚。
 

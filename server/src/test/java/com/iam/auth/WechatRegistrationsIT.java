@@ -19,7 +19,7 @@ class WechatRegistrationsIT extends ContainerIntegrationTest {
     @Autowired ClientService clients;
 
     @Test
-    void onlyActiveFormMiniAndServerConfiguredSecrets() {
+    void requiresFormProductAndServerConfiguredSecrets() {
         var actor = jdbc.queryForObject("""
                 UPDATE iam_account SET must_change_password=false
                 WHERE platform_role='PLATFORM_SUPER_ADMIN' RETURNING account_id
@@ -29,7 +29,7 @@ class WechatRegistrationsIT extends ContainerIntegrationTest {
                 .put("client_type", "WECHAT_MINI").put("wechat_app_id", "wx123")
                 .put("wechat_app_secret_ref", "WECHAT_REPORT_APP_SECRET");
         var id = clients.register(actor, body).client().clientId();
-        var mapping = registrations.active(id).mapping();
+        var mapping = registrations.requireActiveProduct(id).mapping();
         assertThat(mapping.productId()).isEqualTo(product);
         assertThat(registrations.app(mapping).appSecret()).isEqualTo("mock-wechat-secret");
         assertThat(mapping.toString()).doesNotContain("wx123", "WECHAT_REPORT_APP_SECRET");
@@ -37,15 +37,17 @@ class WechatRegistrationsIT extends ContainerIntegrationTest {
                 .put("client_type", "WEB");
         web.putArray("redirect_uris").add("https://form.test/callback");
         var webId = clients.register(actor, web).client().clientId();
-        assertThatThrownBy(() -> registrations.active(webId)).hasMessage("ACCESS_DENIED");
-        assertThatThrownBy(() -> registrations.active("iam-admin-web")).hasMessage("INVALID_REQUEST");
-        jdbc.update("UPDATE iam_client_metadata SET wechat_app_secret_ref='IAM_JWK_KEK' WHERE client_type='WECHAT_MINI'");
-        assertThatThrownBy(() -> registrations.app(registrations.active(id).mapping())).hasMessage("AUTH_STATE_UNAVAILABLE");
-        jdbc.update("UPDATE iam_client_metadata SET status='DISABLED' WHERE client_type='WECHAT_MINI'");
-        assertThatThrownBy(() -> registrations.active(id)).hasMessage("ACCESS_DENIED");
-        jdbc.update("UPDATE iam_client_metadata SET status='ACTIVE' WHERE client_type='WECHAT_MINI'");
+        assertThatThrownBy(() -> registrations.requireActiveProduct(webId)).hasMessage("ACCESS_DENIED");
+        assertThatThrownBy(() -> registrations.requireActiveProduct("iam-admin-web")).hasMessage("INVALID_REQUEST");
         jdbc.update("UPDATE iam_product SET status='DISABLED' WHERE id=?", product);
-        assertThatThrownBy(() -> registrations.active(id)).hasMessage("ACCESS_DENIED");
+        var registered = registrations.registered(id);
+        assertThat(registered.mapping()).isEqualTo(mapping);
+        assertThat(registered.productActive()).isFalse();
+        assertThatThrownBy(() -> registrations.requireActiveProduct(id)).hasMessage("ACCESS_DENIED");
+        jdbc.update("UPDATE iam_product SET status='ACTIVE' WHERE id=?", product);
+        jdbc.update("UPDATE iam_client_metadata SET wechat_app_secret_ref='IAM_JWK_KEK' WHERE client_type='WECHAT_MINI'");
+        assertThatThrownBy(() -> registrations.app(registrations.requireActiveProduct(id).mapping()))
+                .hasMessage("AUTH_STATE_UNAVAILABLE");
         assertThat(jdbc.queryForObject("SELECT count(*) FROM iam_external_identity", Integer.class)).isZero();
     }
 }

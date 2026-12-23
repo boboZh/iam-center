@@ -37,14 +37,6 @@ class ClientController {
         return AdminJson.ok(clients.register(user.actor(), input.body()));
     }
 
-    @PutMapping("/{id}/status")
-    @ResponseStatus(HttpStatus.NO_CONTENT)
-    void status(@AuthenticationPrincipal AdminAccess.Identity user, @PathVariable String id, @RequestBody AdminInput input) {
-        JsonNode body = input.body();
-        AdminInput.fields(body, "status");
-        clients.setStatus(user.actor(), id, AdminInput.choice(body, "status", ClientService.Status.class));
-    }
-
     @PutMapping("/{id}/configuration")
     @ResponseStatus(HttpStatus.NO_CONTENT)
     void configure(@AuthenticationPrincipal AdminAccess.Identity user, @PathVariable String id, @RequestBody AdminInput input) {

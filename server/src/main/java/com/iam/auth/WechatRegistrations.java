@@ -36,15 +36,15 @@ final class WechatRegistrations {
         @Override public String toString() { return "WechatMapping[REDACTED]"; }
     }
 
-    record Client(RegisteredClient registration, Mapping mapping, boolean active) {}
+    record Client(RegisteredClient registration, Mapping mapping, boolean productActive) {}
 
-    Client active(String clientId) {
+    Client requireActiveProduct(String clientId) {
         var client = registered(clientId);
-        if (!client.active()) throw new BusinessException(ErrorCode.ACCESS_DENIED);
+        if (!client.productActive()) throw new BusinessException(ErrorCode.ACCESS_DENIED);
         return client;
     }
 
-    // 停用不改变客户端归属。刷新入口仍须识别该客户端已消费凭证的重放。
+    // 产品停用时仍返回登记信息，刷新入口需要据此核对 RT 归属和重放。
     Client registered(String clientId) {
         if (!clientId.matches("cli_[0-9a-f]{12}4[0-9a-f]{3}[89ab][0-9a-f]{15}")) {
             throw new BusinessException(ErrorCode.INVALID_REQUEST);
@@ -57,20 +57,20 @@ final class WechatRegistrations {
         }
         var registrations = jdbc.query("""
                 SELECT p.id,p.product_code,m.wechat_app_id,m.wechat_app_secret_ref,
-                       m.status='ACTIVE' AND p.status='ACTIVE' AS active
+                       p.status='ACTIVE' AS product_active
                 FROM iam_client_metadata m JOIN iam_product p ON p.id=m.product_id
                 WHERE m.registered_client_id=? AND m.client_type='WECHAT_MINI' AND p.product_code='FORM'
                 """, (r, i) -> {
             var mapping = new Mapping(clientId, client.getId(), r.getObject("id", UUID.class),
                     r.getString("product_code"), r.getString("wechat_app_id"), r.getString("wechat_app_secret_ref"));
-            return new Client(client, mapping, r.getBoolean("active"));
+            return new Client(client, mapping, r.getBoolean("product_active"));
         }, client.getId());
         if (registrations.size() != 1) throw new BusinessException(ErrorCode.ACCESS_DENIED);
         return registrations.getFirst();
     }
 
     Client requireCurrent(Mapping expected) {
-        Client current = active(expected.clientId());
+        Client current = requireActiveProduct(expected.clientId());
         if (!current.mapping().equals(expected)) throw new BusinessException(ErrorCode.INVALID_CREDENTIALS);
         return current;
     }

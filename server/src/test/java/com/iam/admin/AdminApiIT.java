@@ -1033,12 +1033,13 @@ class AdminApiIT extends ContainerIntegrationTest {
                 {"client_name":"report-web","product_id":"%s","client_type":"WEB",
                  "redirect_uris":["https://example.org/callback"]}
                 """.formatted(product);
-        for (String forbidden : List.of("client_id", "client_secret")) {
+        for (String forbidden : List.of("client_id", "client_secret", "status")) {
             mvc.perform(post(base).header("Authorization", platform).contentType("application/json")
                     .content(web.replace("{", "{\"" + forbidden + "\":null,"))).andExpect(status().isBadRequest());
         }
         mvc.perform(post(base).header("Authorization", platform).contentType("application/json").content(web))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.client.client_id").isString())
+                .andExpect(jsonPath("$.client.status").doesNotHaveJsonPath())
                 .andExpect(jsonPath("$.client_secret").isNotEmpty());
         String id = jdbc.queryForObject("SELECT client_id FROM oauth2_registered_client WHERE client_name='report-web'",
                 String.class);
@@ -1047,11 +1048,16 @@ class AdminApiIT extends ContainerIntegrationTest {
                 .content("{\"redirect_uris\":[\"https://example.org/new\"]}")).andExpect(status().isNoContent());
         mvc.perform(post(path + "/rotate-secret").header("Authorization", platform)).andExpect(status().isOk())
                 .andExpect(jsonPath("$.client_secret").isNotEmpty());
-        mvc.perform(put(path + "/status").header("Authorization", platform).contentType("application/json")
-                .content("{\"status\":\"DISABLED\"}")).andExpect(status().isNoContent());
+        for (String client : List.of(id, "iam-admin-web")) {
+            mvc.perform(put(base + "/" + client + "/status").header("Authorization", platform)
+                            .contentType("application/json").content("{\"status\":\"DISABLED\"}"))
+                    .andExpect(status().isNotFound());
+        }
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM iam_audit_log WHERE actor_id=? AND action='CLIENT_STATUS'",
+                Integer.class, actor)).isZero();
         mvc.perform(get(base).header("Authorization", platform).param("keyword", "report-web"))
                 .andExpect(jsonPath("$.items[0].client_id").value(id))
-                .andExpect(jsonPath("$.items[0].status").value("DISABLED"))
+                .andExpect(jsonPath("$.items[0].status").doesNotHaveJsonPath())
                 .andExpect(jsonPath("$.items[0].redirect_uris[0]").value("https://example.org/new"))
                 .andExpect(jsonPath("$.items[0].client_secret").doesNotHaveJsonPath());
         String mini = """
@@ -1059,7 +1065,10 @@ class AdminApiIT extends ContainerIntegrationTest {
                  "wechat_app_id":"wx123","wechat_app_secret_ref":"WECHAT_REPORT_APP_SECRET"}
                 """.formatted(product);
         mvc.perform(post(base).header("Authorization", platform).contentType("application/json").content(mini))
-                .andExpect(status().isOk()).andExpect(jsonPath("$.client_secret").doesNotHaveJsonPath());
+                .andExpect(status().isOk()).andExpect(jsonPath("$.client_secret").doesNotHaveJsonPath())
+                .andExpect(jsonPath("$.client.status").doesNotHaveJsonPath());
+        mvc.perform(get(base).header("Authorization", platform))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.items[*].status").doesNotHaveJsonPath());
     }
 
     @Test

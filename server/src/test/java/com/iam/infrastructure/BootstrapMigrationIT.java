@@ -68,7 +68,24 @@ class BootstrapMigrationIT extends ContainerIntegrationTest {
         assertThat(client.getTokenSettings().isReuseRefreshTokens()).isFalse();
         assertThat(jdbc.queryForMap("SELECT * FROM iam_client_metadata"))
                 .containsEntry("registered_client_id", client.getId()).containsEntry("product_id", null)
-                .containsEntry("client_type", "WEB").containsEntry("status", "ACTIVE");
+                .containsEntry("client_type", "WEB").doesNotContainKey("status");
+    }
+
+    @Test
+    void upgradingFromV6OnlyDropsClientStatus(@Autowired DataSource source, @Autowired BootstrapMigration bootstrap) {
+        String schema = "client_upgrade";
+        Flyway.configure().dataSource(source).schemas(schema).callbacks(bootstrap).target("6").load().migrate();
+        String metadata = "SELECT * FROM client_upgrade.iam_client_metadata";
+        var previous = jdbc.queryForMap(metadata);
+        assertThat(previous.remove("status")).isEqualTo("ACTIVE");
+        String registration = "SELECT * FROM client_upgrade.oauth2_registered_client WHERE client_id='iam-admin-web'";
+        var admin = jdbc.queryForMap(registration);
+
+        var upgrade = Flyway.configure().dataSource(source).schemas(schema).target("7").load();
+        assertThat(upgrade.migrate().migrationsExecuted).isOne();
+        assertThat(jdbc.queryForMap(metadata)).isEqualTo(previous);
+        assertThat(jdbc.queryForMap(registration)).isEqualTo(admin);
+        assertThat(upgrade.migrate().migrationsExecuted).isZero();
     }
 
     @Test

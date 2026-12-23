@@ -33,12 +33,12 @@ class ClientRegistration(unittest.TestCase):
     def body(self, message):
         return self.validator(message["content"]["application/json"]["schema"])
 
-    def test_registration_rejects_caller_credentials(self):
+    def test_registration_rejects_caller_credentials_and_status(self):
         request = self.body(self.register["requestBody"])
         for payload in (WEB, MINI):
             request.validate(payload)
             for extra in ({"client_id": BUSINESS_ID}, {"client_id": ADMIN_ID},
-                          {"client_id": ".."}, {"client_secret": SECRET}):
+                          {"client_id": ".."}, {"client_secret": SECRET}, {"status": "ACTIVE"}):
                 with self.subTest(kind=payload["client_type"], field=list(extra)):
                     self.assertFalse(request.is_valid({**payload, **extra}))
 
@@ -47,11 +47,12 @@ class ClientRegistration(unittest.TestCase):
         web = {**WEB, "wechat_app_id": None, "wechat_app_secret_ref": None}
         mini = {**MINI, "redirect_uris": []}
         for fields in (web, mini):
-            client = {**fields, "status": "ACTIVE", "client_id": BUSINESS_ID}
+            client = {**fields, "client_id": BUSINESS_ID}
             payload = {"client": client}
             if fields is web:
                 payload["client_secret"] = SECRET
             response.validate(payload)
+            self.assertFalse(response.is_valid({**payload, "client": {**client, "status": "ACTIVE"}}))
             self.assertEqual(response.is_valid({"client": client}), fields is mini)
             self.assertEqual(response.is_valid({"client": client, "client_secret": SECRET}), fields is web)
             for invalid in (ADMIN_ID, "form-web", BUSINESS_ID.replace("4d56", "1d56"),
@@ -69,7 +70,7 @@ class ClientRegistration(unittest.TestCase):
             ([callback, "https://example.org/other"], True),
         ):
             web = {
-                **WEB, "client_id": BUSINESS_ID, "status": "ACTIVE", "redirect_uris": uris,
+                **WEB, "client_id": BUSINESS_ID, "redirect_uris": uris,
                 "wechat_app_id": None, "wechat_app_secret_ref": None,
             }
             with self.subTest(response="registration", uris=uris):
@@ -83,7 +84,7 @@ class ClientRegistration(unittest.TestCase):
 
     def test_web_client_list_product_binding(self):
         response = self.body(self.paths["/api/admin/clients"]["get"]["responses"]["200"])
-        web = {**WEB, "status": "ACTIVE", "wechat_app_id": None, "wechat_app_secret_ref": None}
+        web = {**WEB, "wechat_app_id": None, "wechat_app_secret_ref": None}
         for client_id, product_id, expected in (
             (ADMIN_ID, None, True),
             (ADMIN_ID, COMMON["product_id"], False),
@@ -95,10 +96,30 @@ class ClientRegistration(unittest.TestCase):
                 payload = {"items": [client], "page": 1, "size": 1, "total": 1}
                 self.assertEqual(response.is_valid(payload), expected)
 
+    def test_client_list_excludes_status_for_all_client_types(self):
+        listing = self.body(self.paths["/api/admin/clients"]["get"]["responses"]["200"])
+        web = {**WEB, "client_id": BUSINESS_ID, "wechat_app_id": None, "wechat_app_secret_ref": None}
+        admin = {**web, "client_id": ADMIN_ID, "product_id": None}
+        mini = {**MINI, "client_id": BUSINESS_ID, "redirect_uris": []}
+        for client in (web, admin, mini):
+            with self.subTest(client_id=client["client_id"], kind=client["client_type"]):
+                page = {"items": [client], "page": 1, "size": 1, "total": 1}
+                listing.validate(page)
+                self.assertFalse(listing.is_valid({**page, "items": [{**client, "status": "DISABLED"}]}))
+
+    def test_status_controls_remain_on_products_and_subscriptions(self):
+        self.assertNotIn("/api/admin/clients/{client_id}/status", self.paths)
+        product = self.body(self.paths["/api/admin/products/{product_id}"]["patch"]["requestBody"])
+        path = "/api/admin/tenants/{tenant_id}/subscriptions/{product_id}"
+        subscription = self.body(self.paths[path]["put"]["requestBody"])
+        for status in ("ACTIVE", "DISABLED"):
+            product.validate({"status": status})
+            subscription.validate({"status": status, "starts_at": 0, "expires_at": None})
+
     def test_management_and_authorization_accept_safe_ids(self):
         prefix = "/api/admin/clients/{client_id}/"
         operations = [self.paths["/oauth2/authorize"]["get"]]
-        for suffix, method in (("status", "put"), ("configuration", "put"), ("rotate-secret", "post")):
+        for suffix, method in (("configuration", "put"), ("rotate-secret", "post")):
             operations.append(self.paths[prefix + suffix][method])
         for operation in operations:
             param = next(p for p in operation["parameters"] if p["name"] == "client_id")

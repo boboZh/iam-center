@@ -443,9 +443,8 @@ class WechatLoginIT extends WebAuthFixture {
                 """, Integer.class, SessionDigest.hash(raw))).isOne();
     }
 
-    @ParameterizedTest
-    @ValueSource(strings = {"client", "product"})
-    void replayWhileInactiveRevokesSession(String inactive) throws Exception {
+    @Test
+    void replayWhileProductDisabledRevokesSession() throws Exception {
         bound();
         tenant("MEMBER", 0);
         var initial = json.readTree(loginMini().body());
@@ -454,13 +453,11 @@ class WechatLoginIT extends WebAuthFixture {
         var rotated = refreshMini(old);
         assertThat(rotated.statusCode()).isEqualTo(200);
         var next = json.readTree(rotated.body()).get("refresh_token").asText();
-        boolean client = inactive.equals("client");
-        String update = client ? "UPDATE iam_client_metadata SET status=? WHERE wechat_app_id=?"
-                : "UPDATE iam_product SET status=? WHERE id=?";
-        Object target = client ? appId : product;
-        jdbc.update(update, "DISABLED", target);
+        jdbc.update("UPDATE iam_product SET status='DISABLED' WHERE id=?", product);
         try {
             error(refreshMini(next), 403, "ACCESS_DENIED");
+            assertThat(jdbc.queryForObject("SELECT consumed_at IS NULL FROM iam_refresh_token WHERE token_hash=?",
+                    Boolean.class, SessionDigest.hash(next))).isTrue();
             var replay = refreshMini(old);
             error(replay, 401, "REFRESH_REPLAY_DETECTED");
             assertThat(jdbc.queryForList("SELECT summary FROM iam_audit_log WHERE request_id=? AND action='REFRESH'",
@@ -468,7 +465,7 @@ class WechatLoginIT extends WebAuthFixture {
                     .containsExactly("REFRESH_REPLAY_DETECTED");
             assertThat(redis.opsForValue().get("iam:session:state:" + sid)).contains("REVOKED");
         } finally {
-            jdbc.update(update, "ACTIVE", target);
+            jdbc.update("UPDATE iam_product SET status='ACTIVE' WHERE id=?", product);
         }
         error(refreshMini(next), 401, "SESSION_REVOKED");
     }
@@ -481,10 +478,78 @@ class WechatLoginIT extends WebAuthFixture {
         error(send("refresh", Map.of("client_id", web.getClientId(), "refresh_token", raw)), 403, "ACCESS_DENIED");
         error(send("refresh", Map.of("client_id", clientId, "refresh_token", raw, "tenant_id", tenant)), 400, "INVALID_REQUEST");
         error(refreshMini(businessSession(tenant).refreshToken().getTokenValue()), 401, "INVALID_TOKEN");
-        jdbc.update("UPDATE iam_client_metadata SET status='DISABLED' WHERE wechat_app_id=?", appId);
-        error(refreshMini(raw), 403, "ACCESS_DENIED");
-        jdbc.update("UPDATE iam_client_metadata SET status='ACTIVE' WHERE wechat_app_id=?", appId);
         assertThat(refreshMini(raw).statusCode()).isEqualTo(200);
+    }
+
+    private void changeAvailability(String admin, UUID subscriptionTenant, String status) throws Exception {
+        boolean global = subscriptionTenant == null;
+        String path = global ? "/api/admin/products/" + product
+                : "/api/admin/tenants/" + subscriptionTenant + "/subscriptions/" + product;
+        var body = json.createObjectNode().put("status", status);
+        if (!global) body.put("starts_at", clock.instant().minusSeconds(30).getEpochSecond()).putNull("expires_at");
+        var request = HttpRequest.newBuilder(URI.create("http://localhost:" + port + path))
+                .header("Authorization", "Bearer " + admin).header("Content-Type", "application/json")
+                .method(global ? "PATCH" : "PUT", HttpRequest.BodyPublishers.ofString(json.writeValueAsString(body)))
+                .build();
+        var result = http.send(request, HttpResponse.BodyHandlers.ofString());
+        assertThat(result.statusCode()).as(result.body()).isEqualTo(global ? 204 : 200);
+    }
+
+    @ParameterizedTest(name = "Web and mini share availability, global product change = {0}")
+    @ValueSource(booleans = {true, false})
+    void productAndSubscriptionChangesInvalidateBothClientsWithinScope(boolean global) throws Exception {
+        jdbc.update("UPDATE iam_account SET platform_role='PLATFORM_ADMIN' WHERE account_id=?", account);
+        String admin = adminToken(null);
+        bound();
+        var first = tenant("MEMBER", 0);
+        var second = tenant("MEMBER", 1);
+        var mini = json.readTree(loginMini().body());
+        assertThat(mini.path("tenant_id").asText()).isEqualTo(first.toString());
+        String miniAccess = mini.get("access_token").asText();
+        var webTokens = businessSession(first);
+        String webAccess = webTokens.accessToken().getTokenValue();
+        String otherAccess = businessSession(second).accessToken().getTokenValue();
+        assertThat(get("/api/iam/me", webAccess, null).statusCode()).isEqualTo(200);
+        assertThat(get("/api/iam/me", miniAccess, null).statusCode()).isEqualTo(200);
+
+        UUID subscriptionTenant = global ? null : first;
+        changeAvailability(admin, subscriptionTenant, "DISABLED");
+        try {
+            assertThat(get("/api/iam/me", admin, null).statusCode()).isEqualTo(200);
+            assertThat(get("/api/iam/me", webAccess, null).statusCode()).isEqualTo(401);
+            assertThat(get("/api/iam/me", miniAccess, null).statusCode()).isEqualTo(401);
+            assertThat(get("/api/iam/me", otherAccess, null).statusCode()).isEqualTo(global ? 401 : 200);
+            if (global) {
+                error(loginMini(), 403, "ACCESS_DENIED");
+            } else {
+                var fallback = loginMini();
+                assertThat(fallback.statusCode()).isEqualTo(200);
+                assertThat(json.readTree(fallback.body()).path("tenant_id").asText()).isEqualTo(second.toString());
+                assertThat(switchTenant(otherAccess, first).statusCode()).isEqualTo(403);
+            }
+        } finally {
+            changeAvailability(admin, subscriptionTenant, "ACTIVE");
+        }
+
+        assertThat(get("/api/iam/me", webAccess, null).statusCode()).isEqualTo(401);
+        assertThat(get("/api/iam/me", miniAccess, null).statusCode()).isEqualTo(401);
+        error(refreshMini(mini.get("refresh_token").asText()), 401, "SESSION_REVOKED");
+        var webRefresh = token(Map.of("grant_type", "refresh_token",
+                "refresh_token", webTokens.refreshToken().getTokenValue()), clientSecret);
+        assertThat(webRefresh.statusCode()).isEqualTo(400);
+        assertThat(webRefresh.body()).contains("invalid_grant", "SESSION_REVOKED");
+        String newWebAccess = businessSession(first).accessToken().getTokenValue();
+        assertThat(get("/api/iam/me", newWebAccess, null).statusCode()).isEqualTo(200);
+        var login = loginMini();
+        assertThat(login.statusCode()).isEqualTo(200);
+        var fresh = json.readTree(login.body());
+        if (global) {
+            assertThat(fresh.path("tenant_id").asText()).isEqualTo(first.toString());
+        } else {
+            // 停订期间小程序已自动进入第二个租户，恢复后可以切回第一个租户。
+            assertThat(fresh.path("tenant_id").asText()).isEqualTo(second.toString());
+            assertThat(switchTenant(fresh.get("access_token").asText(), first).statusCode()).isEqualTo(200);
+        }
     }
 
     @Test

@@ -64,7 +64,8 @@ final class WechatController {
     ResponseEntity<BusinessTokens> refresh(ServletWebRequest web) throws HttpMediaTypeNotAcceptableException {
         return execute(web, Set.of("client_id", "refresh_token"), body -> {
             var client = registrations.registered(body.get("client_id").textValue());
-            var issued = sessions.refreshMini(body.get("refresh_token").textValue(), client.registration(), client.active());
+            var issued = sessions.refreshMini(body.get("refresh_token").textValue(),
+                    client.registration(), client.productActive());
             return BusinessTokens.response(issued, false);
         });
     }

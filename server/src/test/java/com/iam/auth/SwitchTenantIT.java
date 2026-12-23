@@ -180,7 +180,7 @@ class SwitchTenantIT extends WebAuthFixture {
                 json.writeValueAsString(Map.of("target_tenant_id", "1-1-1-1-1"))}) {
             assertThat(bearerPost(path, at, body).statusCode()).isEqualTo(400);
         }
-        jdbc.update("UPDATE iam_client_metadata SET status='DISABLED' WHERE registered_client_id=?", web.getId());
+        jdbc.update("UPDATE iam_product SET status='DISABLED' WHERE id=?", product);
         assertThat(switchTenant(at, target).statusCode()).isEqualTo(401);
         assertThat(jdbc.queryForObject("SELECT count(*) FROM iam_recent_tenant WHERE account_id=?", Integer.class, account)).isZero();
     }

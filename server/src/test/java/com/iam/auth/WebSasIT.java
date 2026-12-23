@@ -526,6 +526,19 @@ class WebSasIT extends WebAuthFixture {
     }
 
     @Test
+    void disabledProductBlocksNewAuthorizationAndPendingCodeExchange() throws Exception {
+        tenant("MEMBER", 0);
+        String cookie = portal.create(account, 1).cookie();
+        String code = code(params(), cookie);
+        jdbc.update("UPDATE iam_product SET status='DISABLED' WHERE id=?", product);
+        assertThat(authorize(params(), cookie).statusCode()).isEqualTo(403);
+        var rejected = token(grant(code, verifier), clientSecret);
+        assertThat(rejected.statusCode()).as(rejected.body()).isEqualTo(400);
+        assertThat(json.readTree(rejected.body()).path("error").asText()).isEqualTo("unauthorized_client");
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM iam_refresh_session WHERE account_id=?", Integer.class, account)).isZero();
+    }
+
+    @Test
     void revokedMembershipAfterAuthorizationCannotExchangeOrWritePreference() throws Exception {
         var tenant = tenant("MEMBER", 0);
         String code = code(params(), portal.create(account, 1).cookie());

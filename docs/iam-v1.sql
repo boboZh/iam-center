@@ -179,14 +179,13 @@ CREATE TABLE iam_client_metadata (
     registered_client_id varchar(100) PRIMARY KEY REFERENCES oauth2_registered_client(id),
     product_id uuid REFERENCES iam_product,
     client_type text NOT NULL CHECK (client_type IN ('WEB','WECHAT_MINI')),
-    status iam_status NOT NULL DEFAULT 'ACTIVE',
     wechat_app_id text,
     wechat_app_secret_ref text,
     CHECK (CASE WHEN client_type='WEB' THEN wechat_app_id IS NULL AND wechat_app_secret_ref IS NULL
            ELSE product_id IS NOT NULL AND (wechat_app_id ~ '[^[:space:]]') IS TRUE
                 AND (wechat_app_secret_ref ~ '[^[:space:]]') IS TRUE END)
 );
--- 仅 iam-admin-web 允许 product_id 为空，注册服务校验。client_id 为 OAuth 公开标识。
+-- 仅 iam-admin-web 允许 product_id 为空，注册服务校验。业务端按产品和租户订阅控制可用性。client_id 为 OAuth 公开标识。
 CREATE INDEX client_product ON iam_client_metadata(product_id);
 CREATE TABLE iam_refresh_session (
     session_id uuid PRIMARY KEY,

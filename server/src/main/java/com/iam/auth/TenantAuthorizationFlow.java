@@ -59,7 +59,7 @@ final class TenantAuthorizationFlow {
         var products = jdbc.query("""
                 SELECT cm.product_id,p.product_code FROM iam_client_metadata cm
                 LEFT JOIN iam_product p ON p.id=cm.product_id
-                WHERE cm.registered_client_id=? AND cm.client_type='WEB' AND cm.status='ACTIVE'
+                WHERE cm.registered_client_id=? AND cm.client_type='WEB'
                   AND (cm.product_id IS NULL OR p.status='ACTIVE')
                 """, (row, i) -> new Object[]{row.getObject(1, UUID.class), row.getString(2)}, registered.getId());
         if (products.size() != 1) throw new BusinessException(ErrorCode.ACCESS_DENIED);

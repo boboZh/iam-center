@@ -78,12 +78,12 @@ final class SasAuthorizationStore implements OAuth2AuthorizationService {
     }
 
     private void saveCode(OAuth2Authorization authorization, Context context, String device) {
-        // 与兑换入口保持相同锁序。管理端可在等待状态锁时撤下回调地址或停用客户端。
+        // 与兑换入口保持相同锁序。等待状态锁期间管理端可能已撤下回调地址。
         var client = context.client();
         var locked = jdbc.queryForList("""
                 SELECT c.id FROM oauth2_registered_client c
                 JOIN iam_client_metadata m ON m.registered_client_id=c.id
-                WHERE c.id=? AND m.status='ACTIVE' AND m.client_type='WEB' FOR SHARE OF c,m
+                WHERE c.id=? AND m.client_type='WEB' FOR SHARE OF c,m
                 """, String.class, client.registration().getId());
         if (locked.size() != 1) throw new BusinessException(ErrorCode.ACCESS_DENIED);
         OAuth2AuthorizationRequest original = authorization.getAttribute(OAuth2AuthorizationRequest.class.getName());

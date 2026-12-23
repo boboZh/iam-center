@@ -65,7 +65,7 @@ final class SessionAuthority {
                 LEFT JOIN iam_product p ON p.id=cm.product_id
                 LEFT JOIN iam_tenant_subscription e ON e.product_id=p.id AND e.tenant_id=s.tenant_id
                 WHERE s.session_id=? AND c.client_id=?
-                  AND s.status='ACTIVE' AND cm.status='ACTIVE' AND a.status='ACTIVE'
+                  AND s.status='ACTIVE' AND a.status='ACTIVE'
                   AND s.account_token_version=a.account_token_version
                   AND (s.tenant_id IS NULL OR (
                        t.status='ACTIVE' AND t.tenant_version=s.tenant_version AND m.status='ACTIVE'

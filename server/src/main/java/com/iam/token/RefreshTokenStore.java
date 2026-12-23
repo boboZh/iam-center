@@ -258,9 +258,9 @@ public final class RefreshTokenStore {
         return rotate(raw, client, "WECHAT_MINI");
     }
 
-    /** 入口已发现登记停用时，只处理归属匹配的重放。正常轮换仍按锁内实时状态复核。 */
-    public Tokens refreshMini(String raw, RegisteredClient client, boolean registrationActive) {
-        return rotate(raw, client, "WECHAT_MINI", registrationActive);
+    /** 小程序入口发现产品停用时仍处理归属匹配的重放。正常轮换在锁内复核实时授权。 */
+    public Tokens refreshMini(String raw, RegisteredClient client, boolean productActive) {
+        return rotate(raw, client, "WECHAT_MINI", productActive);
     }
 
     private record Owner(UUID sid, UUID account, UUID tenant, String audience) {}
@@ -282,7 +282,7 @@ public final class RefreshTokenStore {
         return rotate(raw, client, type, true);
     }
 
-    private Tokens rotate(String raw, RegisteredClient client, String type, boolean registrationActive) {
+    private Tokens rotate(String raw, RegisteredClient client, String type, boolean productActive) {
         AuthStateTransactions.requireOutsideTransaction();
         String digest = SessionDigest.hash(raw);
         // 锁外查询只定位锁集合。不能据此决定是否允许刷新。
@@ -298,7 +298,7 @@ public final class RefreshTokenStore {
             throw auditedRejection(ErrorCode.AUTH_STATE_UNAVAILABLE);
         }
         if (owners.isEmpty()) {
-            throw auditedRejection(registrationActive ? ErrorCode.INVALID_TOKEN : ErrorCode.ACCESS_DENIED);
+            throw auditedRejection(productActive ? ErrorCode.INVALID_TOKEN : ErrorCode.ACCESS_DENIED);
         }
         var owner = owners.getFirst();
         return audit.execute(owner.account(), owner.tenant(), "REFRESH", owner.sid().toString(), () -> {
@@ -306,7 +306,7 @@ public final class RefreshTokenStore {
             Tokens result;
             try {
                 result = transactions.executeWithResult(locks,
-                        ordered -> rotateLocked(owner, digest, client, type, registrationActive));
+                        ordered -> rotateLocked(owner, digest, client, type, productActive));
             } catch (OAuth2AuthenticationException rejected) {
                 throw new BusinessException(ErrorCode.SESSION_REVOKED);
             }
@@ -319,7 +319,7 @@ public final class RefreshTokenStore {
         });
     }
 
-    private Tokens rotateLocked(Owner owner, String digest, RegisteredClient client, String type, boolean registrationActive) {
+    private Tokens rotateLocked(Owner owner, String digest, RegisteredClient client, String type, boolean productActive) {
         UUID sid = owner.sid();
         var rows = jdbc.query("""
                 SELECT coalesce(a.username,a.phone),s.authorized_scopes,s.idle_expires_at,s.absolute_expires_at,
@@ -343,7 +343,7 @@ public final class RefreshTokenStore {
             revoke(sid, "REFRESH_REPLAY");
             return null;
         }
-        if (!registrationActive) throw new BusinessException(ErrorCode.ACCESS_DENIED);
+        if (!productActive) throw new BusinessException(ErrorCode.ACCESS_DENIED);
         lockClient(client, type);
         Instant now = clock.instant().truncatedTo(ChronoUnit.SECONDS);
         if (current.revoked() || now.isBefore(current.issued()) || !now.isBefore(current.expiry())
@@ -443,7 +443,7 @@ public final class RefreshTokenStore {
         var ids = jdbc.queryForList("""
                 SELECT c.id FROM oauth2_registered_client c
                 JOIN iam_client_metadata cm ON cm.registered_client_id=c.id
-                WHERE c.id=? AND c.client_id=? AND cm.client_type=? AND cm.status='ACTIVE'
+                WHERE c.id=? AND c.client_id=? AND cm.client_type=?
                   AND c.client_secret IS NOT DISTINCT FROM ?
                 FOR SHARE OF c,cm
                 """, String.class, client.getId(), client.getClientId(), type, client.getClientSecret());

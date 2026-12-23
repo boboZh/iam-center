@@ -81,7 +81,6 @@ final class AdminAuditRoute {
 
                 new Route(mvc.pattern(GET, clients), "CLIENT_LIST", "iam_client_metadata"),
                 new Route(mvc.pattern(POST, clients), "CLIENT_REGISTER", "iam_client_metadata"),
-                new Route(mvc.pattern(PUT, clients + "/{client}/status"), "CLIENT_STATUS", "iam_client_metadata", "client"),
                 new Route(mvc.pattern(PUT, clients + "/{client}/configuration"),
                         "CLIENT_CONFIGURE", "iam_client_metadata", "client"),
                 new Route(mvc.pattern(POST, clients + "/{client}/rotate-secret"),

@@ -45,7 +45,7 @@ final class WechatLoginService {
     Result login(String clientId, String code, String ip, String agent) {
         var source = failures.source(ip);
         failures.checkSource(source);
-        var client = registrations.active(clientId);
+        var client = registrations.requireActiveProduct(clientId);
         var mapping = client.mapping();
         String openid;
         try {

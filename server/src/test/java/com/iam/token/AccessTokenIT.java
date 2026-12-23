@@ -192,7 +192,7 @@ class AccessTokenIT extends ContainerIntegrationTest {
             "UPDATE iam_tenant_subscription SET entitlement_version=6",
             "UPDATE iam_tenant_subscription SET starts_at=now()+interval '1 day'",
             "UPDATE iam_product SET status='DISABLED'",
-            "UPDATE iam_client_metadata SET status='DISABLED'",
+            "UPDATE iam_client_metadata SET product_id=NULL WHERE product_id IS NOT NULL",
             "INSERT INTO iam_auth_state_guard SELECT 'iam:entitlement:'||tenant_id||':FORM',gen_random_uuid() FROM iam_tenant"
     })
     void refusesInvalidContextBeforeSigning(String update) {

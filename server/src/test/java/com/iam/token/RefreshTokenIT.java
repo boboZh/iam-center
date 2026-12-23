@@ -341,7 +341,7 @@ class RefreshTokenIT extends SessionFixture {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"account", "tenant", "membership", "subscription", "guard", "client", "expiry", "role"})
+    @ValueSource(strings = {"account", "tenant", "membership", "subscription", "guard", "product", "secret", "expiry", "role"})
     void staleAuthorityCannotConsumeOrExtend(String change) {
         String kind = change.equals("role") ? "tenant" : "WEB";
         var before = create(kind).refreshToken();
@@ -353,7 +353,8 @@ class RefreshTokenIT extends SessionFixture {
             case "subscription" -> jdbc.update("UPDATE iam_tenant_subscription SET entitlement_version=6 WHERE tenant_id=?", tenant);
             case "guard" -> jdbc.update("INSERT INTO iam_auth_state_guard(state_key,operation_id) VALUES (?,gen_random_uuid())",
                     "iam:entitlement:" + tenant + ":FORM");
-            case "client" -> jdbc.update("UPDATE iam_client_metadata SET status='DISABLED' WHERE registered_client_id=?", web.getId());
+            case "product" -> jdbc.update("UPDATE iam_product SET status='DISABLED' WHERE product_code='FORM'");
+            case "secret" -> jdbc.update("UPDATE oauth2_registered_client SET client_secret='rotated' WHERE id=?", web.getId());
             case "expiry" -> jdbc.update("UPDATE iam_tenant_subscription SET expires_at=? WHERE tenant_id=?",
                     Timestamp.from(clock.instant()), tenant);
             case "role" -> jdbc.update("UPDATE iam_account_tenant SET iam_role='MEMBER' WHERE tenant_id=?", tenant);

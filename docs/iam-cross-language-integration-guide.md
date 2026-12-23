@@ -1,10 +1,11 @@
 # IAM 跨语言接入规范 · V1.0.0
 
-2026-12-17 初版，2026-12-18 修订。适用于 IAM、Web BFF、小程序和业务资源服务器。HTTP 字段和鉴权方式见 [OpenAPI](openapi-v1.yaml)，PostgreSQL 基线见 [物理 DDL](iam-v1.sql)。时间均为 UTC Unix **秒**，禁止毫秒、浮点和数字字符串。UUID 使用小写带连字符形式。接口仅经 HTTPS，JSON 使用 UTF-8。成功直接返回定义的对象、数组或 204，失败返回稳定的 `code`、脱敏 `message` 和 `request_id`，OAuth 端点按下文处理。
+2026-12-17 初版，2026-12-23 修订。适用于 IAM、Web BFF、小程序和业务资源服务器。HTTP 字段和鉴权方式见 [OpenAPI](openapi-v1.yaml)，PostgreSQL 基线见 [物理 DDL](iam-v1.sql)。时间均为 UTC Unix **秒**，禁止毫秒、浮点和数字字符串。UUID 使用小写带连字符形式。接口仅经 HTTPS，JSON 使用 UTF-8。成功直接返回定义的对象、数组或 204，失败返回稳定的 `code`、脱敏 `message` 和 `request_id`，OAuth 端点按下文处理。
 
 ## 1. 接入决策与信任边界
 
-- SAS 负责 OIDC、一次性授权码与 PKCE。授权上下文持久化到 SAS 表，多实例共享。独立 RT 存储在同一事务中完成消费与轮换，SAS 不得落原始 RT。客户端通过注册行主键关联元数据，服务端从产品外键解析受众。仅管理客户端 `iam-admin-web` 不绑定业务产品。
+- SAS 负责 OIDC、一次性授权码与 PKCE。授权上下文持久化到 SAS 表，多实例共享。独立 RT 存储在同一事务中完成消费与轮换，SAS 不得落原始 RT。客户端通过注册行主键关联元数据，服务端从产品外键解析受众。仅管理客户端 `iam-admin-web` 不绑定业务产品，平台和租户管理按原角色规则授权。
+- Web 和小程序分别登记，共用同一产品的启用状态和目标租户的订阅。停用产品影响所有租户，停用订阅仅影响该租户的该产品。客户端无独立启停。接入方须移除客户端启停调用以及对登记和列表中 `Client.status` 的依赖，继续校验 `client_id` 和 `client_type`。
 - Web 采用同源 BFF 机密客户端，浏览器只持本域会话标识。小程序使用独立客户端和微信临时代码，不持 AppSecret。业务后端本地验签并查询授权状态，IAM 不接收门店、岗位或菜单权限。各语言独立实现，按第 7 节验收。
 - 内部服务使用 mTLS 和来源白名单。IAM 验证证书链、有效期和登记的服务身份，从证书身份映射唯一产品。网关终止 mTLS 时仅接受可信网关注入的已验证身份，剥离外来同名头。外网不发布内部路径。服务身份、BFF 客户端凭证、用户 AT 和 Redis ACL 凭证不可互换。
 - V1 建号、加成员和手机号登录接受大陆 11 位数字，允许可选的 `+86` 前缀及号码前后、数字间的空白。IAM 先去空白和前缀，再校验 11 位数字，查重、匹配和存储使用相同标准值。用户名去首尾空白、转小写，禁纯 11 位数字。敏感响应使用 `Cache-Control: no-store`。密码、完整 Token、授权码、Cookie、微信凭证和密钥禁止进入日志或审计。
@@ -22,7 +23,7 @@
 
 BFF（Backend for Frontend）是服务于对应 Web 页面的后端。智能填报使用自己的 NestJS 后端，管理站点使用 `iam-admin-web`。BFF 保管客户端密钥和用户令牌，浏览器使用本站会话 Cookie。
 
-1. BFF 的 `/auth/login` 创建服务端一次性事务，保存随机 state、nonce、code_verifier 和本站回跳位置。向 `/oauth2/authorize` 发送 `response_type=code`、注册的完整回调 URI 和 `code_challenge=BASE64URL(SHA256(ASCII(code_verifier)))`，去掉填充，仅 S256。业务请求 scope 为 `openid`，管理端为 `openid platform` 或 `openid tenant`，不可混用。管理 scope 只表达入口，IAM 另查角色。
+1. BFF 的 `/auth/login` 创建服务端一次性事务，保存随机 state、nonce、code_verifier 和本站回跳位置。向 `/oauth2/authorize` 发送 `response_type=code`、注册的完整回调 URI 和 `code_challenge=BASE64URL(SHA256(ASCII(code_verifier)))`，去掉填充，仅 S256。业务请求 scope 为 `openid`，管理端为 `openid platform` 或 `openid tenant`，不可混用。管理 scope 只表达入口，IAM 另查角色。业务授权、SSO 复用、签码和兑换均须复核登记、关联产品启用状态和适用的租户授权。
 2. Portal 页面建立预会话并注入 CSRF token，服务端保存原授权请求。业务只接受手机号，管理接受用户名或手机号。登录返回 `next`。CONTINUE 恢复原请求，CHANGE_PASSWORD 仅允许本人凭旧密码改密，CONFIRM_TENANT 仅用于多候选租户管理。确认提交 tenant_id 并重新查权。完成前不签发授权码。回调 URI 非精确匹配时本地拒绝，禁止向其跳转。
 3. BFF `/auth/callback` 校验并消费 state，以 HTTP Basic 和表单向 `/oauth2/token` 提交 code、原 redirect_uri 和 verifier。授权码兑换成功必须带 ID Token。BFF 校验其签名、iss、客户端受众、exp 和 sub，并把其中的 nonce 与第 1 步为本次登录保存的随机值比对。ID Token 缺失、nonce 缺失或不一致时不得建立登录会话。ID Token 不得用于 API。令牌只存服务端。管理站点用同样机制，路由前缀 `/bff/admin/`。
 4. Portal Cookie 为 `__Host-iam`，各 BFF 使用独立本域 Cookie。均设 HttpOnly、Secure、SameSite=Lax、Path=/，不设 Domain，认证后轮换标识。所有基于 Cookie 的写操作含登录和退出校验 Origin 和会话绑定的 `X-CSRF-Token`，失败返回 403。SSO 空闲 8h、绝对 24h，复用时复核账号版本和状态。
@@ -42,16 +43,18 @@ BFF（Backend for Frontend）是服务于对应 Web 页面的后端。智能填�
 
 ### 微信与业务租户
 
-- `POST /api/auth/wechat/login` 仅提交 client_id 与 wx.login 的 code。校验启用的 WECHAT_MINI 注册和产品，按服务端密钥引用换取 openid。按 (WECHAT_MINI, app_id, openid) 查绑定，忽略 unionid。未绑定返回 409 UNBOUND_EXTERNAL_IDENTITY，含 binding_ticket 和 expires_in=300。Redis 私有记录绑定 client_id、product_code、app_id、openid。
+- `POST /api/auth/wechat/login` 仅提交 client_id 与 wx.login 的 code。确认登记类型为 WECHAT_MINI、关联产品为 FORM 且产品已启用，按服务端密钥引用换取 openid。按 (WECHAT_MINI, app_id, openid) 查绑定，忽略 unionid。未绑定返回 409 UNBOUND_EXTERNAL_IDENTITY，含 binding_ticket 和 expires_in=300。Redis 私有记录绑定 client_id、product_code、app_id、openid。
 - `POST /api/auth/wechat/bind` 只接收 binding_ticket 和 phone_code。原子消费一次，凭证失效或映射变化要求重新登录。服务端调用 getPhoneNumber，匹配已有 PERSONAL，未找到返回 403 ACCESS_DENIED 并提示联系管理员。同小程序内任一方向冲突返回 409 IDENTITY_CONFLICT。拒绝客户端传入明文手机号、openid 或 unionid。首次绑定和再次登录签发前复核注册与授权。微信不承担强制改密。
 - 业务 Web 和微信排除专用账号。按产品筛选启用租户、ACTIVE 且未移除的本人关系和当前有效订阅。0 个返回 403 NO_AVAILABLE_TENANT，1 个自动进入，多个优先上次有效租户，否则按 joined_at、tenant_id 升序取首个。历史选择失效时返回 tenant_fallback=true 提示，首次为 false。业务签发结果含 tenant_id 与 tenant_fallback。仅成功登录和切换更新 (account_id, product_id) 偏好，同产品跨端共享。刷新不更新。业务不发选租户凭证。
 - 个人信息页标明当前租户。打开切换入口时重新请求 `GET /api/iam/me`，Web 经 BFF 代理。IAM 按已验证会话中的账号和产品重查上述候选，不读取业务本地权限。仅多个候选时允许选择，切换前提醒未保存修改。列表仅供展示。
-- BFF `/auth/switch-tenant` 转发 AT 与唯一字段 target_tenant_id。IAM 从原会话取账号、客户端和产品，重新校验来源和目标。目标无权返回 403，原会话和偏好不变。成功签发独立 sid 和双 Token，沿用原绝对期限，原 sid 可独立刷新和退出。BFF 成功后原子切换并递增上下文版本，旧标签写入携带的版本不符时拒绝并提示重载。清空旧租户缓存，重载档案、角色和数据。
+- BFF `/auth/switch-tenant` 转发 AT 与唯一字段 target_tenant_id。IAM 从原会话取账号、客户端和产品，复核客户端登记、产品启用状态及来源和目标的租户授权。目标无权返回 403，原会话和偏好不变。成功签发独立 sid 和双 Token，沿用原绝对期限，原 sid 可独立刷新和退出。BFF 成功后原子切换并递增上下文版本，旧标签写入携带的版本不符时拒绝并提示重载。清空旧租户缓存，重载档案、角色和数据。
 - `tenant_fallback` 仅用于提示上次租户已不可用、系统自动改选了其他租户。首次登录、沿用有效偏好、刷新和主动切换均为 false。本地业务无权限不触发 IAM 回退。业务数据接口返回 `403 LOCAL_USER_NOT_AUTHORIZED`，页面显示无业务数据的空状态，保留个人信息、切换与退出入口。
 
 ### 刷新
 
-Web BFF 的 `/auth/refresh` 使用 Basic 和 refresh_token grant，小程序用 `/api/auth/refresh`，本地安全存储双 Token。每 sid 同时只允许一次刷新，多实例 BFF 共享锁并复读最新结果。RT 使用 256 位随机值，仅存 SHA-256 小写十六进制哈希。默认空闲 7 天，绝对 30 天。按 state_key 排序加锁，事务内检查客户端、guard、期限、角色、所有适用状态和创建时版本快照，再消费旧 RT 并插入新哈希。空闲截止不超过绝对期限，快照不更新。保留历史哈希至会话终态。检测重放独立提交整条 sid 撤销并发布，再报错。结果不明时禁止盲重发原 RT。
+Web BFF 的 `/auth/refresh` 使用 Basic 和 refresh_token grant，小程序用 `/api/auth/refresh`，本地安全存储双 Token。每 sid 同时只允许一次刷新，多实例 BFF 共享锁并复读最新结果。RT 使用 256 位随机值，仅存 SHA-256 小写十六进制哈希。默认空闲 7 天，绝对 30 天。保留历史哈希至会话终态。结果不明时禁止盲重发原 RT。
+
+IAM 按 state_key 排序加锁，先复核客户端登记、类型和 RT 归属。已消费的 RT 即使在产品停用期间也触发重放撤销，独立提交整条 sid 撤销并发布后再报错。小程序在产品停用期间提交未消费的 RT，返回 403 ACCESS_DENIED 且不消费。正常轮换须复核 guard、期限、角色、业务产品和订阅、其他适用状态及创建时版本快照，通过后才消费旧 RT 并插入新哈希。空闲截止不超过绝对期限，快照不更新。
 
 ### Web 兑换与刷新成功响应
 
@@ -92,7 +95,7 @@ Web BFF 的 `/auth/refresh` 使用 Basic 和 refresh_token grant，小程序用 
 | `iam:entitlement:{T}:{P}` | entitlement | 7–30 天，仅本产品后缀 |
 | `iam:session:state:{S}` | session | ACTIVE 为绝对剩余时间加 1h，REVOKED 为绝对剩余时间与 1h 较小者，非正时清理 |
 
-前四类 BLOCKED 为独立拒绝分支，仅含 status 和 operationId，不设过期。禁止把未来生效折算为 DISABLED。产品停用时同步保护并更新相关订阅有效状态与版本。以下 JSON Schema 的每个 `$defs` 独立校验对应值，根对象校验完整回源响应。启用 UUID 格式校验。
+前四类 BLOCKED 为独立拒绝分支，仅含 status 和 operationId，不设过期。禁止把未来生效折算为 DISABLED。产品启停时同步保护并更新所有关联订阅的版本。产品停用时 entitlement 的 status 为 DISABLED，恢复后取租户原有订阅状态，仍须检查时间窗。订阅单独变更只更新该租户和产品的授权状态。以下 JSON Schema 的每个 `$defs` 独立校验对应值，根对象校验完整回源响应。启用 UUID 格式校验。
 
 ```json
 {
@@ -311,11 +314,11 @@ return UserContext(c.sub, c.tenant_id, configuredProduct, c.client_id, c.client_
 | Web 兑换与刷新响应 | 三个入口分别兑换、刷新，按第 2 节表格同时校验请求类型和入口。兑换缺 ID Token 必须拒绝，刷新有无 ID Token 均可。逐项删除必填租户字段、添加禁止字段、返回错配 scope、刷新时变更租户或标记回退，均不得建立或更新会话 |
 | AC-13 密钥 | 轮换前分别验证缺字段、JSON null、空白 kid、标识不一致、非法 n/e 和不匹配的密钥对不能激活，原密钥仍可签发。多实例轮换窗口内新旧有效令牌均通过，退役后旧钥被拒绝。JWKS 只发布公钥，逐项排查私钥参数 |
 | AC-07、AC-16 验签 | 错误算法、签名、iss、未来 nbf、缺声明、标量、空数组、多值、错误 aud 及管理 AT 访问业务均 401。业务 AT 不能访问管理接口。篡改操作者、租户和产品参数不能改变可信身份 |
-| AC-02、AC-03 产品 | T1 多产品分别验证本地权限、订阅开始前一秒拒绝、等于开始通过、等于截止拒绝和永久订阅。停用 T1 的一个订阅不影响 T2 和 T1 的其他产品 |
-| AC-04、AC-18 恢复 | 分别禁用再恢复成员、移除再添加成员、停用再恢复租户、停用再重开订阅。原 AT 不可访问、原 RT 不可刷新，重新登录可签发新凭证。局部变更不影响 T2 或无关产品 |
+| AC-02、AC-03 产品 | T1 多产品分别验证本地权限、订阅开始前一秒拒绝、等于开始通过、等于截止拒绝和永久订阅。停用 T1 的 FORM 订阅后，T1 两端均不可用，T2 和 T1 的其他产品不受影响。全局停用 FORM 后，所有租户的 Web 和小程序均无法登录、刷新或切换进入 FORM，管理端仍可登录 |
+| AC-04、AC-18 恢复 | 分别禁用再恢复成员、移除再添加成员、停用再恢复租户、停用再重开订阅、全局停用再启用产品。产品恢复时，原先停用的订阅保持停用。原 AT 不可访问、原 RT 不可刷新，重新登录可签发新凭证。局部变更不影响 T2 或无关产品 |
 | AC-05 全局停用 | 多租户、多产品、Web 与微信同时登录。全局停用时账号版本递增，全部刷新会话和 SSO 撤销。重复停用不再递增。恢复后旧 AT、RT、SSO 仍失败，新登录成功。并发刷新、切换不能保留可用的旧版本凭证 |
 | AC-05、AC-14 改密 | 自助改密、强制改密和平台重置后，全部旧 AT、RT、SSO 失效，微信绑定保留。超级管理员账号改密和重置接口均返回 403，其他管理员重置须在 Web 改密，普通成员初建和重置均不强制。仅授予角色不触发改密 |
-| AC-15、AC-21 会话 | 分别推进至 AT 过期、7 天空闲和 30 天绝对截止，校验切换不延长绝对期限。多标签刷新仅一次。持续刷新使会话有效，在最早 RT 到期后运行清理任务，须保留其哈希，重放时撤销整个 sid。单次退出不静默重登，全局退出与并发刷新、切换后所有端旧 AT、RT、SSO 均不可用 |
+| AC-15、AC-21 会话 | 分别推进至 AT 过期、7 天空闲和 30 天绝对截止，校验切换不延长绝对期限。多标签刷新仅一次。持续刷新使会话有效，在最早 RT 到期后运行清理任务，须保留其哈希，重放时撤销整个 sid。另测产品停用期间提交未消费 RT 不得轮换，重放已消费 RT 仍撤销对应 sid。单次退出不静默重登，全局退出与并发刷新、切换后所有端旧 AT、RT、SSO 均不可用 |
 | AC-14 租户编码与管理员保护 | 平台管理员手填编码，验证 ` SHjd ` 规范为 `shjd` 并预览 `shjd_admin`。非法或保留编码返回 400。编码或用户名被占用时预查返回 `available=false`，创建返回 409。并发同码只成功一次，停用不释放，更名不改码。验证租户与初始管理员原子提交或一起回滚，初次登录强制改密。专用管理员不能跨租、移除或进业务。租户管理员不能跨租管理或重置他人密码。并发撤权、禁用、移除及账号全局停用后仍须保留至少一名有效管理员 |
 | AC-16、AC-17 角色 | 平台登录无需租户，租户管理无需订阅，多候选需确认，普通成员不能进入。用同一 PERSONAL 兼任平台管理员和 A 租户管理员，在 B 仅为业务成员，确认账号不变、不可管理 B、业务权限独立。撤角色、变更版本或撤销 sid 后原管理 AT 失效 |
 | AC-08、AC-16 档案 | 检索预绑定的档案保留原有权限，未预绑定的成员首次并发登录仅建一档，默认 403，首位登录不自动提权 |

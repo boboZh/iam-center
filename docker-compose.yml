@@ -38,6 +38,36 @@ services:
       retries: 10
       start_period: 5s
 
+  swagger-ui:
+    image: swaggerapi/swagger-ui:v5.31.0
+    profiles: ["docs"]
+    ports:
+      - "127.0.0.1:8088:8080"
+    volumes:
+      - ./docs/openapi-v1.yaml:/spec/openapi-v1.yaml:ro
+    environment:
+      SWAGGER_JSON: /spec/openapi-v1.yaml
+      VALIDATOR_URL: none
+      SUPPORTED_SUBMIT_METHODS: "[]"
+      FILTER: "true"
+      DOC_EXPANSION: none
+
+  scalar:
+    image: scalarapi/api-reference@sha256:a5d306ad810f6aeb76837ac30b57973f39f675216075c94cb9c0135b5fe6cc91
+    profiles: ["docs"]
+    ports:
+      - "127.0.0.1:8089:8080"
+    volumes:
+      - ./docs/openapi-v1.yaml:/docs/openapi-v1.yaml:ro
+    environment:
+      API_REFERENCE_CONFIG: |
+        {
+          "hideTestRequestButton": true,
+          "hideClientButton": true,
+          "showDeveloperTools": "never",
+          "agent": { "disabled": true }
+        }
+
   nginx:
     image: nginx:stable-alpine
     profiles: ["gateway"]

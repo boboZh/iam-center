@@ -150,6 +150,51 @@ public class AccountAccessService {
         }
     }
 
+    /** 本人凭旧密码改密；来源验证在写保护前和提交前各执行一次。 */
+    public void changePassword(UUID id, long version, String oldPassword, String newPassword, Runnable verifySource) {
+        record Credential(String hash, AccountPasswordPolicy policy, String role, boolean mustChangePassword) {}
+        Credential original = jdbc.query("""
+                SELECT password_hash,account_type,platform_role,must_change_password FROM iam_account
+                WHERE account_id=? AND status='ACTIVE' AND account_token_version=?
+                """, (row, i) -> new Credential(row.getString("password_hash"),
+                        AccountPasswordPolicy.valueOf(row.getString("account_type")),
+                        row.getString("platform_role"), row.getBoolean("must_change_password")), id, version)
+                .stream().findFirst().orElseThrow(() -> new BusinessException(ErrorCode.SESSION_REVOKED));
+        requireEditable(original.role());
+        if (!encoder.matches(oldPassword, original.hash())) throw new BusinessException(ErrorCode.INVALID_CREDENTIALS);
+        if (original.mustChangePassword() && encoder.matches(newPassword, original.hash())) {
+            throw new BusinessException(ErrorCode.INVALID_REQUEST);
+        }
+        String hash;
+        try { hash = encoder.encode(original.policy(), newPassword); }
+        catch (IllegalArgumentException invalid) { throw new BusinessException(ErrorCode.INVALID_REQUEST); }
+        try {
+            states.change(id, () -> {
+                Target current = lockTarget(id);
+                requireEditable(current.role());
+                if (current.version() != version || current.status() != Status.ACTIVE) {
+                    throw new BusinessException(ErrorCode.SESSION_REVOKED);
+                }
+                boolean unchanged = jdbc.queryForObject("""
+                        SELECT password_hash=? AND must_change_password=? FROM iam_account WHERE account_id=?
+                        """, Boolean.class, original.hash(), original.mustChangePassword(), id);
+                if (current.policy() != original.policy() || version == 9_007_199_254_740_991L || !unchanged) {
+                    throw new BusinessException(ErrorCode.RESOURCE_CONFLICT);
+                }
+                verifySource.run();
+            }, () -> {
+                jdbc.update("""
+                        UPDATE iam_account SET password_hash=?,must_change_password=false,
+                            account_token_version=account_token_version+1,updated_at=now() WHERE account_id=?
+                        """, hash, id);
+                return revokeSessions(id, Revocation.PASSWORD_CHANGED);
+            });
+        } catch (BusinessException rejected) {
+            if (rejected.code() == ErrorCode.RESOURCE_CONFLICT) throw new BusinessException(ErrorCode.AUTH_STATE_UNAVAILABLE);
+            throw rejected;
+        }
+    }
+
     private record Target(Status status, String role, AccountPasswordPolicy policy, long version) {}
 
     private Target lockTarget(UUID id) {
@@ -296,7 +341,7 @@ public class AccountAccessService {
         }
     }
 
-    private enum Revocation { PLATFORM_ROLE_CHANGED, ACCOUNT_DISABLED, PASSWORD_RESET, LOGOUT_ALL }
+    private enum Revocation { PLATFORM_ROLE_CHANGED, ACCOUNT_DISABLED, PASSWORD_RESET, PASSWORD_CHANGED, LOGOUT_ALL }
 
     private List<String> revokeSessions(UUID id, Revocation reason) {
         boolean adminOnly = reason == Revocation.PLATFORM_ROLE_CHANGED;

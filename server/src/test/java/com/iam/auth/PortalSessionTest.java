@@ -7,6 +7,7 @@ import java.util.UUID;
 import com.iam.common.BusinessException;
 import com.iam.common.SessionDigest;
 import com.iam.identity.AccountAccessService;
+import com.iam.infrastructure.AuthStateTransactions;
 import jakarta.servlet.http.Cookie;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
@@ -44,7 +45,8 @@ class PortalSessionTest {
             "https://IAM.Test:8443/portal, https://iam.test:8443"
     })
     void matchesBrowserOriginForConfiguredIssuer(String issuer, String origin) {
-        var portal = new PortalSession(jdbc, Clock.systemUTC(), mock(AccountAccessService.class), issuer);
+        var portal = new PortalSession(jdbc, Clock.systemUTC(), mock(AccountAccessService.class),
+                mock(AuthStateTransactions.class), issuer);
         var identity = new PortalSession.Identity(UUID.randomUUID(), 1, SessionDigest.hash(cookie));
         when(jdbc.query(anyString(), ArgumentMatchers.<RowMapper<PortalSession.Identity>>any(), any(Object[].class)))
                 .thenReturn(List.of(identity));
@@ -61,7 +63,8 @@ class PortalSessionTest {
             "https://IAM.Test:443, https://IAM.Test:443"
     })
     void rejectsCrossOriginOrNonCanonicalRequestHeader(String issuer, String origin) {
-        var portal = new PortalSession(jdbc, Clock.systemUTC(), mock(AccountAccessService.class), issuer);
+        var portal = new PortalSession(jdbc, Clock.systemUTC(), mock(AccountAccessService.class),
+                mock(AuthStateTransactions.class), issuer);
         assertThatThrownBy(() -> portal.authenticate(request(origin)))
                 .isInstanceOf(BusinessException.class).hasMessage("ACCESS_DENIED");
         verifyNoInteractions(jdbc);

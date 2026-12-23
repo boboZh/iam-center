@@ -1,0 +1,44 @@
+package com.iam.auth;
+
+import java.util.Map;
+
+import com.iam.audit.SecurityAudit;
+
+import org.springframework.boot.actuate.autoconfigure.security.servlet.ManagementWebSecurityAutoConfiguration;
+import org.springframework.boot.autoconfigure.AutoConfiguration;
+import org.springframework.boot.autoconfigure.security.servlet.SecurityAutoConfiguration;
+import org.springframework.context.annotation.Bean;
+import org.springframework.core.annotation.Order;
+import org.springframework.http.HttpMethod;
+import org.springframework.security.config.annotation.web.builders.HttpSecurity;
+import org.springframework.security.config.http.SessionCreationPolicy;
+import org.springframework.security.web.SecurityFilterChain;
+import org.springframework.security.web.context.SecurityContextHolderFilter;
+import org.springframework.web.servlet.handler.HandlerMappingIntrospector;
+
+@AutoConfiguration(after = {SecurityAutoConfiguration.class, ManagementWebSecurityAutoConfiguration.class})
+public class WebLoginSecurity {
+    @Bean @Order(5)
+    SecurityFilterChain webLogin(HttpSecurity http, SecurityAudit audit, HandlerMappingIntrospector mappings) throws Exception {
+        // Portal 写操作核对 Origin 和会话绑定 CSRF，切换租户只接受 Bearer AT。
+        var actions = Map.of("/api/auth/login", "LOGIN", "/api/auth/confirm-tenant", "CONFIRM_TENANT",
+                "/api/auth/change-password", "CHANGE_PASSWORD", "/api/auth/switch-tenant", "SWITCH_TENANT");
+        String[] paths = actions.keySet().toArray(String[]::new);
+        return http.securityMatcher(paths)
+                .sessionManagement(s -> s.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
+                .addFilterBefore(new AuthFailureAudit(audit, mappings, actions), SecurityContextHolderFilter.class)
+                .csrf(c -> c.disable())
+                .authorizeHttpRequests(a -> a.requestMatchers(HttpMethod.POST, paths).permitAll().anyRequest().denyAll())
+                .build();
+    }
+
+    @Bean @Order(7)
+    SecurityFilterChain currentIdentity(HttpSecurity http) throws Exception {
+        String[] paths = {"/api/iam/me", "/api/iam/tenants/{tenant_id}/products",
+                "/api/iam/tenants/{tenant_id}/membership"};
+        return http.securityMatcher(paths)
+                .sessionManagement(s -> s.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
+                .authorizeHttpRequests(a -> a.requestMatchers(HttpMethod.GET, paths).permitAll().anyRequest().denyAll())
+                .build();
+    }
+}

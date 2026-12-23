@@ -59,11 +59,13 @@ class IamApplicationTest {
 
     @Test
     void discoveryDoesNotExposeOtherSasRoutes() throws Exception {
-        for (String path : new String[]{"/oauth2/jwks", "/oauth2/authorize", "/oauth2/token"}) {
+        for (String path : new String[]{"/oauth2/jwks"}) {
             mvc.perform(get(path)).andExpect(status().isUnauthorized());
         }
+        mvc.perform(get("/oauth2/authorize")).andExpect(status().isBadRequest());
+        mvc.perform(get("/oauth2/token")).andExpect(status().isUnauthorized());
         mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post("/oauth2/token"))
-                .andExpect(status().isForbidden());
+                .andExpect(status().isUnauthorized());
     }
 
     @Test

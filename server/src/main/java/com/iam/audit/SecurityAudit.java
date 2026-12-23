@@ -70,6 +70,11 @@ public class SecurityAudit {
         return Boolean.TRUE.equals(request.getAttribute(SecurityAudit.class.getName()));
     }
 
+    public void recordRejection(HttpServletRequest request, UUID actor, UUID tenant, String action,
+                                String target, ErrorCode reason) {
+        insert(request, actor, null, tenant, action, target, false, reason.name());
+    }
+
     public void recordService(HttpServletRequest request, String service, UUID tenant, String action,
                               String product, boolean success, ErrorCode error) {
         insert(request, null, service, tenant, action, product == null ? "iam_account_tenant" : product,

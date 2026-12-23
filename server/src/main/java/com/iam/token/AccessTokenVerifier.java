@@ -45,6 +45,14 @@ public class AccessTokenVerifier {
         return claims;
     }
 
+    /** 多入口 API 的 Bearer 验签。调用方须再核对实时会话和允许的入口。 */
+    public Claims verifyBearer(List<String> headers) {
+        if (headers.size() != 1 || !headers.getFirst().regionMatches(true, 0, "Bearer ", 0, 7)) {
+            throw invalid();
+        }
+        return verifyForAudit(headers.getFirst().substring(7));
+    }
+
     /** 管理入口需要记录已验签但越权的业务主体。调用方仍须单独检查受众和实时授权。 */
     public Claims verifyForAudit(String compact) {
         if (compact == null || issuer.isBlank()) {

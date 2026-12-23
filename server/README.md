@@ -280,10 +280,64 @@ Web 的 `RefreshTokenRotationAuthenticationProvider` 接收 SAS 已通过 Basic 
 
 BFF 以 Bearer AT 调用 `POST /api/auth/logout`，成功返回 204。该调用只撤销已验签且仍有效的当前 sid 及其 RT，提交后同步尝试发布 REVOKED，发布失败保留 Outbox。随后 BFF 清理本站会话并顶层跳转 Portal。Portal 在同源页面用 `__Host-iam`、Origin 和 `X-CSRF-Token` 调用相同接口，不携带 Authorization。仅撤销当前 SSO 并清除该 Cookie，退出页不自动发起授权。
 
-Portal 的可信来源取固定 `IAM_ISSUER` 的 HTTPS Origin，按浏览器格式使用小写主机名，省略默认端口 443，保留其他端口。服务端页面应使用 `PortalSession.csrf` 对高熵随机 Cookie 生成会话绑定的 CSRF 值并注入页面，数据库只存 Cookie 的 SHA-256 摘要。Portal 建会话与页面分别由后续登录和前端阶段接入。
+Portal 的可信来源取固定 `IAM_ISSUER` 的 HTTPS Origin，按浏览器格式使用小写主机名，省略默认端口 443，保留其他端口。服务端页面应使用 `PortalSession.csrf` 对高熵随机 Cookie 生成会话绑定的 CSRF 值并注入页面，数据库只存 Cookie 的 SHA-256 摘要。登录调用和页面注入由后续子任务接入。
 
-## 全局退出
+## Web SSO 会话基础（3.3 第 1 项）
+
+`PortalSession.create` 仅接收服务端完成认证后的账号 ID 和版本。创建独立的 32 字节随机 Cookie，数据库只保存摘要和账号版本，空闲期限 8 小时、绝对期限 24 小时。返回的 Cookie 设置 `__Host-iam`、`HttpOnly`、`Secure`、`SameSite=Lax`、`Path=/`，无 Domain；CSRF 值供后续服务端页面注入，不写入日志。
+
+`reuse` 供后续授权页读取 SSO。创建和复用均按既有账号状态键取事务锁，检查实时账号状态、版本及 guard。复用还锁定 SSO 行，再检查撤销和双期限，续期不超过原绝对截止时间。并发全局退出或改密更新版本后，旧上下文不能创建或复用 SSO。Cookie 写操作继续通过 `authenticate` 校验同源和 CSRF，退出及全局撤销沿用原实现。
+
+SSO 已接入服务端密码登录、改密门禁和 SAS 授权。`WebSasIT` 用 HTTP 客户端保存初始授权请求，读取 302 响应的 Cookie 和 CSRF 头，验证登录后继续原授权、管理租户确认和改密后重新登录。测试还覆盖授权码兑换、本人查询、业务切换、退出和下一次 SSO 登录。
+
+浏览器顶层跳转到静态 Portal 后，页面脚本无法直接读取上一跳的 302 响应头。3.5 页面接入时仍需完成同源 CSRF 注入及原授权请求恢复，联调时验证 Cookie 轮换、确认后续接、改密清 Cookie 与重新登录。现有 HTTP 测试没有覆盖静态页面、真实浏览器和外部 BFF。
+
+## Web 密码登录
+
+3.3 已提供密码登录和租户管理确认接口。请求必须携带服务端建立的短时授权预会话、同源 Origin 和会话绑定 CSRF。登录成功轮换 Cookie，并用响应头 `X-CSRF-Token` 提供新值。强制改密和待确认状态仅保存预会话，不创建 SSO。业务默认租户只作本次授权选择，最近租户在兑换成功时写入。
+
+登录失败窗口默认 300 秒，每账号 5 次、每来源 IP 60 次；通过 `iam.login.window-seconds`、`iam.login.account-failures`、`iam.login.ip-failures` 配置正整数。成功不消耗或清空失败额度。同一账号或来源 IP 的摘要主体在 5 分钟内收到 3 次 429 时输出脱敏告警，按主体在 10 分钟内合并；告警故障保留原 429。计数键使用外置 `IAM_JWK_KEK` 经带用途前缀的 HMAC 摘要，不保存登录标识或 IP 明文；多实例须使用相同配置。轮换 KEK 会使已有失败窗口的摘要失去匹配，应在运维窗口评估。
+
+登录限流默认使用连接对端。单层 Nginx 部署按[来源 IP 配置与核验步骤](../deploy/README.md#单层-nginx-的登录限流)设置 `iam.login.trusted-proxies`，白名单默认为空。登录、确认、改密与切换只接受单份 UTF-8 JSON 对象，拒绝重复字段或尾随正文。登录在轮换 Cookie 前检查是否能返回 UTF-8 JSON。
+
+## 本人改密与全局退出
+
+`POST /api/auth/change-password` 接受 AT，或 Portal SSO / 强制改密预会话与同源 CSRF。旧密码保留空白并按历史规则核验，新密码按实际账号类型校验。成功同事务更新密码、清除待改密标记、递增版本及撤销全部刷新会话、RT 和 SSO，保留微信绑定；返回 204，清理所携 Portal Cookie，要求重新登录。超级管理员禁止应用改密。默认按已认证账号限制每分钟 10 次请求。
+
+处于强制改密状态时，新密码与当前凭证相同会返回 400 INVALID_REQUEST，保留待改密标记和已有会话。普通自助改密沿用原有密码策略。
 
 `POST /api/auth/logout-all` 使用 Bearer AT 或经同源及 CSRF 校验的 Portal Cookie。两者同时出现时先核对 Cookie 的保护条件和账号归属。成功返回 204，携带 Portal 凭证时清理当前浏览器的 `__Host-iam`。BFF 仍须清理自己的会话和 Cookie。
 
 在账号锁内，写保护前和提交前各复核来源。递增账号版本、撤销全账号刷新会话、RT 及 SSO、写入 Outbox 同事务完成。沿用账号停用的发布机制，提交后立即尝试发布账号和单条会话，多条会话由后台分批发布。即使会话键仍在排队，账号新版本或 BLOCKED 已使原 AT 失效。保护失败返回 503，保留 guard 供受控恢复。提交后发布失败由 Outbox 处理，避免重复递增。
+
+扣减本人改密额度及核验旧密码前，先检查 AT 对应的实时会话和授权，或检查预会话绑定的账号版本和保护态。由已有 SSO 发起的改密还须复核原 SSO。复用 SSO 确认管理租户时保留原 Cookie 和绝对截止时间，只有重新通过密码认证的预会话可以在确认后创建 SSO。旧版未标识来源的预会话失效，需重新发起授权。
+
+改密与登录分别统计重复限流。改密按账号摘要观察 5 分钟内的 3 次不同请求，10 分钟内合并重复告警。登录、租户确认和改密的拒绝审计使用稳定错误码，成功登录和确认记录已核实的租户。轮换预会话时沿用原剩余期限，创建 SSO 取得账号锁后再次检查预会话截止时间。
+
+## SAS Web 授权与兑换
+
+`GET /oauth2/authorize` 校验完整授权参数、登记的 Web 客户端、入口 scope 和精确回调。未认证时保存 5 分钟预会话并跳转 Portal；已有 SSO 时复查账号与当前入口授权。管理强制改密及多租户确认完成前不签发授权码。SAS 负责授权码及 PKCE，授权码上下文经 JDBC 持久化，包含预分配 sid、账号版本及适用租户。
+
+`POST /oauth2/token` 仅接受 Basic 机密客户端认证和契约规定的表单字段。授权码在状态锁和行锁内复核有效期、消费状态、归属、回调、原 SSO 和实时授权；会话创建、授权码消费、ID Token/AT 持久化及业务最近租户更新同事务提交。RT 只存独立摘要，SAS 表不保存 RT。兑换必含 ID Token 及原 nonce，刷新使用已实现的 RT 原子轮换及重放撤销；OAuth 错误包含 error 和稳定 code。
+
+令牌请求在表单预检、Basic 认证、PKCE 或授权码归属检查时被拒绝，服务端在写出错误响应前用独立事务记录 `WEB_TOKEN`，目标固定为 `oauth2_token`，摘要只含稳定错误码。补记时不采信请求中的身份，不保存密钥、授权码、校验值或令牌。已有 `WEB_EXCHANGE` 或 `REFRESH` 审计的请求不重复记录。审计库不可用时保留原拒绝响应并记录脱敏错误。
+
+授权入口在成功签码或业务拒绝时独立记录 `WEB_AUTHORIZE`，仅使用已核实的身份和租户。签码和兑换均在客户端共享锁内重新核对回调白名单。签码时仅保存浏览器设备类别，兑换后沿用该类别，不保存原始 User-Agent。签名等待期间订阅截止会回滚兑换并返回 OAuth 错误。兑换与刷新响应中的 `expires_in` 为 AT 签发有效期，按 JWT 的 `exp - iat` 计算整秒数。实际授权截止仍由 `exp` 和实时状态约束。
+
+签码仅使用 Portal SSO，关闭 SAS 额外的 Servlet 会话登记。授权参数名经解码校验后统一传给 SAS，回调及 ID Token 保留原 state 和 nonce。SAS 自行拒绝的授权也记录 WEB_AUTHORIZE。兑换在授权、偏好和 Outbox 写入后再次检查 AT 截止时间，到期则回滚。
+
+## 本人上下文
+
+业务 BFF 持当前 AT 请求 `GET /api/iam/me`。IAM 在同一个只读快照内核对会话、账号、客户端、授权版本和订阅，按当前产品列出候选。当前租户取自当前会话，最近使用偏好只影响登录。每次打开切换入口重新请求，响应带 `Cache-Control: no-store`。租户管理仅列本人可管理租户，平台管理返回空列表及空当前租户。
+
+`GET /api/iam/tenants/{tenant_id}/products` 和 `GET /api/iam/tenants/{tenant_id}/membership` 校验路径租户属于当前入口的本人候选，再返回有效产品或本人成员关系。成员称呼优先于全局展示名，手机号脱敏。
+
+Portal 从业务或管理授权跳转进入。Cookie 查询只接受仍有效且已认证的授权预会话，按服务端保存的请求确定入口。待确认时当前租户为空，已建立或复用 SSO 时须同时通过原会话校验。仅有 SSO、未登录或待强制改密时拒绝查询。带 Authorization 头时只验证 AT，失败不会回退到 Cookie。
+
+上述路径中的租户 UUID 必须小写并带连字符。本人查询因越权被拒绝时，在只读事务结束后独立记录 READ_CURRENT_IDENTITY，使用已核实的身份与固定资源名称。
+
+## 主动切换业务租户
+
+业务 Web 由 BFF 携当前 Bearer AT 调用 `POST /api/auth/switch-tenant`，请求体只含 `target_tenant_id`。账号、客户端、产品和授权范围均从已验证的业务会话取得。管理会话不能调用，Portal Cookie 不能代替 AT。
+
+IAM 对来源和目标按统一顺序加锁，复查来源会话及版本。目标按租户、成员和当前产品订阅重新授权，签发时读取目标版本。新 sid、RT 摘要、状态补偿记录和当前产品的最近租户偏好一起提交。绝对截止时间沿用来源会话，空闲截止时间受其限制。原会话保持独立刷新和退出能力。成功响应含新 AT、RT、有效秒数、Bearer 类型、目标租户及固定为 false 的 tenant_fallback。来源失效返回 401，目标失权返回 403，失败保留原偏好。

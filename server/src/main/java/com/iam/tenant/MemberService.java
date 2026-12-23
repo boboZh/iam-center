@@ -262,11 +262,13 @@ public class MemberService {
         }
     }
 
-    private Member member(UUID tenantId, UUID id) {
+    /** 调用方须在同一事务内核实目标租户访问权及本人身份或管理权限。 */
+    public Member member(UUID tenantId, UUID id) {
         return jdbc.queryForObject("""
                 SELECT coalesce(member_name, display_name) AS name, phone, m.status, member_name, iam_role, joined_at
                 FROM iam_account JOIN iam_account_tenant m USING(account_id) WHERE tenant_id=? AND account_id=?
-                """, (row, index) -> new Member(id, row.getString("name"), LogSanitizer.maskPhone(row.getString("phone")),
+                """, (row, index) -> new Member(id, row.getString("name"),
+                row.getString("phone") == null ? null : LogSanitizer.maskPhone(row.getString("phone")),
                 row.getString("status"), row.getString("member_name"), row.getString("iam_role"),
                 row.getTimestamp("joined_at").toInstant().getEpochSecond()), tenantId, id);
     }

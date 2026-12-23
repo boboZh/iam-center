@@ -2,3 +2,5 @@ com.iam.admin.AdminSecurity
 com.iam.tenant.InternalMemberSecurity
 com.iam.token.DiscoverySecurity
 com.iam.auth.LogoutSecurity
+com.iam.auth.WebLoginSecurity
+com.iam.auth.WebSasSecurity

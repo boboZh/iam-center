@@ -14,7 +14,7 @@ const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'iam-portal-'))
 
 function gateway() {
   fs.mkdirSync(path.join(tmp, 'logs'))
-  // 管理域仅提供空白文档作为 fetch 的同源上下文。所有业务请求经过真实网关。
+  // 管理页面用例加载管理站点构建产物。单独验证 BFF 时用空白文档提供同源上下文。
   fs.mkdirSync(path.join(tmp, 'admin'))
   fs.writeFileSync(path.join(tmp, 'admin/index.html'), '<!doctype html><title>IAM</title>')
   execFileSync('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '1',
@@ -25,7 +25,7 @@ function gateway() {
       .replaceAll('8443', String(httpsPort)).replace('host.docker.internal:8080', '127.0.0.1:' + serverPort)
       .replaceAll('/etc/nginx/conf.d', tmp).replaceAll('/etc/nginx/tls', tmp)
       .replaceAll('/srv/portal', path.resolve(__dirname, '../dist'))
-      .replaceAll('/srv/admin', path.join(tmp, 'admin'))
+      .replaceAll('/srv/admin', scenario.startsWith('admin-') ? path.resolve(__dirname, '../../admin/dist') : path.join(tmp, 'admin'))
       .replaceAll('listen 443', 'listen 127.0.0.1:' + httpsPort)
       .replace('/dev/stdout', 'access.log')
     fs.writeFileSync(path.join(tmp, name), config)
@@ -130,6 +130,11 @@ async function exercise(browser) {
   const errors = []
   context.on('weberror', e => errors.push(e.error().name))
   context.setDefaultTimeout(6500)
+  if (scenario.startsWith('admin-')) {
+    await require('../../admin/tests/browser.cjs')(page, input, origin, checkLayout)
+    assert.deepEqual(errors, [])
+    return
+  }
   if (scenario.startsWith('bff-')) {
     await exerciseBff(page, context)
     assert.deepEqual(errors, [])
@@ -303,6 +308,6 @@ async function main() {
 
 main().catch(error => {
   // 浏览器异常可能包含授权查询串和表单值。
-  console.error(scenario, error.name, error.stack.split('\n').filter(line => line.includes('browser.cjs:')).join('\n'))
+  console.error(scenario, error.name, error.stack.split('\n').filter(line => /\.cjs:\d+/.test(line)).join('\n'))
   process.exitCode = 1
 })

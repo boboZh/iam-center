@@ -1,0 +1,95 @@
+* { box-sizing:border-box }
+body { margin:0; color:#142e2b; background:var(--qc-canvas); font:16px/1.5 "PingFang SC","Microsoft YaHei",sans-serif; overflow-wrap:anywhere }
+h1,h2,p { margin:0 }
+h1 { font-size:25px }
+h2 { font-size:20px }
+.icon { width:21px; height:21px; flex:none }
+button,a { display:inline-flex; align-items:center; justify-content:center; gap:9px; color:inherit; text-decoration:none; font:inherit; font-weight:550; cursor:pointer; border-radius:10px; min-height:40px; padding:7px 14px; background:white; border:1px solid #d6e2df }
+button:hover,a:hover { color:#00594f; background:#ebfbf8 }
+button:disabled { cursor:default; opacity:.55 }
+:focus-visible { outline:3px solid #00796c; outline-offset:3px }
+button.primary,nav a[aria-current] { background:#006e61; color:white; border-color:transparent }
+button.danger { color:white; background:#b12c36 }
+small { display:block; color:#526b67; font-weight:400; margin-top:3px; font-size:13px }
+.landing { min-height:100dvh; display:grid; place-items:center; padding:16px; background:linear-gradient(135deg,#e3f5ee,#f6f8f6 60%,#d9f2ee) }
+.entry,dialog { width:min(100%,490px); padding:clamp(20px,4vw,36px); border:1px solid #d6e2df; background:white; border-radius:22px; box-shadow:0 18px 64px #103d3710; color:inherit }
+.brand,.profile,.intro,header,footer { display:flex; align-items:center; gap:12px }
+.brand { font-size:17px; font-weight:600; color:#103d37; margin:10px 4px 30px }
+.brand img { width:78px; padding-right:12px; border-right:1px solid #7a928d }
+aside .brand { font-size:16px; margin-inline:0; gap:9px }
+.entry > p { margin:16px 0 }
+.intro { background:linear-gradient(110deg,#cef1e7,#e4f6ec); padding:0 20px; border-radius:16px; color:#29554f; font-size:15px; margin-bottom:20px }
+.intro img { width:84px; height:100px; object-fit:contain; object-position:center bottom; align-self:end }
+.intro div { padding:16px 0 }
+.intro h1,.intro h2 { color:#103d37; margin-bottom:4px }
+.choice { width:100%; text-align:left; margin-top:12px; padding:16px; gap:16px; font-size:18px }
+.choice span { flex:1 }
+.choice .icon { width:46px; height:46px; padding:11px; border-radius:12px; background:#d5f6f0; color:#006e61 }
+.choice:last-child .icon { background:#fff2d8; color:#8a4a06 }
+.workspace { display:grid; grid-template-columns:226px minmax(0,1fr); min-height:100dvh }
+aside { background:white; padding:20px 16px; border-right:1px solid #d6e2df; position:sticky; top:0; height:100dvh; overflow:auto }
+.profile { background:#f2f6f5; padding:14px 12px; border-radius:14px; margin-bottom:22px; font-weight:600 }
+.profile b { background:#103d37; color:white; border-radius:10px; padding:8px 12px }
+nav { display:grid; gap:5px }
+nav a { justify-content:start; padding:12px 16px; border:0; gap:14px; color:#526b67 }
+.workspace main { padding:0 clamp(16px,2.6vw,48px) 40px; min-width:0 }
+header { min-height:86px; gap:14px }
+time { padding-left:16px; border-left:1px solid #c3d8d3; color:#526b67; font-size:15px }
+.identity { margin-left:auto; background:#103d37; color:white }
+.identity span { max-width:18vw; overflow:hidden; text-overflow:ellipsis; white-space:nowrap }
+.mobile { display:none }
+dialog { max-width:calc(100% - 24px); max-height:90dvh; padding:24px }
+dialog::backdrop,.scrim { background:#103d375e }
+dialog p,[role=alert] { margin:16px 0 }
+footer { justify-content:flex-end; flex-wrap:wrap; gap:8px; margin-top:20px }
+[role=alert] { color:#b12c36; background:#ffecee; padding:12px; border-radius:8px }
+@media(max-width:850px){
+  .workspace { display:block }
+  .mobile { display:flex; padding:10px }
+  aside { display:none; position:fixed; z-index:3; width:226px }
+  aside.open { display:block }
+  .scrim { position:fixed; inset:0; width:100%; z-index:2; border:0; border-radius:0 }
+  header { gap:8px; min-height:74px }
+  time { display:none }
+  h1 { font-size:20px }
+  .identity { padding:8px; font-size:14px }
+  .identity .icon:first-child { display:none }
+  .intro { padding:0 10px; gap:8px; font-size:14px }
+  .intro img { width:62px }
+  button { min-height:48px }
+}
+
+.shortcuts { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(210px,100%),1fr)); gap:16px }
+.shortcuts a { justify-content:start; border-radius:16px; gap:14px; padding:22px }
+.shortcuts .icon { width:40px; height:40px; padding:9px; color:#006e61; background:#d5f6f0; border-radius:12px }
+.shortcuts a span { margin-left:auto; color:#526b67 }
+.panel { background:white; border-radius:16px; border:1px solid #dce7e4; padding:20px; margin-bottom:18px }
+.bar,.inline { display:flex; align-items:center; gap:10px; flex-wrap:wrap }
+.bar { margin-bottom:18px }
+.bar h2 { margin-right:auto }
+.bar small { display:inline; margin-left:6px }
+.bar button { flex:none }
+.scroll { overflow:auto }
+table { width:100%; border-collapse:collapse; text-align:left; font-size:14px; font-variant-numeric:tabular-nums }
+td,th { padding:13px 12px; border-bottom:1px solid #e4edeb; max-width:340px; min-width:100px }
+th { color:#526b67; background:#f5f8f7; white-space:nowrap }
+td:first-child { font-weight:550 }
+td:last-child { min-width:158px }
+tbody tr:hover { background:#f8fbfa }
+td button,td a { border:none; background:transparent; color:#006e61; min-height:34px; padding:4px 8px }
+.ACTIVE,.DISABLED,.REMOVED,.warning { display:inline-block; font-size:13px; border-radius:6px; padding:3px 8px; color:#16713f; background:#e4f6e9 }
+.DISABLED,.REMOVED { color:#526562; background:#e9efed }
+.warning { color:#8a4a06; background:#fff2d8 }
+.empty { padding:52px 12px; text-align:center; color:#607570 }
+fieldset { display:grid; gap:14px; min-width:0; padding:0; margin:18px 0; border:none }
+label { display:grid; gap:6px; font-size:14px; font-weight:550; min-width:0 }
+input,select,textarea { width:100%; min-width:0; max-width:100%; font-weight:400; font-family:inherit; font-size:15px; padding:9px 10px; border:1px solid #7a928d; background:white; border-radius:9px; color:inherit; min-height:40px }
+.inline input,.inline select { width:190px; max-width:100%; flex:1 1 132px }
+input[readonly],textarea[readonly] { background:#f2f6f5 }
+@media(max-width:650px){
+  .panel { padding:13px }
+  .bar h2 { width:100% }
+  .inline { width:100% }
+  td button,.inline input,select,fieldset input { min-height:48px }
+  td,th { padding:10px 8px }
+}

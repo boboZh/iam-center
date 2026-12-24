@@ -7,7 +7,11 @@
 | 统一认证门户 | `npm run dev:portal` | http://localhost:5173 | `npm run build:portal` | apps/portal/dist |
 | 公共管理平台 | `npm run dev:admin` | http://localhost:5174 | `npm run build:admin` | apps/admin/dist |
 
-`npm run typecheck` 检查两站类型，`npm run build` 依次检查并构建两站。部署使用[双域名网关](../deploy/README.md)，两个应用分别占用独立站点根路径。开发端口仅用于静态预览，真实登录使用 HTTPS 网关和对应的 `IAM_ISSUER`。
+两站开发和预览服务遇到端口占用时，都会从默认端口开始逐个递增，直到找到可用端口。请使用启动日志中显示的实际地址。
+
+`npm run typecheck` 检查两站类型，`npm run build` 依次检查并构建两站。部署使用[双域名网关](../deploy/README.md)，两个应用分别占用独立站点根路径。
+
+管理端 Vite 将 `/bff/admin/` 下的请求原样转发到 `http://127.0.0.1:8080`。若会话接口和后端的 `/.well-known/openid-configuration` 都返回 503，请检查 Spring Boot 启动环境中的 `IAM_ISSUER`。本地网关对应值为 `https://auth.iam.test:8443`。实际登录需从 `https://admin.iam.test:8443` 进入，localhost 开发地址与登记的管理端来源不同。
 
 各应用可在自己的目录将 .env.example 复制为 .env.local 修改站点标题，修改后重启或重新构建。Portal 仅暴露 VITE_PORTAL_ 前缀，Admin 仅暴露 VITE_ADMIN_ 前缀。变量会进入浏览器，禁止存放客户端密钥或其他凭证。
 
@@ -31,18 +35,20 @@ npm run build:portal
 node --experimental-strip-types --test apps/portal/tests/*.test.mjs
 ```
 
-真实联测另需 Docker、Java 21、Maven、Nginx、OpenSSL、Chrome 和 Node.js 可解析的 `playwright` 模块。模块可通过 `NODE_PATH` 指向本地测试工具目录。确保 Maven 子进程的 PATH 使用 Node.js 22.12+。先构建 Portal，再在 `server` 目录运行以下命令。
+真实联测另需 Docker、Java 21、Maven、Nginx、OpenSSL、Chrome 和 Node.js 可解析的 `playwright` 模块。模块可通过 `NODE_PATH` 指向本地测试工具目录。确保 Maven 子进程的 PATH 使用 Node.js 22.12+。先在 `web` 目录执行 `npm run build` 构建两站，再在 `server` 目录运行以下命令。
 
 ```sh
-mvn -Pintegration -Dit.test=PortalContextIT,PortalBrowserE2E verify
+mvn -Pintegration -Dit.test=PortalContextIT,AdminBffIT,PortalBrowserE2E verify
 ```
 
-`PortalBrowserE2E` 单独指定时才运行。测试使用临时 HTTPS 证书、仓库网关配置、真实 Spring Boot 和隔离的 PostgreSQL、Redis。Chrome 只解析测试 Portal 域名。回跳验证到 SAS 的 302 和原 state，不访问外部应用或模拟 BFF。可将 `PORTAL_SCREENSHOTS` 指向已有的空目录保存无凭证截图。
+`PortalBrowserE2E` 单独指定时才运行。测试使用临时 HTTPS 证书、仓库网关配置、真实 Spring Boot 和隔离的 PostgreSQL、Redis。Chrome 将认证和管理域名指向临时网关。业务授权回跳验证到 SAS 的 302 和原 state，管理端则由真实 BFF 接收回调。可将 `PORTAL_SCREENSHOTS` 和 `ADMIN_SCREENSHOTS` 分别指向已有的空目录保存页面截图。
 
 ## 公共管理平台
 
-当前为预览页。待 3.6 的真实 BFF 实现并验证后，再接入登录、管理和退出。
+管理站点从同源 `/bff/admin/session` 读取登录状态和 CSRF 令牌。登录、业务请求和退出均经同源 `/bff/admin/`。单次退出后跳转至 Portal 的 `/logout` 确认清理统一登录会话。
 
-管理端已提供 [租户编码校验和账号预览](apps/admin/src/tenantCode.ts)。在 web 目录执行 `node --experimental-strip-types --test apps/admin/tests/tenantCode.test.mjs` 验证。后续[创建表单](../docs/iam-v1-business-flows.md#租户和初始管理员)要求平台管理员填写名称与编码，实时预览只读管理员用户名，失焦时通过 BFF 预查可用性。
+- `/platform` 按角色显示租户与订阅、产品、全局账号、OAuth 客户端、签名密钥、审计和授权状态运维。审计员仅能查看首页及审计。Outbox 重试和 Guard 恢复只向平台管理员及超级管理员开放，逐条二次确认。
+- `iam-admin-web` 在平台只读，回调地址和密钥由部署运维人员维护。业务客户端的注册与管理见[服务端说明](../server/README.md)。
+- `/tenant` 仅管理当前租户成员。新建账号一次性显示初始凭证，复用已有账号时沿用原密码。
 
-- Admin 提供 /platform、/tenant。后续仅通过同源 /bff/admin/ 接入管理服务。
+在 `web` 目录执行 `node --experimental-strip-types --test apps/admin/tests/*.test.mjs` 验证[租户编码校验和账号预览](apps/admin/src/tenantCode.ts)。上述真实联测包含管理站点的 Chrome 场景，包括预查后编码冲突、创建租户、退出、专用管理员首次改密和添加成员。

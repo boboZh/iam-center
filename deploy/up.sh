@@ -23,6 +23,7 @@ if [ ! -f .env ]; then
             fi
             printf '%s=%s\n' "$key" "$password"
         done
+        echo 'IAM_ISSUER=https://auth.iam.test:8443'
         echo 'IAM_ADMIN_BFF_REDIRECT_URI=https://admin.iam.test:8443/bff/admin/callback'
         # Keep 21 random bytes and ensure all four platform password categories.
         random=$(openssl rand -base64 21)

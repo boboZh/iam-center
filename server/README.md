@@ -74,6 +74,7 @@ docker compose down
 | `IAM_BOOTSTRAP_ADMIN_PASSWORD` | 首次引导密码，16～32 位，必须包含英文大写、小写、数字及指定符号（见下方账号密码规则）。引导成功后从启动配置移除，首次使用前在数据库换密 |
 | `IAM_ADMIN_BFF_CLIENT_SECRET` | 管理端 BFF 持续使用的密钥 |
 | `IAM_JWK_KEK` | 签名私钥加密密钥，须安全备份，丢失后无法恢复私钥 |
+| `IAM_ISSUER` | 本地认证网关为 `https://auth.iam.test:8443`。旧版根目录 `.env` 需补充此项并重启后端，否则管理端会话和 OIDC 发现接口会返回 503 |
 | `IAM_ADMIN_BFF_REDIRECT_URI` | 单个 HTTPS 回调地址，可省略端口，显式端口范围为 1～65535。本地为 `https://admin.iam.test:8443/bff/admin/callback` |
 
 前三项凭证按 Spring 配置源的优先级读取原始字符串，应用不会展开其中的 `${...}`。请直接提供凭证值，使用 YAML 时将纯数字等可能被识别为其他类型的值用引号包裹。通过 Shell 或 Compose 注入密码时，也要避免部署工具提前展开其中的美元符号。
@@ -146,7 +147,9 @@ Redis 以 Cookie 摘要定位会话，AT 和 RT 加密保存，存活时间受 R
 
 查询管理会话时，账号、租户或成员处于临时保护状态会返回 503 并保留会话。BFF 对本地拒绝独立记录审计，目标固定为 `iam-admin-web`。原样转发的管理接口拒绝由上游记录。
 
-在 `web` 目录执行 `npm run build:portal`，配置好 Docker、Nginx、OpenSSL、Chrome 和 Node 可加载的 Playwright 后，在 `server` 目录执行 `mvn -Pintegration -Dit.test=AdminBffIT,PortalBrowserE2E verify`。双域测试用空白管理域文档发起同源请求，登录和退出使用真实 Portal，数据写入隔离的 PostgreSQL 和 Redis。公共管理平台页面另行开发。
+管理站点只读展示预置的 `iam-admin-web`。管理 BFF 在转发前拒绝对它的配置替换和密钥轮换，返回 403 `FORBIDDEN_ADMIN_SCOPE` 并记录拒绝审计。该客户端的回调地址和密钥由部署运维人员维护，变更时需同步注册信息与各实例的部署配置。业务客户端仍可按权限通过管理站点维护。
+
+在 `web` 目录执行 `npm run build` 构建 Portal 和公共管理平台，配置好 Docker、Nginx、OpenSSL、Chrome 和 Node 可加载的 Playwright 后，在 `server` 目录执行 `mvn -Pintegration -Dit.test=AdminBffIT,PortalBrowserE2E verify`。管理页面用例在 Chrome 访问真实双域站点，通过同源 BFF 完成登录、业务操作和退出，数据写入隔离的 PostgreSQL 和 Redis。单独验证 BFF 的浏览器用例保留空白管理域文档以隔离页面逻辑。
 
 ## 公共管理端 API
 

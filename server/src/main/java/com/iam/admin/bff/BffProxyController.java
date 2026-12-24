@@ -6,6 +6,7 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.util.regex.Pattern;
 
+import com.iam.client.ClientIds;
 import com.iam.common.BusinessException;
 import com.iam.common.ErrorCode;
 import com.iam.common.InternalJson;
@@ -51,6 +52,10 @@ final class BffProxyController {
         byte[] body = request.getInputStream().readAllBytes();
         if (body.length > 0 && (read || !json(request.getContentType()))) throw invalid();
         var result = authorized.send(cookie, response, access -> {
+            // 管理平台自身的登记信息由部署运维维护。先识别操作者，拒绝交给 BFF 本地审计。
+            if (!read && path.startsWith("/api/admin/clients/" + ClientIds.ADMIN_WEB + "/")) {
+                throw new BusinessException(ErrorCode.FORBIDDEN_ADMIN_SCOPE);
+            }
             var upstream = HttpRequest.newBuilder().header(HttpHeaders.ACCEPT, MediaType.APPLICATION_JSON_VALUE)
                     .header(HttpHeaders.AUTHORIZATION, "Bearer " + access);
             if (body.length > 0) upstream.header(HttpHeaders.CONTENT_TYPE, MediaType.APPLICATION_JSON_VALUE);

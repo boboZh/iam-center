@@ -270,6 +270,37 @@ class AdminBffIT extends WebAuthFixture {
     }
 
     @Test
+    void ownClientIsReadOnlyAndBusinessClientsRemainManageable() throws Exception {
+        platform();
+        var browser = authenticated("platform");
+        String path = "api/admin/clients/";
+        String own = path + "iam-admin-web";
+        String config = json.writeValueAsString(Map.of("redirect_uris", List.of("https://app.test/new")));
+        String unchanged = "SELECT client_secret, redirect_uris FROM oauth2_registered_client WHERE client_id='iam-admin-web'";
+        var before = jdbc.queryForMap(unchanged);
+        for (var result : List.of(bff("PUT", own + "/configuration", browser, SITE, config),
+                bff("POST", own + "/rotate-secret?source=test", browser, SITE, null))) {
+            assertThat(result.statusCode()).isEqualTo(403);
+            assertThat(result.body()).contains("FORBIDDEN_ADMIN_SCOPE").doesNotContain("client_secret");
+            var requestId = json.readTree(result.body()).path("request_id").asText();
+            org.awaitility.Awaitility.await().atMost(Duration.ofSeconds(3)).untilAsserted(() ->
+                    assertThat(jdbc.queryForObject("""
+                            SELECT count(*) FROM iam_audit_log WHERE request_id=? AND actor_id=? AND target='iam-admin-web'
+                            AND action='BFF_PROXY_WRITE' AND result='FAILURE' AND summary='FORBIDDEN_ADMIN_SCOPE'
+                            """, Integer.class, requestId, account)).isOne());
+        }
+        assertThat(before.equals(jdbc.queryForMap(unchanged))).isTrue();
+        var list = bff("GET", "api/admin/clients?keyword=iam-admin-web", browser, null, null);
+        assertThat(list.statusCode()).isEqualTo(200);
+        assertThat(list.body()).contains("iam-admin-web").doesNotContain("client_secret");
+        var business = path + web.getClientId();
+        assertThat(bff("PUT", business + "/configuration", browser, SITE, config).statusCode()).isEqualTo(204);
+        var rotated = bff("POST", business + "/rotate-secret", browser, SITE, null);
+        assertThat(rotated.statusCode()).isEqualTo(200);
+        assertThat(json.readTree(rotated.body()).path("client_secret").asText().length()).isEqualTo(43);
+    }
+
+    @Test
     void proxyChecksSessionAndCsrfBeforeWritingAndPreservesAdminAudit() throws Exception {
         platform();
         var browser = authenticated("platform");

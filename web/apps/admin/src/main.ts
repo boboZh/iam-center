@@ -1,5 +1,6 @@
-import { mountWorkspace } from '@iam/shared'
-import { pages } from './pages'
+import { createApp } from 'vue'
+import App from './App.vue'
+import './tokens.css'
+import './admin.css'
 
-const title = import.meta.env.VITE_ADMIN_TITLE || '公共管理平台'
-mountWorkspace(title, pages)
+createApp(App).mount('#app')

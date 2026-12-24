@@ -115,6 +115,149 @@ class PortalBrowserE2E extends WebAuthFixture {
     }
 
     @Test
+    void adminEntry() throws Exception {
+        jdbc.update("UPDATE iam_account SET platform_role='PLATFORM_ADMIN' WHERE account_id=?", account);
+        browser("admin-entry", "platform");
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM iam_sso_session WHERE account_id=? AND revoked_at IS NULL",
+                Integer.class, account)).isZero();
+    }
+
+    @Test
+    void adminTenantEntry() throws Exception {
+        tenant("TENANT_ADMIN", 0);
+        jdbc.update("DELETE FROM iam_tenant_subscription WHERE product_id=?", product);
+        browser("admin-tenant-entry", "tenant");
+        assertThat(jdbc.queryForObject("SELECT account_token_version FROM iam_account WHERE account_id=?", Long.class, account)).isEqualTo(2L);
+    }
+
+    @Test
+    void adminTenants() throws Exception {
+        jdbc.update("UPDATE iam_account SET platform_role='PLATFORM_ADMIN' WHERE account_id=?", account);
+        browser("admin-tenants", "platform");
+        assertThat(jdbc.queryForObject("""
+                SELECT count(*) FROM iam_tenant t JOIN iam_account_tenant m USING(tenant_id) JOIN iam_account a USING(account_id)
+                WHERE tenant_code='orchid' AND tenant_name='兰庭' AND t.status='ACTIVE' AND username='orchid_admin'
+                AND a.must_change_password AND m.iam_role='TENANT_ADMIN'
+                """, Integer.class)).isOne();
+    }
+
+    @Test
+    void adminProducts() throws Exception {
+        jdbc.update("UPDATE iam_account SET platform_role='PLATFORM_ADMIN' WHERE account_id=?", account);
+        browser("admin-products", "platform");
+        assertThat(jdbc.queryForObject("SELECT product_name FROM iam_product WHERE product_code='QC_STORES' AND status='ACTIVE'",
+                String.class)).isEqualTo("巡店检查");
+    }
+
+    @Test
+    void adminSubscriptions() throws Exception {
+        jdbc.update("UPDATE iam_account SET platform_role='PLATFORM_ADMIN' WHERE account_id=?", account);
+        var tenant = tenant("MEMBER", 0);
+        jdbc.update("UPDATE iam_tenant SET tenant_name='青禾' WHERE tenant_id=?", tenant);
+        jdbc.update("INSERT INTO iam_product(product_code,product_name) VALUES ('A_SUB','订阅专测')");
+        browser("admin-subscriptions", "platform");
+        assertThat(jdbc.queryForObject("""
+                SELECT entitlement_version FROM iam_tenant_subscription s JOIN iam_product p ON p.id=s.product_id
+                WHERE tenant_id=? AND product_code='A_SUB' AND s.status='ACTIVE' AND expires_at IS NULL
+                AND starts_at='2025-01-01T00:00:00Z'
+                """, Long.class, tenant)).isEqualTo(3L);
+    }
+
+    @Test
+    void adminAccounts() throws Exception {
+        jdbc.update("UPDATE iam_account SET platform_role='PLATFORM_SUPER_ADMIN' WHERE account_id=?", account);
+        var target = jdbc.queryForObject("""
+                INSERT INTO iam_account(display_name,phone,password_hash,account_type)
+                VALUES ('解绑专测','13611114444','test','PERSONAL') RETURNING account_id
+                """, java.util.UUID.class);
+        jdbc.update("INSERT INTO iam_external_identity(account_id,provider,app_id,openid) VALUES (?,'WECHAT_MINI','wx-test','admin-ui')", target);
+        browser("admin-accounts", "platform");
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM iam_external_identity WHERE account_id=?", Integer.class, target)).isZero();
+        assertThat(jdbc.queryForObject("""
+                SELECT count(*) FROM iam_account WHERE phone='13611115555' AND must_change_password
+                AND status='ACTIVE' AND platform_role='PLATFORM_AUDITOR'
+                """, Integer.class)).isOne();
+    }
+
+    @Test
+    void adminMembers() throws Exception {
+        var tenant = tenant("TENANT_ADMIN", 0);
+        browser("admin-members", "tenant");
+        assertThat(jdbc.queryForObject("""
+                SELECT membership_version FROM iam_account_tenant m JOIN iam_account a USING(account_id)
+                WHERE tenant_id=? AND phone='13500001111' AND m.status='ACTIVE' AND iam_role='MEMBER'
+                AND removed_at IS NULL AND NOT must_change_password
+                """, Long.class, tenant)).isEqualTo(6L);
+    }
+
+    @Test
+    void adminClients() throws Exception {
+        jdbc.update("UPDATE iam_account SET platform_role='PLATFORM_ADMIN' WHERE account_id=?", account);
+        jdbc.update("INSERT INTO iam_product(product_code,product_name) VALUES ('FORM','填报专测')");
+        browser("admin-clients", "platform");
+        assertThat(jdbc.queryForObject("""
+                SELECT count(*) FROM oauth2_registered_client c JOIN iam_client_metadata m ON m.registered_client_id=c.id
+                WHERE (client_name='业务网站专测' AND redirect_uris='https://app.test/second' AND client_secret LIKE '{bcrypt}%')
+                OR (client_name='小程序专测' AND wechat_app_id='wx-ui-updated' AND client_secret IS NULL)
+                """, Integer.class)).isEqualTo(2);
+    }
+
+    @Test
+    void adminKeys() throws Exception {
+        jdbc.update("UPDATE iam_account SET platform_role='PLATFORM_ADMIN' WHERE account_id=?", account);
+        var previous = jdbc.queryForObject("SELECT kid FROM iam_jwk_key WHERE status='ACTIVE'", String.class);
+        browser("admin-keys", "platform");
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM iam_jwk_key WHERE status='ACTIVE'", Integer.class)).isOne();
+        assertThat(jdbc.queryForObject("SELECT status FROM iam_jwk_key WHERE kid=?", String.class, previous)).isEqualTo("VERIFY_ONLY");
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM iam_audit_log WHERE actor_id=? AND action='KEY_ROTATE' AND result='SUCCESS'",
+                Integer.class, account)).isOne();
+    }
+
+    @Test
+    void adminAudit() throws Exception {
+        jdbc.update("UPDATE iam_account SET platform_role='PLATFORM_AUDITOR' WHERE account_id=?", account);
+        browser("admin-audit", "platform");
+        assertThat(jdbc.queryForObject("""
+                SELECT count(*) FROM iam_audit_log WHERE actor_id=? AND action='AUDIT_LIST' AND result='SUCCESS'
+                """, Integer.class, account)).isGreaterThanOrEqualTo(3);
+    }
+
+    @Test
+    void adminOperations() throws Exception {
+        jdbc.update("UPDATE iam_account SET platform_role='PLATFORM_ADMIN' WHERE account_id=?", account);
+        var retry = "iam:tenant:" + tenant("MEMBER", 0);
+        var recover = "iam:tenant:" + tenant("MEMBER", 1);
+        jdbc.update("INSERT INTO iam_auth_state_outbox(state_key,retry_count) VALUES (?,12)", retry);
+        jdbc.update("""
+                INSERT INTO iam_auth_state_guard(state_key,operation_id,created_at)
+                VALUES (?,?,now()-interval '10 minutes')
+                """, recover, java.util.UUID.randomUUID());
+        browser("admin-operations", "platform");
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM iam_auth_state_guard WHERE state_key=?", Integer.class, recover)).isZero();
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM iam_auth_state_outbox WHERE state_key=?", Integer.class, retry)).isZero();
+        for (String key : java.util.List.of(retry,recover)) {
+            assertThat(redis.opsForValue().get(key)).contains("ACTIVE");
+        }
+        assertThat(jdbc.queryForList("""
+                SELECT action FROM iam_audit_log WHERE actor_id=? AND result='SUCCESS'
+                AND action IN ('OUTBOX_RETRY','GUARD_RECOVER')
+                """, String.class, account)).containsExactlyInAnyOrder("OUTBOX_RETRY","GUARD_RECOVER");
+    }
+
+    @Test
+    void adminJourney() throws Exception {
+        jdbc.update("UPDATE iam_account SET platform_role='PLATFORM_ADMIN' WHERE account_id=?", account);
+        browser("admin-journey", "platform");
+        assertThat(jdbc.queryForObject("""
+                SELECT count(*) FROM iam_tenant t JOIN iam_account_tenant m USING(tenant_id)
+                JOIN iam_account a USING(account_id)
+                WHERE t.tenant_code='journey' AND m.removed_at IS NULL
+                AND ((a.username='journey_admin' AND NOT a.must_change_password AND m.iam_role='TENANT_ADMIN')
+                     OR (a.phone='13522223333' AND m.iam_role='MEMBER'))
+                """, Integer.class)).isEqualTo(2);
+    }
+
+    @Test
     void adminBffToPortalLogout() throws Exception {
         jdbc.update("UPDATE iam_account SET platform_role='PLATFORM_ADMIN' WHERE account_id=?", account);
         browser("bff-platform", "platform");

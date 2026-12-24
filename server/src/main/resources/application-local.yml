@@ -1,3 +1,6 @@
+iam:
+  issuer: ${IAM_ISSUER:}
+
 spring:
   config:
     import: "file:../.env[.properties]"

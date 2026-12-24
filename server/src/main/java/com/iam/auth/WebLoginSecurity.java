@@ -36,7 +36,7 @@ public class WebLoginSecurity {
 
     @Bean @Order(7)
     SecurityFilterChain currentIdentity(HttpSecurity http) throws Exception {
-        String[] paths = {"/api/iam/me", "/api/iam/tenants/{tenant_id}/products",
+        String[] paths = {PortalContextController.PATH, "/api/iam/me", "/api/iam/tenants/{tenant_id}/products",
                 "/api/iam/tenants/{tenant_id}/membership"};
         return http.securityMatcher(paths)
                 .sessionManagement(s -> s.sessionCreationPolicy(SessionCreationPolicy.STATELESS))

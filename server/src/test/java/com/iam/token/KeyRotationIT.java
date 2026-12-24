@@ -152,6 +152,11 @@ class KeyRotationIT extends ContainerIntegrationTest {
             assertThat(publicKey.isPrivate()).isFalse();
             assertThat(jwt.verify(new RSASSAVerifier(publicKey))).isTrue();
         }
+        // 轮换和签发可能跨秒。先明确验证签发前拒绝，再同步第二实例的模拟时钟。
+        var issuedAt = SignedJWT.parse(current).getJWTClaimsSet().getIssueTime().toInstant();
+        time.advance(Duration.between(time.instant(), issuedAt.minusSeconds(1)));
+        assertThatThrownBy(() -> second.verify(current, "IAM_ADMIN")).hasMessage("INVALID_TOKEN");
+        time.advance(Duration.between(time.instant(), clock.instant()));
         for (var instance : List.of(tokens, second)) {
             assertThat(instance.verify(old, "IAM_ADMIN").actor()).isEqualTo(operator.accountId());
             assertThat(instance.verify(current, "IAM_ADMIN").sid()).isEqualTo(operator.sessionId());

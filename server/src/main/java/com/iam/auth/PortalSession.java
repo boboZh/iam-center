@@ -1,6 +1,5 @@
 package com.iam.auth;
 
-import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.SecureRandom;
@@ -11,9 +10,9 @@ import java.time.Instant;
 import java.util.Base64;
 import java.util.Collections;
 import java.util.List;
-import java.util.Locale;
 import java.util.UUID;
 
+import com.iam.common.BrowserOrigin;
 import com.iam.common.BusinessException;
 import com.iam.common.ErrorCode;
 import com.iam.common.SessionDigest;
@@ -21,7 +20,6 @@ import com.iam.identity.AccountAccessService;
 import com.iam.infrastructure.AuthStateTransactions;
 import jakarta.servlet.http.Cookie;
 import jakarta.servlet.http.HttpServletRequest;
-import org.apache.tomcat.util.net.IPv6Utils;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.dao.DataAccessException;
 import org.springframework.http.HttpHeaders;
@@ -51,7 +49,7 @@ final class PortalSession {
         this.clock = clock;
         this.accounts = accounts;
         this.transactions = transactions;
-        origin = portalOrigin(issuer);
+        origin = BrowserOrigin.from(issuer);
     }
 
     /** 仅由服务端完成密码认证和门禁后调用；账号和版本不得取自浏览器请求体。 */
@@ -153,39 +151,6 @@ final class PortalSession {
                 "SELECT EXISTS (SELECT FROM iam_auth_state_guard WHERE state_key=?)", Boolean.class, accountKey(account)))) {
             throw new BusinessException(ErrorCode.AUTH_STATE_UNAVAILABLE);
         }
-    }
-
-    private static String portalOrigin(String issuer) {
-        if (issuer.isBlank()) {
-            return null;
-        }
-        URI uri = URI.create(issuer);
-        if (!"https".equals(uri.getScheme()) || uri.getHost() == null) {
-            return null;
-        }
-        // 浏览器序列化 Origin 时主机名小写，省略 HTTPS 默认端口和路径。
-        int port = uri.getPort();
-        String host = uri.getHost().toLowerCase(Locale.ROOT);
-        if (host.startsWith("[")) {
-            // 浏览器不接受带接口区域标识的 IPv6 URL，不能去掉区域后扩大可信来源。
-            if (host.contains("%")) {
-                return null;
-            }
-            host = ipv6Host(host.substring(1, host.length() - 1));
-        }
-        return "https://" + host + (port == -1 || port == 443 ? "" : ":" + port);
-    }
-
-    private static String ipv6Host(String literal) {
-        // URI 已校验字面量。浏览器把末尾的点分十进制也序列化为两个十六进制组。
-        if (literal.contains(".")) {
-            int tail = literal.lastIndexOf(':') + 1;
-            String[] bytes = literal.substring(tail).split("\\.");
-            int high = Integer.parseInt(bytes[0]) * 256 + Integer.parseInt(bytes[1]);
-            int low = Integer.parseInt(bytes[2]) * 256 + Integer.parseInt(bytes[3]);
-            literal = literal.substring(0, tail) + Integer.toHexString(high) + ":" + Integer.toHexString(low);
-        }
-        return "[" + IPv6Utils.canonize(literal) + "]";
     }
 
     record Identity(UUID account, long version, String hash) {

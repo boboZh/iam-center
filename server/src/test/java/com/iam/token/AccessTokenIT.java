@@ -234,6 +234,7 @@ class AccessTokenIT extends ContainerIntegrationTest {
             reject(token, claims -> claims.put("tenant_version", invalid));
         }
         reject(token, claims -> claims.put("iss", "https://other.test"));
+        reject(token, claims -> claims.put("sub", "invalid-uuid"));
         reject(token, claims -> claims.put("nbf", now.plusSeconds(60).getEpochSecond()));
         reject(token, claims -> claims.put("iat", now.plusSeconds(60).getEpochSecond()));
         reject(token, claims -> claims.remove("entitlement_version"));

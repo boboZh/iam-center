@@ -55,6 +55,30 @@ public class AccessTokenVerifier {
 
     /** 管理入口需要记录已验签但越权的业务主体。调用方仍须单独检查受众和实时授权。 */
     public Claims verifyForAudit(String compact) {
+        try {
+            return validate(verifiedPayload(compact));
+        } catch (IllegalArgumentException malformed) {
+            throw invalid();
+        }
+    }
+
+    /** OIDC 的受众是客户端。ID Token 不能替代 API 的访问凭证。 */
+    public void verifyIdToken(String compact, String client, UUID account, String nonce, boolean refresh) {
+        var claims = verifiedPayload(compact);
+        Object audience = claims.get("aud");
+        long now = clock.instant().getEpochSecond();
+        if (!issuer.equals(claims.get("iss")) || !account.toString().equals(claims.get("sub"))
+                || !(client.equals(audience) || List.of(client).equals(audience))
+                || claims.containsKey("azp") && !client.equals(claims.get("azp"))
+                || number(claims.get("iat")) > now || number(claims.get("exp")) <= now
+                || claims.containsKey("nbf") && number(claims.get("nbf")) > now
+                || nonce == null || nonce.isBlank()
+                || (!refresh || claims.containsKey("nonce")) && !nonce.equals(claims.get("nonce"))) {
+            throw invalid();
+        }
+    }
+
+    private Map<String, Object> verifiedPayload(String compact) {
         if (compact == null || issuer.isBlank()) {
             throw invalid();
         }
@@ -72,7 +96,9 @@ public class AccessTokenVerifier {
             if (keys.isEmpty() || !token.verify(new RSASSAVerifier(verifier.publicKey(kid, keys.getFirst())))) {
                 throw invalid();
             }
-            return validate(token.getPayload().toJSONObject());
+            var payload = token.getPayload().toJSONObject();
+            if (payload == null) throw invalid();
+            return payload;
         } catch (GeneralSecurityException | ParseException | JOSEException | IllegalArgumentException ex) {
             throw invalid();
         }

@@ -125,7 +125,28 @@ SELECT redirect_uris FROM oauth2_registered_client WHERE client_id = 'iam-admin-
 
 `AccessTokenCustomizer` 沿用 POC 的 SAS 接口。服务端先建立会话，授权记录的 `sid` 和适用的 `tenant_id` 使用规范 UUID 字符串。主体名沿用 POC 的 `coalesce(username, phone)`，AT 的 `sub` 始终取账号 UUID。Web 授权范围分别为 `openid`、`openid platform` 和 `openid tenant`。签发前从同一数据库快照核对客户端登记与类型、适用的产品和订阅、账号、角色、会话、guard 和适用版本。过期时间取签发后 1800 秒与适用截止时间的最小值。
 
-`Rs256JwtEncoder` 使用 ACTIVE 行共享锁协调轮换，按原始 JSON 签署单元素受众数组。ID Token 保留客户端受众及 nonce。使用 `AccessTokenVerifier.verify(token, expectedAudience)` 时，受众须来自可信配置。验签检查签名、签发方、受众、声明类型及时间，接口继续核验当前授权和会话状态。浏览器登录流程由后续阶段接入。
+`Rs256JwtEncoder` 使用 ACTIVE 行共享锁协调轮换，按原始 JSON 签署单元素受众数组。ID Token 保留客户端受众及 nonce。使用 `AccessTokenVerifier.verify(token, expectedAudience)` 时，受众须来自可信配置。验签检查签名、签发方、受众、声明类型及时间，接口继续核验当前授权和会话状态。
+
+## 管理端 BFF（3.6）
+
+管理域使用 `/bff/admin/` 前缀。下面列出当前实现供管理前端联调。浏览器只保留管理域独立的 `__Host-iam-admin` Cookie，所有写操作要求同源 Origin 和当前会话的 `X-CSRF-Token`，不接受浏览器提供的 Authorization。接口响应禁止缓存。
+
+| 同源接口 | 浏览器调用方式及结果 |
+| --- | --- |
+| `GET /bff/admin/session` | 通过同源 fetch 读取。响应头返回 CSRF 值。未登录返回 `{"authenticated":false}`，已登录另含 `entry`、`role`、`display_name`、`tenant_id` 和 `tenant_name`，平台入口的租户字段为空。 |
+| `POST /bff/admin/login` | 仅提交 JSON `{"entry":"platform"}` 或 `{"entry":"tenant"}`。将当前窗口导航到响应的 `authorize`。同一预会话仅最新的授权事务有效，5 分钟过期。 |
+| `GET /bff/admin/callback` | 由授权端点回跳。原子消费 state，兑换授权码并校验 nonce。成功后轮换 Cookie，302 至 `/platform` 或 `/tenant`。管理页需重新查询 session 取得新 CSRF 值。 |
+| `/bff/admin/api/admin/**` | 在原管理路径前加 `/bff/admin`，保留方法、查询参数和 JSON 请求体。服务端附加管理 AT，原管理接口继续校验角色和数据范围。一次性密码等敏感结果只展示一次。 |
+| `POST /bff/admin/logout` | 空请求体。成功后将当前窗口导航到返回的 `redirect`，固定为 Portal 的 `/logout`。用户确认后由 Portal 同源 POST 清当前 SSO，停留在退出完成页。 |
+| `POST /bff/admin/logout-all` | 空请求体。成功返回 204，服务端撤销账号全部会话并清理当前管理 Cookie。其他浏览器下次请求发现会话失效时清理本站会话。 |
+
+各实例共享 PostgreSQL、Redis、`IAM_ISSUER`、`IAM_ADMIN_BFF_CLIENT_SECRET` 和精确登记的 `IAM_ADMIN_BFF_REDIRECT_URI`。管理域与认证域使用不同 HTTPS 主机。外部 TLS 由 Nginx 终止，BFF 通过 `127.0.0.1` 和当前 Spring Boot 实例实际监听端口调用原接口，需允许本机回环连接。启用应用自身 TLS 时证书也须适用于回环地址并受 JVM 信任。
+
+Redis 以 Cookie 摘要定位会话，AT 和 RT 加密保存，存活时间受 RT 截止时间限制。代理和退出前，BFF 先用服务端已验签保存的到期时间判断 AT 是否过期。仅在本地判定过期或上游明确返回 401 `TOKEN_EXPIRED` 时按 sid 合并刷新，同一请求最多刷新一次。刷新结果不明时不复用原 RT。其他失效 401 需重新登录，权限不足 403 不触发刷新，503 不自动重发写操作。
+
+查询管理会话时，账号、租户或成员处于临时保护状态会返回 503 并保留会话。BFF 对本地拒绝独立记录审计，目标固定为 `iam-admin-web`。原样转发的管理接口拒绝由上游记录。
+
+在 `web` 目录执行 `npm run build:portal`，配置好 Docker、Nginx、OpenSSL、Chrome 和 Node 可加载的 Playwright 后，在 `server` 目录执行 `mvn -Pintegration -Dit.test=AdminBffIT,PortalBrowserE2E verify`。双域测试用空白管理域文档发起同源请求，登录和退出使用真实 Portal，数据写入隔离的 PostgreSQL 和 Redis。公共管理平台页面另行开发。
 
 ## 公共管理端 API
 
@@ -292,17 +313,25 @@ FORM 产品停用时，小程序提交未消费的 RT 返回 `403 ACCESS_DENIED`
 
 BFF 以 Bearer AT 调用 `POST /api/auth/logout`，成功返回 204。该调用只撤销已验签且仍有效的当前 sid 及其 RT，提交后同步尝试发布 REVOKED，发布失败保留 Outbox。随后 BFF 清理本站会话并顶层跳转 Portal。Portal 在同源页面用 `__Host-iam`、Origin 和 `X-CSRF-Token` 调用相同接口，不携带 Authorization。仅撤销当前 SSO 并清除该 Cookie，退出页不自动发起授权。
 
-Portal 的可信来源取固定 `IAM_ISSUER` 的 HTTPS Origin，按浏览器格式使用小写主机名，省略默认端口 443，保留其他端口。服务端页面应使用 `PortalSession.csrf` 对高熵随机 Cookie 生成会话绑定的 CSRF 值并注入页面，数据库只存 Cookie 的 SHA-256 摘要。登录调用和页面注入由后续子任务接入。
+Portal 的可信来源取固定 `IAM_ISSUER` 的 HTTPS Origin，按浏览器格式使用小写主机名，省略默认端口 443，保留其他端口。单次退出的顶层导航目标为 Portal 的固定路径 `/logout`。用户确认后才发出同源退出请求。Cookie 只交给浏览器管理，数据库只存其 SHA-256 摘要。
 
 ## Web SSO 会话基础（3.3 第 1 项）
 
-`PortalSession.create` 仅接收服务端完成认证后的账号 ID 和版本。创建独立的 32 字节随机 Cookie，数据库只保存摘要和账号版本，空闲期限 8 小时、绝对期限 24 小时。返回的 Cookie 设置 `__Host-iam`、`HttpOnly`、`Secure`、`SameSite=Lax`、`Path=/`，无 Domain；CSRF 值供后续服务端页面注入，不写入日志。
+`PortalSession.create` 仅接收服务端完成认证后的账号 ID 和版本。创建独立的 32 字节随机 Cookie，数据库只保存摘要和账号版本，空闲期限 8 小时、绝对期限 24 小时。返回的 Cookie 设置 `__Host-iam`、`HttpOnly`、`Secure`、`SameSite=Lax`、`Path=/`，无 Domain。CSRF 值不写入日志。
 
-`reuse` 供后续授权页读取 SSO。创建和复用均按既有账号状态键取事务锁，检查实时账号状态、版本及 guard。复用还锁定 SSO 行，再检查撤销和双期限，续期不超过原绝对截止时间。并发全局退出或改密更新版本后，旧上下文不能创建或复用 SSO。Cookie 写操作继续通过 `authenticate` 校验同源和 CSRF，退出及全局撤销沿用原实现。
+`reuse` 供授权页读取 SSO。创建和复用均按既有账号状态键取事务锁，检查实时账号状态、版本及 guard。复用还锁定 SSO 行，再检查撤销和双期限，续期不超过原绝对截止时间。并发全局退出或改密更新版本后，旧上下文不能创建或复用 SSO。Cookie 写操作继续通过 `authenticate` 校验同源和 CSRF，退出及全局撤销沿用原实现。
 
 SSO 已接入服务端密码登录、改密门禁和 SAS 授权。`WebSasIT` 用 HTTP 客户端保存初始授权请求，读取 302 响应的 Cookie 和 CSRF 头，验证登录后继续原授权、管理租户确认和改密后重新登录。测试还覆盖授权码兑换、本人查询、业务切换、退出和下一次 SSO 登录。
 
-浏览器顶层跳转到静态 Portal 后，页面脚本无法直接读取上一跳的 302 响应头。3.5 页面接入时仍需完成同源 CSRF 注入及原授权请求恢复，联调时验证 Cookie 轮换、确认后续接、改密清 Cookie 与重新登录。现有 HTTP 测试没有覆盖静态页面、真实浏览器和外部 BFF。
+## Portal 页面初始化（3.5）
+
+静态 Portal 无法读取上一跳的 302 响应头。同源页面通过 `GET /api/auth/portal-context` 临时读取当前 Cookie 绑定的 `X-CSRF-Token` 响应头和页面状态。请求不带查询参数和 Authorization。接口不创建或续期会话，响应禁止缓存。按 `X-Portal-Page` 请求头区分用途。
+
+- `flow` 从预会话重新校验客户端、回调及入口，返回 `entry` 和 `next`。仅在 CONTINUE 时提供原站授权路径 `authorize`。
+- `password` 区分 CHANGE_PASSWORD 和 SELF_PASSWORD，返回密码规则所需的 `account_type`。只有强制改密提供重新登录的原授权路径。超级管理员禁止应用改密。
+- `logout` 仅检查当前 SSO，不需要正在进行的授权事务。写操作仍由原接口校验 Origin 和 CSRF。
+
+登录及确认成功后页面重新读取状态，核对轮换后的 CSRF 再续接。详见[页面和真实浏览器联测](../web/README.md#auth-portal)。
 
 ## Web 密码登录
 

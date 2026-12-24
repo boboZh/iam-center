@@ -668,7 +668,7 @@ class AdminApiIT extends ContainerIntegrationTest {
                 """, UUID.class);
         mvc.perform(put(TENANTS + "/" + tenant + "/subscriptions/" + product).header("Authorization", platform)
                 .contentType("application/json").content("""
-                        {"status":"ACTIVE","starts_at":100,"expires_at":50,"expires_at":null}
+                        {"status":"ACTIVE","starts_at":100,"expires_at":50,"expires_at":null,"expected_version":0}
                         """)).andExpect(status().isBadRequest()).andExpect(jsonPath("$.code").value("INVALID_REQUEST"));
         assertThat(jdbc.queryForObject("SELECT count(*) FROM iam_tenant_subscription WHERE product_id=?",
                 Integer.class, product)).isZero();
@@ -926,11 +926,11 @@ class AdminApiIT extends ContainerIntegrationTest {
                 """, Long.class, tenant, target)).isEqualTo(4);
     }
 
-    private MockHttpServletRequestBuilder subscription(UUID scope, UUID product, String status) {
+    private MockHttpServletRequestBuilder subscription(UUID scope, UUID product, String status, long expectedVersion) {
         return put(TENANTS + "/" + scope + "/subscriptions/" + product).header("Authorization", platform)
                 .contentType("application/json").content("""
-                        {"status":"%s","starts_at":0,"expires_at":null}
-                        """.formatted(status));
+                        {"status":"%s","starts_at":0,"expires_at":null,"expected_version":%d}
+                        """.formatted(status, expectedVersion));
     }
 
     @Test
@@ -940,11 +940,31 @@ class AdminApiIT extends ContainerIntegrationTest {
                     : TENANTS + "/invalid/subscriptions/" + UUID.randomUUID();
             mvc.perform(put(path).header("Authorization", platform).contentType("application/json")
                     .content("""
-                            {"status":"DISABLED","starts_at":0,"expires_at":null}
+                            {"status":"DISABLED","starts_at":0,"expires_at":null,"expected_version":0}
                             """)).andExpect(status().isBadRequest());
         }
         UUID product = UUID.randomUUID();
-        assertLimited(subscription(tenant, product, "DISABLED"), "SUBSCRIPTION_PUT", product, tenant, 600);
+        assertLimited(subscription(tenant, product, "DISABLED", 0), "SUBSCRIPTION_PUT", product, tenant, 600);
+    }
+
+    @Test
+    void staleSubscriptionWriteIsAuditedAndCountsOnlyAsAnAttempt() throws Exception {
+        UUID product = jdbc.queryForObject("""
+                INSERT INTO iam_product(product_code,product_name) VALUES ('STALE','测试') RETURNING id
+                """, UUID.class);
+        mvc.perform(put(TENANTS + "/" + tenant + "/subscriptions/" + product).header("Authorization", platform)
+                .contentType("application/json").content("""
+                        {"status":"ACTIVE","starts_at":0,"expires_at":null}
+                        """)).andExpect(status().isBadRequest()).andExpect(jsonPath("$.code").value("INVALID_REQUEST"));
+        mvc.perform(subscription(tenant, product, "ACTIVE", 0)).andExpect(status().isOk());
+        mvc.perform(subscription(tenant, product, "DISABLED", 0)).andExpect(status().isConflict())
+                .andExpect(jsonPath("$.code").value("RESOURCE_CONFLICT"));
+        assertThat(redis.opsForValue().get("iam:limit:subscription:disable:" + actor)).isEqualTo("1");
+        assertThat(redis.hasKey("iam:alert:SUBSCRIPTION_DISABLE:" + actor + ":SUCCESS_THRESHOLD")).isFalse();
+        assertThat(jdbc.queryForObject("""
+                SELECT count(*) FROM iam_audit_log WHERE actor_id=? AND action='SUBSCRIPTION_PUT'
+                    AND result='FAILURE' AND target=? AND summary='RESOURCE_CONFLICT'
+                """, Integer.class, actor, product.toString())).isOne();
     }
 
     @Test
@@ -955,28 +975,28 @@ class AdminApiIT extends ContainerIntegrationTest {
         String counter = "iam:limit:subscription:disable:" + actor;
         String successes = "iam:alert:SUBSCRIPTION_DISABLE:" + actor + ":SUCCESS_THRESHOLD";
         UUID initiallyDisabled = anotherTenant();
-        mvc.perform(subscription(initiallyDisabled, product, "DISABLED")).andExpect(status().isOk());
-        mvc.perform(subscription(initiallyDisabled, product, "DISABLED")).andExpect(status().isOk());
+        mvc.perform(subscription(initiallyDisabled, product, "DISABLED", 0)).andExpect(status().isOk());
+        mvc.perform(subscription(initiallyDisabled, product, "DISABLED", 1)).andExpect(status().isOk());
         assertThat(redis.hasKey(successes)).isFalse();
         assertThat(jdbc.queryForObject("""
                 SELECT entitlement_version FROM iam_tenant_subscription WHERE tenant_id=? AND product_id=?
                 """, Long.class, initiallyDisabled, product)).isOne();
         for (var scope : List.of(tenant, anotherTenant(), anotherTenant())) {
-            mvc.perform(subscription(scope, product, "ACTIVE")).andExpect(status().isOk());
+            mvc.perform(subscription(scope, product, "ACTIVE", 0)).andExpect(status().isOk());
             assertThat(redis.hasKey(successes + ":sent")).isFalse();
-            mvc.perform(subscription(scope, product, "DISABLED")).andExpect(status().isOk())
+            mvc.perform(subscription(scope, product, "DISABLED", 1)).andExpect(status().isOk())
                     .andExpect(jsonPath("$.status").value("DISABLED"))
                     .andExpect(jsonPath("$.disabled_now").doesNotExist())
                     .andExpect(jsonPath("$.disabledNow").doesNotExist());
         }
         assertThat(redis.hasKey(successes + ":sent")).isTrue();
         assertThat(redis.opsForValue().get(counter)).isEqualTo("5");
-        mvc.perform(subscription(tenant, product, "ACTIVE")).andExpect(status().isOk());
+        mvc.perform(subscription(tenant, product, "ACTIVE", 2)).andExpect(status().isOk());
         String state = "iam:entitlement:" + tenant + ":SUBLIMIT";
         String before = redis.opsForValue().get(state);
         assertThat(before).contains("ACTIVE");
         for (int i = 0; i < 3; i++) {
-            assertLimited(subscription(tenant, product, "DISABLED"), "SUBSCRIPTION_PUT", product, tenant, 600);
+            assertLimited(subscription(tenant, product, "DISABLED", 3), "SUBSCRIPTION_PUT", product, tenant, 600);
         }
         assertThat(redis.hasKey("iam:alert:SUBSCRIPTION_DISABLE:" + actor + ":REPEATED_429:sent")).isTrue();
         assertThat(redis.opsForValue().get(state)).isEqualTo(before);
@@ -1004,13 +1024,15 @@ class AdminApiIT extends ContainerIntegrationTest {
         mvc.perform(get(products).header("Authorization", platform).param("keyword", "REPORT"))
                 .andExpect(jsonPath("$.items[0].product_id").value(product.toString()));
         String base = TENANTS + "/" + tenant + "/subscriptions";
-        String body = "{\"starts_at\":1700000000,\"expires_at\":null,\"status\":\"ACTIVE\"}";
+        String body = "{\"expected_version\":0,\"starts_at\":1700000000,\"expires_at\":null,\"status\":\"ACTIVE\"}";
         mvc.perform(put(base + "/" + product).header("Authorization", local).contentType("application/json")
                 .content(body)).andExpect(status().isForbidden());
         mvc.perform(put(base + "/" + product).header("Authorization", platform).contentType("application/json")
                 .content(body)).andExpect(status().isOk()).andExpect(jsonPath("$.expires_at").hasJsonPath())
+                .andExpect(jsonPath("$.entitlement_version").value(1)).andExpect(jsonPath("$.expected_version").doesNotExist())
                 .andExpect(jsonPath("$.publication").doesNotExist()).andExpect(jsonPath("$.starts_at").value(1700000000));
         mvc.perform(get(base).header("Authorization", platform))
+                .andExpect(jsonPath("$.items[0].entitlement_version").value(1))
                 .andExpect(jsonPath("$.items[0].product_id").value(product.toString()));
         mvc.perform(patch(products + "/" + product).header("Authorization", platform).contentType("application/json")
                 .content("{\"product_code\":\"OTHER\"}")).andExpect(status().isBadRequest());

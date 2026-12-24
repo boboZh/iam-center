@@ -48,6 +48,7 @@ mvn -Pintegration -Dit.test=PortalContextIT,AdminBffIT,PortalBrowserE2E verify
 管理站点从同源 `/bff/admin/session` 读取登录状态和 CSRF 令牌。登录、业务请求和退出均经同源 `/bff/admin/`。单次退出后跳转至 Portal 的 `/logout` 确认清理统一登录会话。
 
 - `/platform` 按角色显示租户与订阅、产品、全局账号、OAuth 客户端、签名密钥、审计和授权状态运维。审计员仅能查看首页及审计。Outbox 重试和 Guard 恢复只向平台管理员及超级管理员开放，逐条二次确认。
+- 编辑租户订阅时保留打开表单时的版本，开通新订阅使用版本 0。提交前重新读取列表，写入时由服务端复核版本。冲突后关闭旧表单并刷新订阅，请核对状态和有效期后重新操作。页面不会自动重试写入。
 - `iam-admin-web` 在平台只读，回调地址和密钥由部署运维人员维护。业务客户端的注册与管理见[服务端说明](../server/README.md)。
 - `/tenant` 仅管理当前租户成员。新建账号一次性显示初始凭证，复用已有账号时沿用原密码。
 

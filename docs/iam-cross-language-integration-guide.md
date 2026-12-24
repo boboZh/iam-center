@@ -1,11 +1,11 @@
 # IAM 跨语言接入规范 · V1.0.0
 
-2026-12-17 初版，2026-12-23 修订。适用于 IAM、Web BFF、小程序和业务资源服务器。HTTP 字段和鉴权方式见 [OpenAPI](openapi-v1.yaml)，PostgreSQL 基线见 [物理 DDL](iam-v1.sql)。时间均为 UTC Unix **秒**，禁止毫秒、浮点和数字字符串。UUID 使用小写带连字符形式。接口仅经 HTTPS，JSON 使用 UTF-8。成功直接返回定义的对象、数组或 204，失败返回稳定的 `code`、脱敏 `message` 和 `request_id`，OAuth 端点按下文处理。
+2026-12-17 初版，2026-12-24 修订。适用于 IAM、Web BFF、小程序和业务资源服务器。HTTP 字段和鉴权方式见 [OpenAPI](openapi-v1.yaml)，PostgreSQL 基线见 [物理 DDL](iam-v1.sql)。时间均为 UTC Unix **秒**，禁止毫秒、浮点和数字字符串。UUID 使用小写带连字符形式。接口仅经 HTTPS，JSON 使用 UTF-8。成功直接返回定义的对象、数组或 204，失败返回稳定的 `code`、脱敏 `message` 和 `request_id`，OAuth 端点按下文处理。
 
 ## 1. 接入决策与信任边界
 
 - SAS 负责 OIDC、一次性授权码与 PKCE。授权上下文持久化到 SAS 表，多实例共享。独立 RT 存储在同一事务中完成消费与轮换，SAS 不得落原始 RT。客户端通过注册行主键关联元数据，服务端从产品外键解析受众。仅管理客户端 `iam-admin-web` 不绑定业务产品，平台和租户管理按原角色规则授权。
-- Web 和小程序分别登记，共用同一产品的启用状态和目标租户的订阅。停用产品影响所有租户，停用订阅仅影响该租户的该产品。客户端无独立启停。接入方须移除客户端启停调用以及对登记和列表中 `Client.status` 的依赖，继续校验 `client_id` 和 `client_type`。
+- 所有业务产品均可分别登记 Web 和小程序客户端。同一产品的各端共用产品启用状态和目标租户的订阅。停用产品影响所有租户，停用订阅仅影响该租户的该产品。客户端无独立启停。接入方须移除客户端启停调用以及对登记和列表中 `Client.status` 的依赖，继续校验 `client_id` 和 `client_type`。
 - Web 采用同源 BFF 机密客户端，浏览器只持本域会话标识。小程序使用独立客户端和微信临时代码，不持 AppSecret。业务后端本地验签并查询授权状态，IAM 不接收门店、岗位或菜单权限。各语言独立实现，按第 7 节验收。
 - 内部服务使用 mTLS 和来源白名单。IAM 验证证书链、有效期和登记的服务身份，从证书身份映射唯一产品。网关终止 mTLS 时仅接受可信网关注入的已验证身份，剥离外来同名头。外网不发布内部路径。服务身份、BFF 客户端凭证、用户 AT 和 Redis ACL 凭证不可互换。
 - V1 建号、加成员和手机号登录接受大陆 11 位数字，允许可选的 `+86` 前缀及号码前后、数字间的空白。IAM 先去空白和前缀，再校验 11 位数字，查重、匹配和存储使用相同标准值。用户名去首尾空白、转小写，禁纯 11 位数字。敏感响应使用 `Cache-Control: no-store`。密码、完整 Token、授权码、Cookie、微信凭证和密钥禁止进入日志或审计。
@@ -43,8 +43,8 @@ BFF（Backend for Frontend）是服务于对应 Web 页面的后端。智能填�
 
 ### 微信与业务租户
 
-- `POST /api/auth/wechat/login` 仅提交 client_id 与 wx.login 的 code。确认登记类型为 WECHAT_MINI、关联产品为 FORM 且产品已启用，按服务端密钥引用换取 openid。按 (WECHAT_MINI, app_id, openid) 查绑定，忽略 unionid。未绑定返回 409 UNBOUND_EXTERNAL_IDENTITY，含 binding_ticket 和 expires_in=300。Redis 私有记录绑定 client_id、product_code、app_id、openid。
-- `POST /api/auth/wechat/bind` 只接收 binding_ticket 和 phone_code。原子消费一次，凭证失效或映射变化要求重新登录。服务端调用 getPhoneNumber，匹配已有 PERSONAL，未找到返回 403 ACCESS_DENIED 并提示联系管理员。同小程序内任一方向冲突返回 409 IDENTITY_CONFLICT。拒绝客户端传入明文手机号、openid 或 unionid。首次绑定和再次登录签发前复核注册与授权。微信不承担强制改密。
+- `POST /api/auth/wechat/login` 仅提交 client_id 与 wx.login 的 code。按 client_id 确认登记类型为 WECHAT_MINI 且关联产品已启用，按服务端密钥引用换取 openid。按 (WECHAT_MINI, app_id, openid) 查绑定，忽略 unionid。未绑定返回 409 UNBOUND_EXTERNAL_IDENTITY，含 binding_ticket 和 expires_in=300。Redis 私有记录绑定 client_id、product_code、app_id、openid。
+- `POST /api/auth/wechat/bind` 只接收 binding_ticket 和 phone_code。原子消费一次，凭证失效或映射变化要求重新登录。服务端按当前 AppID 调用 getPhoneNumber 核验手机号。不同小程序的相同授权号码匹配同一已有 PERSONAL，未找到返回 403 ACCESS_DENIED 并提示联系管理员。同小程序内任一方向冲突返回 409 IDENTITY_CONFLICT。拒绝客户端传入明文手机号、openid 或 unionid。首次绑定和再次登录签发前复核注册与授权。微信不承担强制改密。
 - 业务 Web 和微信排除专用账号。按产品筛选启用租户、ACTIVE 且未移除的本人关系和当前有效订阅。0 个返回 403 NO_AVAILABLE_TENANT，1 个自动进入，多个优先上次有效租户，否则按 joined_at、tenant_id 升序取首个。历史选择失效时返回 tenant_fallback=true 提示，首次为 false。业务签发结果含 tenant_id 与 tenant_fallback。仅成功登录和切换更新 (account_id, product_id) 偏好，同产品跨端共享。刷新不更新。业务不发选租户凭证。
 - 个人信息页标明当前租户。打开切换入口时重新请求 `GET /api/iam/me`，Web 经 BFF 代理。IAM 按已验证会话中的账号和产品重查上述候选，不读取业务本地权限。仅多个候选时允许选择，切换前提醒未保存修改。列表仅供展示。
 - BFF `/auth/switch-tenant` 转发 AT 与唯一字段 target_tenant_id。IAM 从原会话取账号、客户端和产品，复核客户端登记、产品启用状态及来源和目标的租户授权。目标无权返回 403，原会话和偏好不变。成功签发独立 sid 和双 Token，沿用原绝对期限，原 sid 可独立刷新和退出。BFF 成功后原子切换并递增上下文版本，旧标签写入携带的版本不符时拒绝并提示重载。清空旧租户缓存，重载档案、角色和数据。
@@ -308,7 +308,7 @@ return UserContext(c.sub, c.tenant_id, configuredProduct, c.client_id, c.client_
 | AC-01 默认租户 | Web、微信分别覆盖 0、1、多个候选。0 返回 403，1 自动进入，多时首次按 joined_at 升序，同时间取较小 tenant_id。切 T2 后同产品另一端进入 T2，另一产品偏好不变。历史租户失效后自动回退并提示。仅该场景 tenant_fallback 为 true |
 | AC-01、AC-16 本地权限 | IAM 选中 T1，T1 无本地权限而 T2 有。T1 数据请求返回 403，页面无业务数据，仍可获取最新候选并切到 T2。T2 按本地权限加载，不残留 T1 数据 |
 | AC-23 切换 | 打开切换入口时验证实际查询了最新候选。分别在列出后移除或禁用成员、停用租户、停用或到期订阅，并测试未加入的目标。提交得 403，来源会话与偏好不变。成功时新旧 sid 可独立刷新和退出，绝对截止相同，旧标签写被拒绝 |
-| AC-06 微信 | 无 unionid 首次 409，绑定成功后再登无需手机号。错误客户端类型、伪造身份、未建号、绑定期间注册映射变化、300 秒到期和重复消费均拒绝，双向冲突 409 |
+| AC-06 微信 | 不同 AppID 首次各自返回 409，同一手机号分别绑定同一账号。无目标产品订阅时拒绝绑定。再登无需手机号，解绑仅影响所选身份。无需微信开放平台，unionid 仅预留。错误客户端类型、伪造身份、未建号、绑定期间注册映射变化、300 秒到期和重复消费均拒绝，双向冲突 409 |
 | AC-12 回调白名单 | 注册及替换后从持久层读回，逐项核对白名单，合法地址可授权。包含分隔符的地址必须无损往返或在保存前明确拒绝。未登记地址不能收到授权码，兑换时替换原地址也必须失败 |
 | AC-12 授权码与 Cookie | 并发兑换同一码仅一次成功，跨客户端、缺 S256、错误 verifier 均失败。state 错误、缺 ID Token、nonce 缺失或错配均不建会话。拒绝跨站写和缺 CSRF 的写请求，浏览器拿不到 AT/RT |
 | Web 兑换与刷新响应 | 三个入口分别兑换、刷新，按第 2 节表格同时校验请求类型和入口。兑换缺 ID Token 必须拒绝，刷新有无 ID Token 均可。逐项删除必填租户字段、添加禁止字段、返回错配 scope、刷新时变更租户或标记回退，均不得建立或更新会话 |

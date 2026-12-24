@@ -30,7 +30,40 @@ module.exports = async (page, input, portal, layout) => {
   await page.waitForURL(admin + '/' + entry)
   await page.locator('nav').waitFor()
   if (scenario === 'entry' || scenario === 'tenant-entry') {
-    await page.goto(admin + (entry === 'platform' ? '/tenant' : '/platform'))
+    if (scenario === 'entry') {
+      const start = requests.length
+      const current = async (path, title) => {
+        await page.waitForURL(admin + path)
+        await page.locator('header').getByRole('heading', {name:title, exact:true}).waitFor()
+        assert.equal(await page.locator('nav [aria-current="page"]').innerText(), title)
+        assert.ok((await page.title()).startsWith(title + ' · '))
+        // 标题先于列表更新。等查询完成再导航，避免请求被中断后收尾的 allHeaders() 一直等待。
+        await page.getByText(/^共 \d+ 条$/).waitFor()
+      }
+      await page.locator('.shortcuts').getByText('租户管理').click()
+      await current('/platform/tenants', '租户管理')
+      await page.locator('nav').getByText('产品目录').click()
+      await current('/platform/products', '产品目录')
+      await page.goBack()
+      await current('/platform/tenants', '租户管理')
+      await page.goForward()
+      await current('/platform/products', '产品目录')
+      const navigation = requests.slice(start)
+      assert.equal(navigation.filter(r => r.isNavigationRequest()).length, 0)
+      assert.equal(navigation.filter(r => r.url() === admin + '/bff/admin/session').length, 0)
+    }
+    // 暂停首次会话响应，确认登录状态未知时不会先展示入口选择。
+    let resume
+    const pending = new Promise(resolve => { resume = resolve })
+    await page.route(admin + '/bff/admin/session', async route => {
+      await pending
+      await route.continue()
+    }, {times:1})
+    try {
+      await page.goto(admin + (entry === 'platform' ? '/tenant' : '/platform'))
+      await page.getByRole('status').waitFor()
+      assert.equal(await page.getByText('选择管理入口').count(), 0)
+    } finally { resume() }
     await page.locator('nav').waitFor()
     assert.equal(page.url(),admin + '/' + entry)
     await text(entry === 'platform' ? '平台管理员' : '租户管理员')

@@ -109,7 +109,7 @@ SELECT redirect_uris FROM oauth2_registered_client WHERE client_id = 'iam-admin-
 
 业务登记请求不得指定 `client_id` 或 `client_secret`。每个客户端分别使用 IAM 返回的 `client.client_id`。替换配置和轮换密钥时保留原标识。业务 WEB 的 `client_secret` 仅在登记或轮换成功时展示一次，轮换后更新对应 BFF 的密钥。
 
-业务登记、分页查询、配置替换及密钥轮换由 `ClientService` 提供，公共 HTTP 入口为 `/api/admin/clients`。WEB 回调地址按 SAS 格式拼接后最多 1000 字符，拒绝原始逗号并校验读回集合。小程序仅接入 FORM，登记时提交服务端配置引用，禁止提交微信 AppSecret。V3 完成后管理端读取缺失的 BFF 密钥时会报错。
+业务登记、分页查询、配置替换及密钥轮换由 `ClientService` 提供，公共 HTTP 入口为 `/api/admin/clients`。WEB 回调地址按 SAS 格式拼接后最多 1000 字符，拒绝原始逗号并校验读回集合。所有业务产品均可登记小程序，登记时提交服务端配置引用，禁止提交微信 AppSecret。V3 完成后管理端读取缺失的 BFF 密钥时会报错。
 
 全局停用产品使用 `PATCH /api/admin/products/{product_id}`，影响所有租户的该产品。停用单个租户的订阅使用 `PUT /api/admin/tenants/{tenant_id}/subscriptions/{product_id}`，仅影响指定租户的该产品。两种操作均覆盖 Web 和小程序。`iam-admin-web` 无业务产品，仍按平台或租户管理角色授权。
 
@@ -173,7 +173,9 @@ Redis 以 Cookie 摘要定位会话，AT 和 RT 加密保存，存活时间受 R
 | 成员移除 `member-removal` | `window-seconds=60`，每租户内每操作者 `per-actor=10`，单次移除 1 人 | 同一租户 `alert-seconds=300` 秒内成功移除 `alert-members=20` 名不同成员 |
 | 租户订阅停用 `subscription-disable` | `window-seconds=600`，每操作者 `per-actor=5`，每次提交 `DISABLED` 均计数 | 同一窗口长度内，同一操作者将 `alert-tenants=3` 个不同租户的订阅从 ACTIVE 改为 DISABLED |
 
-订阅写入沿用 `SUBSCRIPTION_PUT` 审计。新建即停用、重复停用不会触发成功告警。开通、续期、恢复和全局产品目录操作不占用租户订阅停用额度。
+订阅列表和写入成功响应均返回 `entitlement_version`。PUT 必传整数 `expected_version`，首次开通传 0，已有订阅传编辑依据的版本。缺失或非法返回 400。准备和写入时均在锁内核对版本，版本不匹配或已达上限且需要递增时返回 409 `RESOURCE_CONFLICT`。匹配且内容不变时保留版本。升级时同步更新管理端和其他调用方。
+
+订阅写入沿用 `SUBSCRIPTION_PUT` 审计。版本冲突、新建即停用、重复停用均不会触发成功告警。开通、续期、恢复和全局产品目录操作不占用租户订阅停用额度。
 
 同一操作者同一操作在 `repeated-limit-seconds=300` 秒内收到 `repeated-limit-threshold=3` 次 429 也触发告警。相同操作、主体和规则在 `merge-seconds=600` 秒内仅告警一次。WARN 日志按 `request_id` 关联审计，仅输出操作、规则、阈值、窗口和请求 ID。告警故障保留原请求结果，无自动封禁。
 
@@ -185,6 +187,8 @@ Redis 以 Cookie 摘要定位会话，AT 和 RT 加密保存，存活时间受 R
 - `PLATFORM_SUPER_ADMIN` 账号只由数据库运维管理。应用内账号列表和计数排除超管，详情返回 `NOT_FOUND`，绑定查询返回空列表。本人和其他管理员均不得通过应用改密、重置密码、调整角色、改名、启停或变更绑定，写操作返回 `403 FORBIDDEN_ADMIN_SCOPE`。完成数据库换密后，超管仍可登录并管理其他账号。只能授撤 `PLATFORM_ADMIN` 和 `PLATFORM_AUDITOR`。
 
 ### 超级管理员密码维护
+
+本地 V3 首次换密可在仓库根目录执行 `./deploy/init-platform-admin.sh`。先停止 Java 后端，关闭其他 iam 数据库连接，保留 PostgreSQL 运行。仅用于未开放、无存量会话和缓存的本地环境。脚本读取根目录 .env 的 DB_PORT 和 DB_PASSWORD，连接本机 iam_center。按提示隐藏输入两次新密码，不能沿用引导密码。成功后从 .env 移除 IAM_BOOTSTRAP_ADMIN_PASSWORD，重启后端，从平台管理入口用 platform_admin 和新密码登录。已换密账号不可重复执行。隔离回归测试使用 `sh deploy/tests/init-platform-admin.sh`，需要 Docker。
 
 V3 的 `must_change_password=true` 表示等待数据库换密。此时禁止签发管理会话，不进入 Web 强制改密流程。已有数据库中仍为 true 的超管按相同方式处理，已完成换密的账号无需重复操作。
 
@@ -202,13 +206,15 @@ V3 的 `must_change_password=true` 表示等待数据库换密。此时禁止签
 
 ### 微信登录配置与手机号核验
 
-微信登录要求登记类型为 `WECHAT_MINI`，关联产品为 `FORM` 且产品已启用。服务端按 `wechat_app_secret_ref` 读取外置配置，默认允许部署模板中的 `WECHAT_REPORT_APP_SECRET`。使用其他配置名时，在 `iam.wechat.secret-refs` 列出允许的微信配置名（逗号分隔，只填名称）。引用未获允许、未配置或为空时返回 503，不发送微信请求。登录码换取的结果只使用 openid。
+微信登录根据 `client_id` 确定所属产品，要求登记类型为 `WECHAT_MINI` 且关联产品已启用。服务端按 `wechat_app_secret_ref` 读取外置配置，默认允许部署模板中的 `WECHAT_REPORT_APP_SECRET`。使用其他配置名时，在 `iam.wechat.secret-refs` 列出允许的微信配置名（逗号分隔，只填名称）。引用未获允许、未配置或为空时返回 503，不发送微信请求。例如，同时接入填报和收银小程序时，分别注入对应的 AppSecret，设置 `iam.wechat.secret-refs=WECHAT_REPORT_APP_SECRET,WECHAT_POS_APP_SECRET`，并为各客户端登记对应的 AppID 和引用名。
+
+用户在每个小程序首次登录时分别授权手机号。不同 AppID 核验到相同手机号时，分别绑定同一已有个人账号。后续按 AppID 和 openid 查询，解绑只删除目标身份。`unionid` 仅预留，接入多个小程序无需绑定微信开放平台。
 
 `POST /api/auth/wechat/login` 仅接收 `client_id`、`code`。先查登录来源 IP 额度，无效微信登录码计入 IP 失败次数。找到绑定后再检查账号与 IP 额度。未绑定返回 409 和 300 秒一次性 `binding_ticket`，不能用作会话。已绑定的个人账号按业务 Web 规则自动进入租户。签发事务重查绑定、注册和租户授权，保存会话和最近租户。无可用租户返回 403。
 
 V1 仅注册 `WechatPhoneVerifyProvider`（`WECHAT_PHONE_CODE`）。`POST /api/auth/wechat/bind` 只接收 `binding_ticket` 和 `phone_code`。绑定服务原子消费凭证、复核客户端映射后，按服务端配置引用读取 AppSecret，构造 `MiniApp` 并传入 `verify(app, phoneCode)`。每次核验普通模式获取微信稳定版令牌，再提交一次手机号授权码。只接受水印 AppID 一致、区号为 86 的号码，返回标准化的 11 位手机号。调用方仅用该结果匹配已有个人账号。
 
-未匹配到个人账号返回 403 并提示联系租户管理员。超级管理员禁止通过应用新增绑定，返回 403 FORBIDDEN_ADMIN_SCOPE。其他账号任一方向已有绑定返回 409。签发前再次核对注册、账号与租户，身份记录、会话及最近租户一起提交，失败需重新登录获取凭证。绑定按 AppID 和 openid 组合的带密钥摘要限流，默认每 600 秒 5 次，支持 `iam.wechat.bind-window-seconds` 和 `iam.wechat.bind-requests`。同一窗口时长内 3 次冲突或 5 分钟内 3 次 429 触发告警，同一规则和主体 10 分钟内合并。
+未匹配到个人账号返回 403 并提示联系租户管理员。超级管理员禁止通过应用新增绑定，返回 403 FORBIDDEN_ADMIN_SCOPE。同一 AppID 下账号或 openid 已有绑定时返回 409。签发前再次核对注册、账号与租户，身份记录、会话及最近租户一起提交，失败需重新登录获取凭证。绑定按 AppID 和 openid 组合的带密钥摘要限流，默认每 600 秒 5 次，支持 `iam.wechat.bind-window-seconds` 和 `iam.wechat.bind-requests`。同一窗口时长内 3 次冲突或 5 分钟内 3 次 429 触发告警，同一规则和主体 10 分钟内合并。
 
 不得记录密钥、令牌、授权码、原始手机号或包含令牌的请求 URL。`SMS_CODE` 仅预留策略标识，未来可独立实现 `PhoneVerifyProvider<C>`，自行定义核验上下文。
 
@@ -298,9 +304,9 @@ iam:
 
 `RefreshTokenStore.create` 接收服务端已认证上下文，按状态键排序加锁，在同一事务内保存初始版本、签发 AT、仅持久化 256 位 RT 的 SHA-256 小写十六进制摘要并登记会话 Outbox。授权回调在该事务内执行，只接收 AT。提交后按 sid 发布。空闲期 `iam.refresh.idle-ttl` 默认为 7d，绝对期限 `iam.refresh.absolute-ttl` 默认为 30d，均须为正整数秒的时长。空闲截止不超过绝对截止。
 
-Web 的 `RefreshTokenRotationAuthenticationProvider` 接收 SAS 已通过 Basic 认证的请求。小程序通过 `POST /api/auth/refresh` 提交 `client_id`、`refresh_token`，校验 FORM 小程序登记后调用 `RefreshTokenStore.refreshMini`。二者先核对归属，已消费凭证独立提交整条 sid 撤销并同步尝试发布，再报告重放。Web 将稳定业务码放入 OAuth2Error 的 description 供兑换端点映射到 code。正常轮换不更新版本、偏好和绝对截止。空闲截止只延后，不因实例间配置不同而提前，也不超过原绝对截止。刷新请求在确认凭证归属前被拒绝时，审计只记录固定目标和错误码，不记录凭证及请求参数。小程序刷新成功沿用原租户，`tenant_fallback=false`。重放返回 HTTP 401 和 `REFRESH_REPLAY_DETECTED`。
+Web 的 `RefreshTokenRotationAuthenticationProvider` 接收 SAS 已通过 Basic 认证的请求。小程序通过 `POST /api/auth/refresh` 提交 `client_id`、`refresh_token`，校验小程序登记后调用 `RefreshTokenStore.refreshMini`。二者先核对归属，已消费凭证独立提交整条 sid 撤销并同步尝试发布，再报告重放。Web 将稳定业务码放入 OAuth2Error 的 description 供兑换端点映射到 code。正常轮换不更新版本、偏好和绝对截止。空闲截止只延后，不因实例间配置不同而提前，也不超过原绝对截止。刷新请求在确认凭证归属前被拒绝时，审计只记录固定目标和错误码，不记录凭证及请求参数。小程序刷新成功沿用原租户，`tenant_fallback=false`。重放返回 HTTP 401 和 `REFRESH_REPLAY_DETECTED`。
 
-FORM 产品停用时，小程序提交未消费的 RT 返回 `403 ACCESS_DENIED`，保留未消费状态。归属匹配的已消费 RT 仍触发重放撤销。通过产品或订阅管理接口停用再恢复后，受影响的旧会话因订阅版本变化无法继续刷新。
+关联产品停用时，小程序提交未消费的 RT 返回 `403 ACCESS_DENIED`，保留未消费状态。归属匹配的已消费 RT 仍触发重放撤销。通过产品或订阅管理接口停用再恢复后，受影响的旧会话因订阅版本变化无法继续刷新。
 
 业务订阅自然到期时，若 RT、会话和各项授权版本仍有效，Web 刷新返回 `invalid_grant` 并携带 `PRODUCT_NOT_SUBSCRIBED`，小程序刷新抛出同一业务码。失败审计记录该原因。签名期间跨过订阅截止时间也会回滚续期，保留原 RT 未消费状态。会话过期与已消费 RT 重放仍分别按 `SESSION_REVOKED` 和 `REFRESH_REPLAY_DETECTED` 处理。
 

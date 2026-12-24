@@ -3,6 +3,7 @@ package com.iam.auth;
 import java.net.URI;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.sql.Timestamp;
 import java.time.Duration;
 import java.util.Map;
 import java.util.UUID;
@@ -38,7 +39,12 @@ import static org.awaitility.Awaitility.await;
 import static org.mockito.Mockito.*;
 
 @ExtendWith(OutputCaptureExtension.class)
-@TestPropertySource(properties = "WECHAT_REPORT_APP_SECRET=mock-secret")
+@TestPropertySource(properties = {
+        "iam.wechat.secret-refs=WECHAT_REPORT_APP_SECRET,WECHAT_POS_APP_SECRET,WECHAT_TRAINING_APP_SECRET",
+        "WECHAT_REPORT_APP_SECRET=mock-secret",
+        "WECHAT_POS_APP_SECRET=mock-pos-secret",
+        "WECHAT_TRAINING_APP_SECRET=mock-training-secret"
+})
 class WechatLoginIT extends WebAuthFixture {
     @MockitoBean WechatCodeExchange exchange;
     @MockitoBean WechatPhoneVerifyProvider phones;
@@ -53,21 +59,25 @@ class WechatLoginIT extends WebAuthFixture {
 
     @BeforeEach
     void mini() {
-        var actor = jdbc.queryForObject("""
-                UPDATE iam_account SET must_change_password=false
-                WHERE platform_role='PLATFORM_SUPER_ADMIN' RETURNING account_id
-                """, UUID.class);
         product = jdbc.queryForObject("""
                 INSERT INTO iam_product(product_code,product_name) VALUES ('FORM','填报')
                 ON CONFLICT (product_code) DO UPDATE SET status='ACTIVE' RETURNING id
                 """, UUID.class);
         jdbc.update("UPDATE iam_client_metadata SET product_id=? WHERE registered_client_id=?", product, web.getId());
-        var body = json.createObjectNode().put("client_name", "填报").put("product_id", product.toString())
-                .put("client_type", "WECHAT_MINI").put("wechat_app_id", appId)
-                .put("wechat_app_secret_ref", "WECHAT_REPORT_APP_SECRET");
-        clientId = clients.register(actor, body).client().clientId();
+        clientId = registerMini("填报", product, app, "WECHAT_REPORT_APP_SECRET");
         when(exchange.openid(app, "login-code")).thenReturn(openid);
         when(phones.verify(app, "phone-code")).thenReturn(phone);
+    }
+
+    private String registerMini(String name, UUID productId, MiniApp mini, String secretRef) {
+        var actor = jdbc.queryForObject("""
+                UPDATE iam_account SET must_change_password=false
+                WHERE platform_role='PLATFORM_SUPER_ADMIN' RETURNING account_id
+                """, UUID.class);
+        var body = json.createObjectNode().put("client_name", name).put("product_id", productId.toString())
+                .put("client_type", "WECHAT_MINI").put("wechat_app_id", mini.appId())
+                .put("wechat_app_secret_ref", secretRef);
+        return clients.register(actor, body).client().clientId();
     }
 
     HttpResponse<String> send(String path, Object body) throws Exception {
@@ -115,7 +125,7 @@ class WechatLoginIT extends WebAuthFixture {
 
     @Test
     void strictRequestAndClientTypeBeforeCodeExchange() throws Exception {
-        for (var extra : new String[]{"phone", "openid", "unionid", "product_code", "tenant_id"}) {
+        for (var extra : new String[]{"phone", "openid", "unionid", "product_id", "product_code", "tenant_id"}) {
             error(send("wechat/login", Map.of("client_id", clientId, "code", "login-code", extra, "forged")), 400, "INVALID_REQUEST");
         }
         error(send("wechat/login", Map.of("client_id", web.getClientId(), "code", "login-code")), 403, "ACCESS_DENIED");
@@ -178,7 +188,10 @@ class WechatLoginIT extends WebAuthFixture {
     }
 
     String ticket() throws Exception {
-        var response = loginMini();
+        return ticketFrom(loginMini());
+    }
+
+    private String ticketFrom(HttpResponse<String> response) throws Exception {
         error(response, 409, "UNBOUND_EXTERNAL_IDENTITY");
         return json.readTree(response.body()).get("binding_ticket").asText();
     }
@@ -195,7 +208,7 @@ class WechatLoginIT extends WebAuthFixture {
     void firstBindingThenLoginNeverReusesPhoneOrTicket(CapturedOutput logs) throws Exception {
         var tenant = tenant("MEMBER", 0);
         String ticket = ticket();
-        for (String field : new String[]{"client_id", "phone", "openid", "unionid", "app_id"}) {
+        for (String field : new String[]{"client_id", "phone", "openid", "unionid", "app_id", "product_id", "product_code"}) {
             error(send("wechat/bind", Map.of("binding_ticket", ticket, "phone_code", "phone-code", field, "forged")),
                     400, "INVALID_REQUEST");
         }
@@ -222,6 +235,97 @@ class WechatLoginIT extends WebAuthFixture {
         assertThat(logs.getAll() + jdbc.queryForList("SELECT * FROM iam_audit_log"))
                 .doesNotContain(phone, openid, "phone-code", "login-code", "mock-secret", ticket,
                         body.get("access_token").asText(), body.get("refresh_token").asText());
+    }
+
+    @Test
+    void samePhoneBindsEachAppIndependentlyAndUnbindingDoesNotAffectOtherApps() throws Exception {
+        var formTenant = tenant("MEMBER", 0);
+        var posTenant = tenant("MEMBER", 1);
+        var form = json.readTree(bind(ticket()).body());
+        assertThat(form.path("tenant_id").asText()).isEqualTo(formTenant.toString());
+        assertThat(verifier.verify(form.get("access_token").asText(), "FORM").actor()).isEqualTo(account);
+
+        var pos = jdbc.queryForObject("""
+                INSERT INTO iam_product(product_code,product_name) VALUES ('POS','收银') RETURNING id
+                """, UUID.class);
+        var posApp = new MiniApp("wx" + UUID.randomUUID(), "mock-pos-secret");
+        String posId = registerMini("收银", pos, posApp, "WECHAT_POS_APP_SECRET");
+        var posLogin = Map.of("client_id", posId, "code", "pos-login-code");
+        // 即使两个 AppID 下的 openid 字符串相同，也不能复用另一小程序的绑定。
+        when(exchange.openid(posApp, "pos-login-code")).thenReturn(openid);
+        when(phones.verify(posApp, "first-phone-code")).thenReturn(phone);
+        var firstTicket = ticketFrom(send("wechat/login", posLogin));
+        error(send("wechat/bind", Map.of("binding_ticket", firstTicket, "phone_code", "first-phone-code")),
+                403, "NO_AVAILABLE_TENANT");
+        assertThat(bindings()).isOne();
+
+        jdbc.update("""
+                INSERT INTO iam_tenant_subscription(tenant_id,product_id,starts_at) VALUES (?,?,?)
+                """, posTenant, pos, Timestamp.from(clock.instant().minusSeconds(30)));
+        when(phones.verify(posApp, "pos-phone-code")).thenReturn(phone);
+        var secondTicket = ticketFrom(send("wechat/login", posLogin));
+        var bound = send("wechat/bind", Map.of("binding_ticket", secondTicket, "phone_code", "pos-phone-code"));
+        assertThat(bound.statusCode()).as(bound.body()).isEqualTo(200);
+        var tokens = json.readTree(bound.body());
+        var claims = verifier.verify(tokens.get("access_token").asText(), "POS");
+        assertThat(claims.actor()).isEqualTo(account);
+        assertThat(claims.clientId()).isEqualTo(posId);
+        assertThat(claims.tenant()).isEqualTo(posTenant);
+        assertThat(jdbc.queryForList("""
+                SELECT app_id FROM iam_external_identity WHERE account_id=? AND openid=? AND unionid IS NULL
+                """, String.class, account, openid)).containsExactlyInAnyOrder(appId, posApp.appId());
+        assertThat(jdbc.queryForList("SELECT tenant_id FROM iam_recent_tenant WHERE account_id=?", UUID.class, account))
+                .containsExactlyInAnyOrder(formTenant, posTenant);
+
+        assertThat(switchTenant(tokens.get("access_token").asText(), formTenant).statusCode()).isEqualTo(403);
+        assertThat(send("wechat/login", posLogin).statusCode()).isEqualTo(200);
+        assertThat(json.readTree(loginMini().body()).path("tenant_id").asText()).isEqualTo(formTenant.toString());
+
+        var identity = jdbc.queryForObject("SELECT id FROM iam_external_identity WHERE account_id=? AND app_id=?",
+                UUID.class, account, posApp.appId());
+        accounts.unbind(PlatformSessions.bootstrap(jdbc), account, identity);
+        error(send("wechat/login", posLogin), 409, "UNBOUND_EXTERNAL_IDENTITY");
+        assertThat(loginMini().statusCode()).isEqualTo(200);
+        verify(phones).verify(app, "phone-code");
+        verify(phones).verify(posApp, "pos-phone-code");
+    }
+
+    @Test
+    void disablingFormKeepsOtherProductLoginAndRefreshAvailableInSameTenant() throws Exception {
+        jdbc.update("UPDATE iam_account SET platform_role='PLATFORM_ADMIN' WHERE account_id=?", account);
+        var admin = adminToken(null);
+        var tenant = tenant("MEMBER", 0);
+        bound();
+        var training = jdbc.queryForObject("""
+                INSERT INTO iam_product(product_code,product_name) VALUES ('TRAINING','培训') RETURNING id
+                """, UUID.class);
+        jdbc.update("INSERT INTO iam_tenant_subscription(tenant_id,product_id,starts_at) VALUES (?,?,?)",
+                tenant, training, Timestamp.from(clock.instant().minusSeconds(30)));
+        var trainingApp = new MiniApp("wx" + UUID.randomUUID(), "mock-training-secret");
+        String trainingId = registerMini("培训", training, trainingApp, "WECHAT_TRAINING_APP_SECRET");
+        var login = Map.of("client_id", trainingId, "code", "training-login-code");
+        when(exchange.openid(trainingApp, "training-login-code")).thenReturn("training-openid");
+        when(phones.verify(trainingApp, "training-phone-code")).thenReturn(phone);
+        var ticket = ticketFrom(send("wechat/login", login));
+        var result = send("wechat/bind", Map.of("binding_ticket", ticket, "phone_code", "training-phone-code"));
+        assertThat(result.statusCode()).as(result.body()).isEqualTo(200);
+        var tokens = json.readTree(result.body());
+        var claims = verifier.verify(tokens.get("access_token").asText(), "TRAINING");
+        assertThat(claims.actor()).isEqualTo(account);
+        String raw = tokens.get("refresh_token").asText();
+        error(refreshMini(raw), 401, "INVALID_TOKEN");
+
+        changeAvailability(admin, null, "DISABLED");
+        try {
+            error(loginMini(), 403, "ACCESS_DENIED");
+            assertThat(send("wechat/login", login).statusCode()).isEqualTo(200);
+            var rotated = send("refresh", Map.of("client_id", trainingId, "refresh_token", raw));
+            assertThat(rotated.statusCode()).as(rotated.body()).isEqualTo(200);
+            var access = json.readTree(rotated.body()).get("access_token").asText();
+            assertThat(verifier.verify(access, "TRAINING").sid()).isEqualTo(claims.sid());
+        } finally {
+            changeAvailability(admin, null, "ACTIVE");
+        }
     }
 
     @Test
@@ -486,7 +590,13 @@ class WechatLoginIT extends WebAuthFixture {
         String path = global ? "/api/admin/products/" + product
                 : "/api/admin/tenants/" + subscriptionTenant + "/subscriptions/" + product;
         var body = json.createObjectNode().put("status", status);
-        if (!global) body.put("starts_at", clock.instant().minusSeconds(30).getEpochSecond()).putNull("expires_at");
+        if (!global) {
+            long version = jdbc.queryForObject("""
+                    SELECT entitlement_version FROM iam_tenant_subscription WHERE tenant_id=? AND product_id=?
+                    """, Long.class, subscriptionTenant, product);
+            body.put("starts_at", clock.instant().minusSeconds(30).getEpochSecond()).putNull("expires_at")
+                    .put("expected_version", version);
+        }
         var request = HttpRequest.newBuilder(URI.create("http://localhost:" + port + path))
                 .header("Authorization", "Bearer " + admin).header("Content-Type", "application/json")
                 .method(global ? "PATCH" : "PUT", HttpRequest.BodyPublishers.ofString(json.writeValueAsString(body)))

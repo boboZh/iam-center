@@ -432,7 +432,7 @@ paths:
     post:
       operationId: wechatLogin
       summary: 已绑定直接签发，未绑定返回 409 和一次性凭证
-      description: 按 client_id 核对 WECHAT_MINI 登记和微信配置。V1 仅接入 FORM，要求产品已启用。
+      description: 按 client_id 解析 WECHAT_MINI 登记的产品与微信配置，要求产品已启用。只按当前 AppID 和 openid 查找绑定，忽略 unionid。即使其他 AppID 已绑定，当前 AppID 未绑定仍返回 409 UNBOUND_EXTERNAL_IDENTITY。
       security: []
       responses:
         '200':
@@ -476,7 +476,7 @@ paths:
     post:
       operationId: wechatBind
       summary: 凭证一次性消费，核验微信手机号并绑定已有个人账号
-      description: 绑定及签发前复核客户端登记、产品启用状态和微信映射。映射变化、失效、凭证过期或重用均拒绝并要求重新登录。
+      description: 各 AppID 独立核验手机号，相同号码匹配同一已有个人账号。绑定及签发前复核登记映射和产品状态。映射变化、失效、凭证过期或重用均要求重新登录。无该产品可用租户时返回 403，不新增绑定。
       security: []
       responses:
         '200':
@@ -1428,7 +1428,7 @@ paths:
       tags:
       - 平台管理
       description: |
-        仅限平台管理员。WEB 和 WECHAT_MINI 均由 IAM 生成唯一且不可修改的 client_id，
+        仅限平台管理员。任何业务产品均可登记 WEB 和 WECHAT_MINI，每个客户端只关联一个产品。IAM 生成唯一且不可修改的 client_id，
         通过 client.client_id 返回。请求指定 client_id 或 client_secret 时返回 400。
         WEB 仅在登记和轮换成功时展示新密钥。小程序只提交微信密钥引用，不签发 client_secret。
   /api/admin/keys:
@@ -2578,7 +2578,13 @@ paths:
               - status
               - starts_at
               - expires_at
+              - expected_version
               properties:
+                expected_version:
+                  type: integer
+                  minimum: 0
+                  maximum: 9007199254740991
+                  description: 必填 JSON 整数。首次开通传 0，已有订阅传本次编辑所依据的 entitlement_version。
                 status:
                   type: string
                   enum:
@@ -2596,7 +2602,11 @@ paths:
                   - type: 'null'
       tags:
       - 平台管理
-      description: IAM_ADMIN，平台管理会话。审计员仅可查审计，平台角色授撤仅超级管理员。 仅影响指定租户的指定产品，Web 和小程序共用该订阅。状态或时间窗变更时递增该订阅的 entitlement_version。起止时间按 UTC Unix 秒传入，永久订阅的 expires_at 为 null。非空截止须晚于开始，越界或逆序返回 400 INVALID_REQUEST。
+      description: |-
+        IAM_ADMIN，平台管理会话。审计员仅可查审计，平台角色授撤仅超级管理员。仅影响指定租户的指定产品，Web 和小程序共用该订阅。
+        expected_version 为 0 时仅允许新建，初始 entitlement_version 为 1。更新须匹配当前版本，即使字段相同也拒绝旧版本。状态或时间窗变更时版本加一，内容相同则保留原版本。成功返回本次写入确认的版本。
+        版本不匹配或版本已达上限且需要递增时返回 409 RESOURCE_CONFLICT。请重新读取并确认后操作，禁止自动覆盖重试。
+        起止时间按 UTC Unix 秒传入，永久订阅的 expires_at 为 null。非空截止须晚于开始。时间越界或逆序、预期版本缺失或非法时返回 400 INVALID_REQUEST。
   /api/admin/clients/{client_id}/configuration:
     put:
       operationId: configureClient
@@ -3705,7 +3715,13 @@ components:
       - status
       - starts_at
       - expires_at
+      - entitlement_version
       properties:
+        entitlement_version:
+          type: integer
+          minimum: 1
+          maximum: 9007199254740991
+          description: 当前租户产品订阅版本。产品全局启停也会递增此版本。
         product_id:
           type: string
           minLength: 1

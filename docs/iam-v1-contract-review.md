@@ -12,7 +12,7 @@
 
 实测 SAS 1.4.8 默认参数映射器与行映射器按逗号拼接和拆分 [redirect_uris](iam-v1.sql#L128)。上述一条地址读回两项，无逗号和用 `%2C` 的对照组均原样返回。此测试只复现了登记值失真，没有发起授权或兑换，不能据此认定已绕过 [AC-12](../plan.md#L422)。
 
-关联点是白名单是否忠实反映登记内容。若读回的片段被当作已登记地址，授权判断可能出错。本项与授权码重用、跨客户端兑换、PKCE 校验无直接关系。[登记](openapi-v1.yaml#L1385)与[替换配置](openapi-v1.yaml#L2640)已要求总长校验及无损读回。[AC-12 用例](iam-cross-language-integration-guide.md#L312)分别检查读回集合、未登记地址发起授权和兑换时替换回调地址。
+关联点是白名单是否忠实反映登记内容。若读回的片段被当作已登记地址，授权判断可能出错。本项与授权码重用、跨客户端兑换、PKCE 校验无直接关系。[登记](openapi-v1.yaml#L1385)与[替换配置](openapi-v1.yaml#L2650)已要求总长校验及无损读回。[AC-12 用例](iam-cross-language-integration-guide.md#L312)分别检查读回集合、未登记地址发起授权和兑换时替换回调地址。
 
 ### 2. 全局禁用和重新启用
 
@@ -32,13 +32,13 @@
 
 JSON Schema 是描述 JSON 对象允许字段、类型、必填项和取值的规则。业务端用它检查 Redis 数据和回源应答。以停用成员为例，IAM 先记录拒绝意图，再把对应成员键置为 BLOCKED。数据库提交后发布最新状态及版本。处于保护窗口时业务端返回 503，防止读到旧授权。若发布失败，由补偿任务核对数据库和操作标识后恢复。
 
-[计划 §4.1](../plan.md#L356)、[接入规范](iam-cross-language-integration-guide.md#L98)与 [OpenAPI](openapi-v1.yaml#L3998) 已统一。账号、租户、成员和订阅的保护态仅包含 `status=BLOCKED` 和 UUID 格式的 `operationId`，两项均必填。带版本或时间窗的保护态样例应被拒绝。恢复后再按非保护态规则校验版本和适用的时间窗。会话键仍仅有 ACTIVE 和 REVOKED 两种状态。
+[计划 §4.1](../plan.md#L356)、[接入规范](iam-cross-language-integration-guide.md#L98)与 [OpenAPI](openapi-v1.yaml#L4014) 已统一。账号、租户、成员和订阅的保护态仅包含 `status=BLOCKED` 和 UUID 格式的 `operationId`，两项均必填。带版本或时间窗的保护态样例应被拒绝。恢复后再按非保护态规则校验版本和适用的时间窗。会话键仍仅有 ACTIVE 和 REVOKED 两种状态。
 
 ### 5. Web 兑换与刷新成功响应已拆分，已约束客户端认证失败与刷新重放
 
 [授权码兑换](openapi-v1.yaml#L128)已经明确要求返回 ID Token。BFF 生成并保存随机 nonce，收到签名有效的 ID Token 后核对其中是否包含本次登录的 nonce，缺失或不一致不得建立会话。[tenant_fallback](iam-cross-language-integration-guide.md#L51) 只告诉页面“上次使用的租户已不可用，已自动进入另一个租户”，与身份校验无关。
 
-同一个 [POST /oauth2/token](openapi-v1.yaml#L126) 的成功响应已拆为 [AuthorizationCodeTokens](openapi-v1.yaml#L3356) 和 [RefreshTokens](openapi-v1.yaml#L3364)。兑换必须返回 ID Token，刷新可省略。业务 Web 必须带两个租户字段，刷新时回退标志固定为 false。平台管理禁止两个租户字段，租户管理只带 tenant_id。
+同一个 [POST /oauth2/token](openapi-v1.yaml#L126) 的成功响应已拆为 [AuthorizationCodeTokens](openapi-v1.yaml#L3366) 和 [RefreshTokens](openapi-v1.yaml#L3374)。兑换必须返回 ID Token，刷新可省略。业务 Web 必须带两个租户字段，刷新时回退标志固定为 false。平台管理禁止两个租户字段，租户管理只带 tenant_id。
 
 刷新也可携带 ID Token，因此两种成功响应可能相同。接口用 `anyOf` 覆盖两类合法响应。BFF 和验收测试须按[请求类型与原入口](iam-cross-language-integration-guide.md#L59)同时校验，防止缺字段的业务响应被当作管理端响应接受。[关联用例](iam-cross-language-integration-guide.md#L314)覆盖三种入口的兑换和刷新。
 
@@ -46,27 +46,29 @@ JSON Schema 是描述 JSON 对象允许字段、类型、必填项和取值的�
 
 ### 6. 字段说明
 
-已清理 109 处重复的 ID Token 文案，按字段分别说明 [AT、RT 和 ID Token](openapi-v1.yaml#L3416)、[微信手机号授权码](openapi-v1.yaml#L515)、检索词等。已更正[密码重置](openapi-v1.yaml#L1999)和[账号资料](openapi-v1.yaml#L3589)的强制改密说明，补充管理员与普通成员两种重置结果示例。
+已清理 109 处重复的 ID Token 文案，按字段分别说明 [AT、RT 和 ID Token](openapi-v1.yaml#L3426)、[微信手机号授权码](openapi-v1.yaml#L515)、检索词等。已更正[密码重置](openapi-v1.yaml#L1999)和[账号资料](openapi-v1.yaml#L3599)的强制改密说明，补充管理员与普通成员两种重置结果示例。
 
 ### 7. JWK 落库与公开响应
 
-原 DDL 能保存含 JSON null 的公钥。[DDL](iam-v1.sql#L277)现要求检查结果明确为真，限制 kid、kty、n、e 的类型、内容和标识一致性。[JWKS](openapi-v1.yaml#L3314) 和数据库均排除私钥参数。结构检查不验证公私钥是否配对，[接入规范](iam-cross-language-integration-guide.md#L75)要求激活前试签验签，失败保留原签名密钥。
+原 DDL 能保存含 JSON null 的公钥。[DDL](iam-v1.sql#L277)现要求检查结果明确为真，限制 kid、kty、n、e 的类型、内容和标识一致性。[JWKS](openapi-v1.yaml#L3324) 和数据库均排除私钥参数。结构检查不验证公私钥是否配对，[接入规范](iam-cross-language-integration-guide.md#L75)要求激活前试签验签，失败保留原签名密钥。
 
 ### 8. 接口输入与数据库边界
 
 | 项目 | 修订后的规则 |
 | --- | --- |
-| [租户编码](openapi-v1.yaml#L3065)与[可用性预查](openapi-v1.yaml#L922) | 平台管理员必填编码。预查与创建共用输入规则，归一化后同时检查编码和派生用户名。预查不占号，创建冲突返回 409，停用不释放。见[AC-14](../plan.md#L424) |
+| [租户编码](openapi-v1.yaml#L3075)与[可用性预查](openapi-v1.yaml#L922) | 平台管理员必填编码。预查与创建共用输入规则，归一化后同时检查编码和派生用户名。预查不占号，创建冲突返回 409，停用不释放。见[AC-14](../plan.md#L424) |
 | [租户名](openapi-v1.yaml#L914)及[产品](openapi-v1.yaml#L1214) | 租户名最多 100 字符，名称不得全为空白，业务产品编码排除 IAM_ADMIN |
-| [客户端](openapi-v1.yaml#L3728)与[授权请求](openapi-v1.yaml#L95) | 业务标识固定 36 字符，管理端预置 iam-admin-web，名称 200，state 500，单个回调及序列化后的完整白名单各不超过 1000 |
-| [订阅](openapi-v1.yaml#L2590)与[数据库期限](iam-v1.sql#L78) | UTC Unix 秒 0 至 253402300799，永久订阅截止为 null，非空截止晚于开始 |
+| [客户端](openapi-v1.yaml#L3744)与[授权请求](openapi-v1.yaml#L95) | 业务标识固定 36 字符，管理端预置 iam-admin-web，名称 200，state 500，单个回调及序列化后的完整白名单各不超过 1000 |
+| [订阅](openapi-v1.yaml#L2596)与[数据库期限](iam-v1.sql#L78) | UTC Unix 秒 0 至 253402300799，永久订阅截止为 null，非空截止晚于开始 |
 | [建号](openapi-v1.yaml#L1083)及[加成员](openapi-v1.yaml#L2280) | 允许可选 +86 和空白，IAM 归一化后用 11 位数字查重 |
 
 [写入前校验](iam-cross-language-integration-guide.md#L13)区分单字段 Schema 校验与服务端校验。组合长度、地址无损读回、时间先后等须由服务端在写入前检查，失败返回 400，不能留下 guard。
 
-### 9. 客户端登记与可用性（2026-12-23 修订）
+### 9. 客户端登记与可用性（2026-12-24 修订）
 
-平台管理员调用 [POST /api/admin/clients](openapi-v1.yaml#L1301) 登记业务客户端时，两类客户端都必须关联产品。请求禁止指定 client_id 和 client_secret。IAM 生成唯一的业务标识并在 client.client_id 返回，保留 iam-admin-web 给引导器。替换配置和轮换密钥保持标识不变。Web 登记成功时仅展示一次 `client_secret`，小程序响应禁止携带该字段。[Client](openapi-v1.yaml#L3746) 要求 Web 的两个微信字段均为 null，小程序必须提供产品、非空白 AppID 和服务端密钥引用。列表中 iam-admin-web 的 product_id 必须为 null，业务 WEB 客户端必须关联产品。服务端仍须保证密钥仅展示一次，并确保引用字段不含 AppSecret 明文。
+平台管理员调用 [POST /api/admin/clients](openapi-v1.yaml#L1301) 为任意业务产品登记 WEB 或 WECHAT_MINI 客户端，每个客户端只关联一个产品。登记请求禁止指定 client_id 和 client_secret。IAM 生成唯一的业务标识并在 client.client_id 返回，保留 iam-admin-web 给引导器。替换配置和轮换密钥保持标识不变。Web 登记成功时仅展示一次 `client_secret`，小程序响应禁止携带该字段。[Client](openapi-v1.yaml#L3762) 要求 Web 的两个微信字段均为 null，小程序必须提供产品、非空白 AppID 和服务端密钥引用。列表中 iam-admin-web 的 product_id 必须为 null，业务 WEB 客户端必须关联产品。服务端仍须保证密钥仅展示一次，并确保引用字段不含 AppSecret 明文。
+
+[微信登录](openapi-v1.yaml#L433)根据登记确定产品并按 AppID 和 openid 识别账号。不同 AppID 分别通过[首次绑定](openapi-v1.yaml#L477)核验手机号，相同号码匹配同一已有账号。`unionid` 仅作扩展预留。登录与绑定请求均不能指定产品或直接提交微信身份。
 
 服务端与 OpenAPI 均已移除 `PUT /api/admin/clients/{client_id}/status`，登记和列表中的客户端对象均不允许 `status`。保留 OAuth 机密客户端的 HTTP Basic 认证、配置替换和 Web 密钥轮换。[空库基线](iam-v1.sql#L178)和 [Flyway V7](../server/src/main/resources/db/migration/V7__drop_client_status.sql) 均已移除客户端状态列。
 
@@ -74,7 +76,7 @@ JSON Schema 是描述 JSON 对象允许字段、类型、必填项和取值的�
 
 ### 10. 检索和批量回填
 
-[检索](openapi-v1.yaml#L2910)响应使用 [ActiveMember](openapi-v1.yaml#L4176)，仅允许 `member_status` 为 ACTIVE。服务端查询和分页计数仍须校验账号有效且成员关系未移除。[批量回填](openapi-v1.yaml#L2991)保留 [Member](openapi-v1.yaml#L3592)，允许 ACTIVE、DISABLED 和 REMOVED 三种状态。[回归测试](tests/test_member_responses.py)覆盖两个接口的状态约束。
+[检索](openapi-v1.yaml#L2920)响应使用 [ActiveMember](openapi-v1.yaml#L4192)，仅允许 `member_status` 为 ACTIVE。服务端查询和分页计数仍须校验账号有效且成员关系未移除。[批量回填](openapi-v1.yaml#L3001)保留 [Member](openapi-v1.yaml#L3602)，允许 ACTIVE、DISABLED 和 REMOVED 三种状态。[回归测试](tests/test_member_responses.py)覆盖两个接口的状态约束。
 
 ## 已明确的业务边界
 

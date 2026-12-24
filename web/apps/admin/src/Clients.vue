@@ -23,7 +23,6 @@ const appId = ref('')
 const secretRef = ref('')
 const result = ref<{id:string;secret?:string}>()
 const feedback = ref('')
-const eligible = computed(() => products.value.filter(p => type.value==='WEB' || p.product_code==='FORM'))
 const invalidRef = computed(() => /[=\s]|[0-9a-f]{32}/i.test(secretRef.value))
 async function load() {
   error.value = ''
@@ -99,9 +98,9 @@ async function copy(value:string) {
           <option value="WEB">Web</option><option value="WECHAT_MINI">微信小程序</option>
         </select></label>
         <label>关联产品<select required aria-label="关联产品" v-model="product">
-          <option value="">请选择产品</option><option v-for="p in eligible" :key="p.product_id" :value="p.product_id">{{ p.product_name }} · {{ p.product_code }}</option>
+          <option value="">请选择产品</option><option v-for="p in products" :key="p.product_id" :value="p.product_id">{{ p.product_name }} · {{ p.product_code }}</option>
         </select></label>
-        <small v-if="!eligible.length">{{ type==='WEB'?'请先创建产品。':'微信小程序仅支持 FORM，请先创建该产品。' }}</small>
+        <small v-if="!products.length">请先创建产品。</small>
       </template>
       <template v-if="type==='WEB'">
         <label>回调地址白名单<textarea v-model="redirects" required rows="4" placeholder="https://example.org/callback"></textarea></label>

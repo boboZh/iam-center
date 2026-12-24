@@ -164,6 +164,24 @@ class PortalBrowserE2E extends WebAuthFixture {
     }
 
     @Test
+    void adminSubscriptionRace() throws Exception {
+        jdbc.update("UPDATE iam_account SET platform_role='PLATFORM_ADMIN' WHERE account_id=?", account);
+        var tenant = tenant("MEMBER", 0);
+        jdbc.update("UPDATE iam_tenant SET tenant_name='云杉并发' WHERE tenant_id=?", tenant);
+        jdbc.update("UPDATE iam_product SET product_name='并发专测' WHERE id=?", product);
+        jdbc.update("""
+                UPDATE iam_tenant_subscription SET starts_at='2025-01-01T00:00:00Z', expires_at='2035-01-01T00:00:00Z'
+                WHERE tenant_id=? AND product_id=?
+                """, tenant, product);
+        browser("admin-subscription-race", "platform");
+        assertThat(jdbc.queryForObject("""
+                SELECT entitlement_version FROM iam_tenant_subscription
+                WHERE tenant_id=? AND product_id=? AND status='ACTIVE' AND starts_at='2025-01-01T00:00:00Z'
+                    AND expires_at='2036-01-01T00:00:00Z'
+                """, Long.class, tenant, product)).isEqualTo(4L);
+    }
+
+    @Test
     void adminAccounts() throws Exception {
         jdbc.update("UPDATE iam_account SET platform_role='PLATFORM_SUPER_ADMIN' WHERE account_id=?", account);
         var target = jdbc.queryForObject("""
@@ -193,12 +211,14 @@ class PortalBrowserE2E extends WebAuthFixture {
     @Test
     void adminClients() throws Exception {
         jdbc.update("UPDATE iam_account SET platform_role='PLATFORM_ADMIN' WHERE account_id=?", account);
-        jdbc.update("INSERT INTO iam_product(product_code,product_name) VALUES ('FORM','填报专测')");
+        jdbc.update("INSERT INTO iam_product(product_code,product_name) VALUES ('FORM','填报专测'),('POS','收银专测')");
         browser("admin-clients", "platform");
         assertThat(jdbc.queryForObject("""
                 SELECT count(*) FROM oauth2_registered_client c JOIN iam_client_metadata m ON m.registered_client_id=c.id
                 WHERE (client_name='业务网站专测' AND redirect_uris='https://app.test/second' AND client_secret LIKE '{bcrypt}%')
-                OR (client_name='小程序专测' AND wechat_app_id='wx-ui-updated' AND client_secret IS NULL)
+                OR (client_name='小程序专测' AND wechat_app_id='wx-ui-updated' AND client_secret IS NULL
+                    AND wechat_app_secret_ref='WECHAT_POS_APP_SECRET'
+                    AND product_id=(SELECT id FROM iam_product WHERE product_code='POS'))
                 """, Integer.class)).isEqualTo(2);
     }
 

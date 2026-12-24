@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { explain, initialize, login, logout, roles, sessionNotice, user, type Entry } from './api'
 import Tenants from './Tenants.vue'
 import Products from './Products.vue'
@@ -39,17 +39,38 @@ const pages = computed(() => {
   if (user.value.role === 'PLATFORM_AUDITOR') return [start, auditPage]
   return [start, ...platformPages, auditPage]
 })
-const page = computed(() => pages.value.find(p => p.path === location.pathname) || pages.value[0])
+const pathname = ref(location.pathname)
+const page = computed(() => pages.value.find(p => p.path === pathname.value) || pages.value[0])
 const scope = computed(() => user.value?.tenant_name || '平台管理')
+
+function syncPage() {
+  drawer.value = false
+  pathname.value = location.pathname
+  if (user.value && pathname.value !== page.value.path) {
+    pathname.value = home.value
+    history.replaceState(null, '', home.value)
+  }
+  document.title = (user.value ? page.value.title + ' · ' : '') + title
+}
+
+function navigate(event: MouseEvent, path: string) {
+  // 保留组合键点击和中键在新标签页打开链接的原生行为。
+  if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
+  event.preventDefault()
+  if (path !== location.pathname) history.pushState(null, '', path)
+  syncPage()
+  window.scrollTo(0, 0)
+}
 
 onMounted(async () => {
   try {
     await initialize()
-    if (user.value && location.pathname !== page.value.path) history.replaceState(null, '', home.value)
+    syncPage()
+    window.addEventListener('popstate', syncPage)
     ready.value = true
-    document.title = (user.value ? page.value.title + ' · ' : '') + title
   } catch (failure) { error.value = explain(failure) }
 })
+onUnmounted(() => window.removeEventListener('popstate', syncPage))
 window.addEventListener('pageshow', event => { if (event.persisted) location.reload() })
 
 async function enter(entry: Entry) {
@@ -80,13 +101,16 @@ function reload() { location.reload() }
 </script>
 
 <template>
-  <main v-if="!ready || !user" class="landing">
+  <main v-if="!ready && !error" class="landing">
+    <p role="status">正在确认登录状态…</p>
+  </main>
+  <main v-else-if="!ready || !user" class="landing">
     <section class="entry">
       <div class="brand"><img :src="logo" alt="青楚">{{ title }}</div>
       <template v-if="ended"><h1>已退出全部设备</h1><p>此账号的所有登录会话均已结束。</p><a href="/">返回管理入口</a></template>
-      <div v-else class="intro"><img :src="guide" alt=""><div><h1>选择管理入口</h1>使用用户名或手机号登录</div></div>
+      <div v-else-if="!error" class="intro"><img :src="guide" alt=""><div><h1>选择管理入口</h1>使用用户名或手机号登录</div></div>
       <template v-if="error"><p role="alert">{{ error }}</p><button @click="reload">重新加载</button></template>
-      <p v-else-if="!ended && (!ready || busy)" role="status">正在连接统一认证门户…</p>
+      <p v-else-if="!ended && busy" role="status">正在连接统一认证门户…</p>
       <template v-else-if="!ended">
         <button class="choice" :disabled="busy" @click="enter('platform')">
           <Icon name="building-2"/><span>平台管理<small>管理租户、产品与全局账号</small></span>›
@@ -103,7 +127,8 @@ function reload() { location.reload() }
       <div class="brand"><img :src="logo" alt="青楚">{{ title }}</div>
       <div class="profile"><b>{{ scope.slice(0,1) }}</b><span>{{ scope }}<small>{{ roles[user.role] }}</small></span></div>
       <nav aria-label="管理导航">
-        <a v-for="item in pages" :key="item.path" :href="item.path" :aria-current="item === page ? 'page' : undefined">
+        <a v-for="item in pages" :key="item.path" :href="item.path" @click="navigate($event, item.path)"
+          :aria-current="item === page ? 'page' : undefined">
           <Icon :name="item.icon"/>{{ item.title }}
         </a>
       </nav>
@@ -119,7 +144,9 @@ function reload() { location.reload() }
         当前登录身份为{{ roles[user.role] }}，管理范围为{{ scope }}。</div>
       </section>
       <div v-if="page.path === home" class="shortcuts">
-        <a v-for="item in pages.slice(1)" :key="item.path" :href="item.path"><Icon :name="item.icon"/>{{ item.title }}<span>›</span></a>
+        <a v-for="item in pages.slice(1)" :key="item.path" :href="item.path" @click="navigate($event, item.path)">
+          <Icon :name="item.icon"/>{{ item.title }}<span>›</span>
+        </a>
       </div>
       <component v-else :is="page.view"/>
       <dialog ref="exit" aria-label="退出登录">

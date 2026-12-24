@@ -61,6 +61,7 @@ module.exports = async ({page,label,text,click,check,assert}) => {
   await disable.item.getByText(/永久有效/).waitFor()
   await disable.item.getByText('调整期限').waitFor()
   assert.equal(writes.length,3)
+  assert.deepEqual(writes.map(request => request.postDataJSON().expected_version),[0,1,2])
   await disable.tab.close()
 
   // 暂缓刷新，确认重读不能并发启动，放行后仍在检索结果中展示最新订阅。

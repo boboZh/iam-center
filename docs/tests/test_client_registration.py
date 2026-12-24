@@ -114,7 +114,26 @@ class ClientRegistration(unittest.TestCase):
         subscription = self.body(self.paths[path]["put"]["requestBody"])
         for status in ("ACTIVE", "DISABLED"):
             product.validate({"status": status})
-            subscription.validate({"status": status, "starts_at": 0, "expires_at": None})
+            subscription.validate({"status": status, "starts_at": 0, "expires_at": None, "expected_version": 0})
+
+    def test_subscription_versions_on_create_update_and_list(self):
+        path = "/api/admin/tenants/{tenant_id}/subscriptions"
+        put = self.paths[path + "/{product_id}"]["put"]
+        request = self.body(put["requestBody"])
+        response = self.body(put["responses"]["200"])
+        listing = self.body(self.paths[path]["get"]["responses"]["200"])
+        fields = {"status": "ACTIVE", "starts_at": 0, "expires_at": None}
+        self.assertFalse(request.is_valid(fields))
+        for version in (0, 1, 9007199254740991):
+            request.validate({**fields, "expected_version": version})
+        for invalid in (None, False, -1, "1", 1.5, 9007199254740992):
+            self.assertFalse(request.is_valid({**fields, "expected_version": invalid}))
+        item = {**fields, "product_id": COMMON["product_id"]}
+        for row in (item, {**item, "entitlement_version": 0}, {**item, "entitlement_version": 9007199254740992},
+                    {**item, "entitlement_version": 1}, {**item, "entitlement_version": 9007199254740991}):
+            valid = row.get("entitlement_version") in (1, 9007199254740991)
+            self.assertEqual(response.is_valid(row), valid)
+            self.assertEqual(listing.is_valid({"items": [row], "page": 1, "size": 1, "total": 1}), valid)
 
     def test_management_and_authorization_accept_safe_ids(self):
         prefix = "/api/admin/clients/{client_id}/"
@@ -134,6 +153,20 @@ class ClientRegistration(unittest.TestCase):
             request = self.body(self.paths[path]["post"]["requestBody"])
             request.validate({"client_id": BUSINESS_ID, field: "test"})
             self.assertFalse(request.is_valid({"client_id": ADMIN_ID, field: "test"}))
+
+    def test_mini_product_and_identity_come_from_registration_and_wechat(self):
+        requests = {
+            "login": {"client_id": BUSINESS_ID, "code": "login-code"},
+            "bind": {"binding_ticket": "ticket", "phone_code": "phone-code"},
+        }
+        for action, payload in requests.items():
+            request = self.body(self.paths[f"/api/auth/wechat/{action}"]["post"]["requestBody"])
+            request.validate(payload)
+            for field in ("product_id", "product_code", "app_id", "openid", "unionid", "phone"):
+                with self.subTest(action=action, field=field):
+                    self.assertFalse(request.is_valid({**payload, field: "forged"}))
+        bind = self.body(self.paths["/api/auth/wechat/bind"]["post"]["requestBody"])
+        self.assertFalse(bind.is_valid({**requests["bind"], "client_id": BUSINESS_ID}))
 
     def test_secret_encoding_and_rotation(self):
         rotation = self.paths["/api/admin/clients/{client_id}/rotate-secret"]["post"]

@@ -93,11 +93,9 @@ public class ClientService {
                 var registered = build(id, client, hash);
                 Boolean inserted = transaction.execute(tx -> {
                     access.lockPlatformAdmin(actor);
-                    String code = jdbc.queryForList("SELECT product_code FROM iam_product WHERE id=? FOR SHARE",
-                            String.class, product).stream().findFirst()
-                            .orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND));
-                    if (type.equals("WECHAT_MINI") && !code.equals("FORM")) {
-                        throw new BusinessException(ErrorCode.INVALID_REQUEST);
+                    if (jdbc.queryForList("SELECT id FROM iam_product WHERE id=? FOR SHARE",
+                            UUID.class, product).isEmpty()) {
+                        throw new BusinessException(ErrorCode.NOT_FOUND);
                     }
                     if (!insert(registered)) {
                         tx.setRollbackOnly();

@@ -1,17 +1,23 @@
 <script setup lang="ts">
 import { ref, computed, onMounted } from 'vue'
-import { api, allPages, explain, type Status, type Product, type Tenant } from './api'
+import { api, allPages, explain, Failure, type Status, type Product, type Tenant } from './api'
 import Records from './Records.vue'
 import Editor from './Editor.vue'
 
-interface Subscription { product_id:string; status:Status; starts_at:number; expires_at:number|null }
+interface Subscription {
+  product_id:string
+  status:Status
+  starts_at:number
+  expires_at:number|null
+  entitlement_version:number
+}
 const props = defineProps<{tenant:Tenant}>()
 defineEmits<{close:[]}>()
 const path = 'tenants/' + props.tenant.tenant_id + '/subscriptions'
 const subscriptions = ref(new Map<string,Subscription>())
 const error = ref('')
 const loading = ref(false)
-const conflict = ref(false)
+const conflict = ref('')
 const product = ref<Product>()
 const current = ref<Subscription>()
 const start = ref('')
@@ -28,13 +34,16 @@ const valid = computed(() => {
 })
 async function readSubscriptions() {
   const rows = await allPages<Subscription>(path)
+  if (rows.some(row => !Number.isSafeInteger(row.entitlement_version) || row.entitlement_version < 1)) {
+    throw new Failure(0, 'INVALID_VERSION', '无法确认订阅版本，请刷新页面后重试。')
+  }
   return new Map(rows.map(row => [row.product_id,row]))
 }
 async function load() {
   if (loading.value || product.value) return
   loading.value = true
   error.value = ''
-  conflict.value = false
+  conflict.value = ''
   try {
     subscriptions.value = await readSubscriptions()
   } catch (failure) { error.value = explain(failure) }
@@ -43,7 +52,7 @@ async function load() {
 onMounted(load)
 function edit(row:Product, disable=false) {
   if (loading.value || product.value || error.value) return
-  conflict.value = false
+  conflict.value = ''
   product.value = row
   current.value = subscriptions.value.get(row.product_id)
   disabling.value = disable
@@ -53,20 +62,28 @@ function edit(row:Product, disable=false) {
 }
 async function save() {
   const id = product.value!.product_id
+  const expectedVersion = current.value ? current.value.entitlement_version : 0
   // PUT 会同时替换状态和期限。若开窗后订阅有变，必须按最新信息重新选择操作。
   subscriptions.value = await readSubscriptions()
   const latest = subscriptions.value.get(id)
-  if (latest?.status !== current.value?.status || latest?.starts_at !== current.value?.starts_at ||
-      latest?.expires_at !== current.value?.expires_at) {
+  if (latest?.entitlement_version !== current.value?.entitlement_version || latest?.status !== current.value?.status ||
+      latest?.starts_at !== current.value?.starts_at || latest?.expires_at !== current.value?.expires_at) {
     product.value = undefined
-    conflict.value = true
+    conflict.value = '订阅已变更，已刷新列表。请重新确认后操作。'
     return
   }
   const body = { status:disabling.value ? 'DISABLED' : 'ACTIVE', starts_at:stamp(start.value),
-    expires_at:permanent.value ? null : stamp(end.value) }
-  const result = await api<Subscription>(path + '/' + id,'PUT',body)
-  subscriptions.value.set(id,result)
-  product.value = undefined
+    expires_at:permanent.value ? null : stamp(end.value), expected_version:expectedVersion }
+  try {
+    const result = await api<Subscription>(path + '/' + id,'PUT',body)
+    subscriptions.value.set(id,result)
+    product.value = undefined
+  } catch (failure) {
+    if (!(failure instanceof Failure && failure.status === 409 && failure.code === 'RESOURCE_CONFLICT')) throw failure
+    product.value = undefined
+    await load()
+    conflict.value = '订阅写入冲突，本次操作未执行。请核对最新状态和期限后重新操作。'
+  }
 }
 function withSubscriptions(rows:Product[]) {
   return rows.map(row => ({ row, subscription: subscriptions.value.get(row.product_id) }))
@@ -87,7 +104,7 @@ function state(s:Subscription) {
   </section>
   <p v-if="error" role="alert">{{ error }}</p>
   <p v-else-if="loading">正在读取订阅…</p>
-  <p v-else-if="conflict" role="alert">订阅已变更，已刷新列表。请重新确认后操作。</p>
+  <p v-else-if="conflict" role="alert">{{ conflict }}</p>
   <!-- @vue-generic {Product} -->
   <Records v-show="!loading && !error" title="订阅配置" path="products" search="产品名称或编码" @refresh="load">
     <template #head><th>产品</th><th>订阅状态</th><th>起止时间（UTC）</th><th>操作</th></template>

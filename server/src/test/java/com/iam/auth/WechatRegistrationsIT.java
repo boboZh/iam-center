@@ -19,23 +19,24 @@ class WechatRegistrationsIT extends ContainerIntegrationTest {
     @Autowired ClientService clients;
 
     @Test
-    void requiresFormProductAndServerConfiguredSecrets() {
+    void resolvesRegisteredProductWithoutFormAndRequiresServerConfiguredSecrets() {
         var actor = jdbc.queryForObject("""
                 UPDATE iam_account SET must_change_password=false
                 WHERE platform_role='PLATFORM_SUPER_ADMIN' RETURNING account_id
                 """, UUID.class);
-        var product = jdbc.queryForObject("INSERT INTO iam_product(product_code,product_name) VALUES ('FORM','填报') RETURNING id", UUID.class);
-        var body = new ObjectMapper().createObjectNode().put("client_name", "填报").put("product_id", product.toString())
+        var product = jdbc.queryForObject("INSERT INTO iam_product(product_code,product_name) VALUES ('POS','收银') RETURNING id", UUID.class);
+        var body = new ObjectMapper().createObjectNode().put("client_name", "收银").put("product_id", product.toString())
                 .put("client_type", "WECHAT_MINI").put("wechat_app_id", "wx123")
                 .put("wechat_app_secret_ref", "WECHAT_REPORT_APP_SECRET");
         var id = clients.register(actor, body).client().clientId();
         var mapping = registrations.requireActiveProduct(id).mapping();
         assertThat(mapping.productId()).isEqualTo(product);
+        assertThat(mapping.productCode()).isEqualTo("POS");
         assertThat(registrations.app(mapping).appSecret()).isEqualTo("mock-wechat-secret");
         assertThat(mapping.toString()).doesNotContain("wx123", "WECHAT_REPORT_APP_SECRET");
-        var web = new ObjectMapper().createObjectNode().put("client_name", "填报").put("product_id", product.toString())
+        var web = new ObjectMapper().createObjectNode().put("client_name", "收银").put("product_id", product.toString())
                 .put("client_type", "WEB");
-        web.putArray("redirect_uris").add("https://form.test/callback");
+        web.putArray("redirect_uris").add("https://pos.test/callback");
         var webId = clients.register(actor, web).client().clientId();
         assertThatThrownBy(() -> registrations.requireActiveProduct(webId)).hasMessage("ACCESS_DENIED");
         assertThatThrownBy(() -> registrations.requireActiveProduct("iam-admin-web")).hasMessage("INVALID_REQUEST");

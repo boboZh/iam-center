@@ -59,7 +59,7 @@ final class WechatRegistrations {
                 SELECT p.id,p.product_code,m.wechat_app_id,m.wechat_app_secret_ref,
                        p.status='ACTIVE' AS product_active
                 FROM iam_client_metadata m JOIN iam_product p ON p.id=m.product_id
-                WHERE m.registered_client_id=? AND m.client_type='WECHAT_MINI' AND p.product_code='FORM'
+                WHERE m.registered_client_id=? AND m.client_type='WECHAT_MINI'
                 """, (r, i) -> {
             var mapping = new Mapping(clientId, client.getId(), r.getObject("id", UUID.class),
                     r.getString("product_code"), r.getString("wechat_app_id"), r.getString("wechat_app_secret_ref"));

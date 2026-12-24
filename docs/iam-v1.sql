@@ -180,10 +180,12 @@ CREATE TABLE iam_client_metadata (
     product_id uuid REFERENCES iam_product,
     client_type text NOT NULL CHECK (client_type IN ('WEB','WECHAT_MINI')),
     wechat_app_id text,
-    wechat_app_secret_ref text,
-    CHECK (CASE WHEN client_type='WEB' THEN wechat_app_id IS NULL AND wechat_app_secret_ref IS NULL
+    wechat_app_secret_ciphertext text,
+    wechat_app_secret_key_version integer,
+    CHECK (CASE WHEN client_type='WEB' THEN wechat_app_id IS NULL AND wechat_app_secret_ciphertext IS NULL
+                AND wechat_app_secret_key_version IS NULL
            ELSE product_id IS NOT NULL AND (wechat_app_id ~ '[^[:space:]]') IS TRUE
-                AND (wechat_app_secret_ref ~ '[^[:space:]]') IS TRUE END)
+                AND (length(wechat_app_secret_ciphertext) >= 40 AND wechat_app_secret_key_version > 0) IS TRUE END)
 );
 -- 仅 iam-admin-web 允许 product_id 为空，注册服务校验。业务端按产品和租户订阅控制可用性。client_id 为 OAuth 公开标识。
 CREATE INDEX client_product ON iam_client_metadata(product_id);

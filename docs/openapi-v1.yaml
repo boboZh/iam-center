@@ -1399,7 +1399,7 @@ paths:
                 - product_id
                 - client_type
                 - wechat_app_id
-                - wechat_app_secret_ref
+                - wechat_app_secret
                 properties:
                   client_name:
                     type: string
@@ -1420,17 +1420,18 @@ paths:
                     minLength: 1
                     pattern: '\S'
                     description: 注册小程序的 AppID。
-                  wechat_app_secret_ref:
+                  wechat_app_secret:
                     type: string
                     minLength: 1
-                    pattern: '\S'
-                    description: 服务端密钥配置的名称或路径，禁止提交或返回明文 AppSecret。
+                    pattern: '^[^\s=]+(?![\s\S])'
+                    writeOnly: true
+                    description: 微信 AppSecret，登记或替换时必填，不含空白或等号，禁止回显。
       tags:
       - 平台管理
       description: |
         仅限平台管理员。任何业务产品均可登记 WEB 和 WECHAT_MINI，每个客户端只关联一个产品。IAM 生成唯一且不可修改的 client_id，
         通过 client.client_id 返回。请求指定 client_id 或 client_secret 时返回 400。
-        WEB 仅在登记和轮换成功时展示新密钥。小程序只提交微信密钥引用，不签发 client_secret。
+        WEB 仅在登记和轮换成功时展示新密钥。小程序提交只写的微信 AppSecret，不签发 client_secret。
   /api/admin/keys:
     get:
       operationId: listKeys
@@ -2661,18 +2662,19 @@ paths:
                 additionalProperties: false
                 required:
                 - wechat_app_id
-                - wechat_app_secret_ref
+                - wechat_app_secret
                 properties:
                   wechat_app_id:
                     type: string
                     minLength: 1
                     pattern: '\S'
                     description: 注册小程序的 AppID。
-                  wechat_app_secret_ref:
+                  wechat_app_secret:
                     type: string
                     minLength: 1
-                    pattern: '\S'
-                    description: 服务端密钥配置的名称或路径，禁止提交或返回明文 AppSecret。
+                    pattern: '^[^\s=]+(?![\s\S])'
+                    writeOnly: true
+                    description: 微信 AppSecret，登记或替换时必填，不含空白或等号，禁止回显。
       tags:
       - 平台管理
       description: IAM_ADMIN，平台管理会话。审计员仅可查审计，平台角色授撤仅超级管理员。
@@ -3771,8 +3773,6 @@ components:
             uniqueItems: true
           wechat_app_id:
             type: 'null'
-          wechat_app_secret_ref:
-            type: 'null'
         oneOf:
         - properties:
             client_id:
@@ -3794,8 +3794,6 @@ components:
             type: string
           wechat_app_id:
             type: string
-          wechat_app_secret_ref:
-            type: string
       required:
       - client_id
       - client_name
@@ -3803,7 +3801,6 @@ components:
       - product_id
       - redirect_uris
       - wechat_app_id
-      - wechat_app_secret_ref
       properties:
         client_id:
           $ref: '#/components/schemas/ClientId'
@@ -3838,13 +3835,6 @@ components:
             minLength: 1
             pattern: '\S'
             description: 注册小程序的 AppID。
-          - type: 'null'
-        wechat_app_secret_ref:
-          anyOf:
-          - type: string
-            minLength: 1
-            pattern: '\S'
-            description: 服务端密钥配置的名称或路径，禁止提交或返回明文 AppSecret。
           - type: 'null'
     Identity:
       type: object

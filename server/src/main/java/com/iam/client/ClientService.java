@@ -18,6 +18,7 @@ import com.iam.common.BusinessException;
 import com.iam.common.ErrorCode;
 import com.iam.identity.AccountAccessService;
 import com.iam.infrastructure.AuthStateTransactions;
+import com.iam.infrastructure.WechatSecrets;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.security.crypto.factory.PasswordEncoderFactories;
 import org.springframework.security.crypto.password.PasswordEncoder;
@@ -36,7 +37,7 @@ public class ClientService {
     @JsonNaming(PropertyNamingStrategies.SnakeCaseStrategy.class)
     @JsonInclude(JsonInclude.Include.ALWAYS)
     public record Client(String clientId, String clientName, String clientType, UUID productId,
-                         List<String> redirectUris, String wechatAppId, String wechatAppSecretRef) {}
+                         List<String> redirectUris, String wechatAppId) {}
 
     @JsonNaming(PropertyNamingStrategies.SnakeCaseStrategy.class)
     public record Registration(Client client, @JsonInclude(JsonInclude.Include.NON_NULL) String clientSecret) {
@@ -51,6 +52,7 @@ public class ClientService {
     private final AccountAccessService access;
     private final SecurityAudit audit;
     private final Clock clock;
+    private final WechatSecrets secrets;
     private final SecureRandom random = new SecureRandom();
     private final PasswordEncoder encoder = PasswordEncoderFactories.createDelegatingPasswordEncoder();
     private final JdbcRegisteredClientRepository repository;
@@ -58,7 +60,8 @@ public class ClientService {
             new JdbcRegisteredClientRepository.RegisteredClientParametersMapper();
 
     public ClientService(JdbcTemplate jdbc, TransactionTemplate transaction, AccountAccessService access,
-                         SecurityAudit audit, Clock clock) {
+                         SecurityAudit audit, Clock clock, WechatSecrets secrets) {
+        this.secrets = secrets;
         this.jdbc = jdbc;
         this.transaction = transaction;
         this.access = access;
@@ -88,8 +91,7 @@ public class ClientService {
             String hash = secret == null ? null : encoder.encode(secret);
             for (int attempt = 0; attempt < 3; attempt++) {
                 String publicId = ClientIds.newBusinessClientId();
-                var client = new Client(publicId, name, type, product, config.redirects(),
-                        config.appId(), config.secretRef());
+                var client = new Client(publicId, name, type, product, config.redirects(), config.appId());
                 var registered = build(id, client, hash);
                 Boolean inserted = transaction.execute(tx -> {
                     access.lockPlatformAdmin(actor);
@@ -101,10 +103,14 @@ public class ClientService {
                         tx.setRollbackOnly();
                         return false;
                     }
+                    var encrypted = config.appSecret() == null ? null
+                            : secrets.encrypt(publicId, config.appId(), config.appSecret());
                     jdbc.update("""
                             INSERT INTO iam_client_metadata(registered_client_id, product_id, client_type,
-                                wechat_app_id, wechat_app_secret_ref) VALUES (?, ?, ?, ?, ?)
-                            """, id, product, type, config.appId(), config.secretRef());
+                                wechat_app_id, wechat_app_secret_ciphertext, wechat_app_secret_key_version)
+                            VALUES (?, ?, ?, ?, ?, ?)
+                            """, id, product, type, config.appId(),
+                            encrypted == null ? null : encrypted.ciphertext(), encrypted == null ? null : encrypted.version());
                     config.verify(repository, id);
                     return true;
                 });
@@ -139,7 +145,7 @@ public class ClientService {
             return jdbc.query("""
                     WITH matching AS NOT MATERIALIZED (
                         SELECT c.client_id, c.client_name, m.client_type, m.product_id,
-                               c.redirect_uris, m.wechat_app_id, m.wechat_app_secret_ref
+                               c.redirect_uris, m.wechat_app_id
                         FROM oauth2_registered_client c JOIN iam_client_metadata m ON m.registered_client_id=c.id
                         WHERE strpos(lower(c.client_id),lower(?))>0 OR strpos(lower(c.client_name),lower(?))>0
                     )
@@ -157,7 +163,7 @@ public class ClientService {
                         items.add(new Client(row.getString("client_id"), row.getString("client_name"),
                                 row.getString("client_type"), row.getObject("product_id", UUID.class),
                                 redirects == null || redirects.isEmpty() ? List.of() : List.of(redirects.split(",")),
-                                row.getString("wechat_app_id"), row.getString("wechat_app_secret_ref")));
+                                row.getString("wechat_app_id")));
                     }
                 } while (row.next());
                 return new Page(items, page, size, total);
@@ -179,10 +185,12 @@ public class ClientService {
                         String.join(",", config.redirects()), client.id());
                 config.verify(repository, client.id());
             } else {
+                var encrypted = secrets.encrypt(clientId, config.appId(), config.appSecret());
                 jdbc.update("""
-                        UPDATE iam_client_metadata SET wechat_app_id=?, wechat_app_secret_ref=?
+                        UPDATE iam_client_metadata SET wechat_app_id=?, wechat_app_secret_ciphertext=?,
+                            wechat_app_secret_key_version=?
                         WHERE registered_client_id=?
-                        """, config.appId(), config.secretRef(), client.id());
+                        """, config.appId(), encrypted.ciphertext(), encrypted.version(), client.id());
             }
             return null;
         });

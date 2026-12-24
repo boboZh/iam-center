@@ -33,7 +33,7 @@ if [ ! -f .env ]; then
             exit 1
         fi
         printf 'IAM_BOOTSTRAP_ADMIN_PASSWORD=Aa1_%s\n' "$suffix"
-        for key in IAM_ADMIN_BFF_CLIENT_SECRET IAM_JWK_KEK; do
+        for key in IAM_ADMIN_BFF_CLIENT_SECRET IAM_JWK_KEK IAM_WECHAT_KEK; do
             random=$(openssl rand -base64 32)
             value=$(printf '%s' "$random" | tr '/+' '_-' | tr -d '=')
             if [ "${#value}" -ne 43 ] || ! printf '%s\n' "$value" | grep -Eq '^[A-Za-z0-9_-]{43}$'; then

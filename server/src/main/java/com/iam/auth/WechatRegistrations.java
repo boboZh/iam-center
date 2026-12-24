@@ -4,11 +4,9 @@ import java.util.Set;
 import java.util.UUID;
 
 import com.iam.common.BusinessException;
-import com.iam.common.CredentialProperties;
+import com.iam.infrastructure.WechatSecrets;
 import com.iam.common.ErrorCode;
 import com.iam.identity.WechatPhoneVerifyProvider.MiniApp;
-import org.springframework.beans.factory.annotation.Value;
-import org.springframework.core.env.ConfigurableEnvironment;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.security.oauth2.core.AuthorizationGrantType;
 import org.springframework.security.oauth2.core.ClientAuthenticationMethod;
@@ -20,19 +18,16 @@ import org.springframework.stereotype.Component;
 final class WechatRegistrations {
     private final JdbcTemplate jdbc;
     private final JdbcRegisteredClientRepository clients;
-    private final ConfigurableEnvironment environment;
-    private final Set<String> secretRefs;
+    private final WechatSecrets secrets;
 
-    WechatRegistrations(JdbcTemplate jdbc, ConfigurableEnvironment environment,
-                        @Value("${iam.wechat.secret-refs:WECHAT_REPORT_APP_SECRET}") Set<String> secretRefs) {
+    WechatRegistrations(JdbcTemplate jdbc, WechatSecrets secrets) {
         this.jdbc = jdbc;
         this.clients = new JdbcRegisteredClientRepository(jdbc);
-        this.environment = environment;
-        this.secretRefs = secretRefs;
+        this.secrets = secrets;
     }
 
     record Mapping(String clientId, String registrationId, UUID productId, String productCode,
-                   String appId, String secretRef) {
+                   String appId, String credentialFingerprint) {
         @Override public String toString() { return "WechatMapping[REDACTED]"; }
     }
 
@@ -56,13 +51,15 @@ final class WechatRegistrations {
             throw new BusinessException(ErrorCode.ACCESS_DENIED);
         }
         var registrations = jdbc.query("""
-                SELECT p.id,p.product_code,m.wechat_app_id,m.wechat_app_secret_ref,
+                SELECT p.id,p.product_code,m.wechat_app_id,
+                       encode(sha256(convert_to(m.wechat_app_secret_key_version || ':' ||
+                           m.wechat_app_secret_ciphertext,'UTF8')),'hex') AS fingerprint,
                        p.status='ACTIVE' AS product_active
                 FROM iam_client_metadata m JOIN iam_product p ON p.id=m.product_id
                 WHERE m.registered_client_id=? AND m.client_type='WECHAT_MINI'
                 """, (r, i) -> {
             var mapping = new Mapping(clientId, client.getId(), r.getObject("id", UUID.class),
-                    r.getString("product_code"), r.getString("wechat_app_id"), r.getString("wechat_app_secret_ref"));
+                    r.getString("product_code"), r.getString("wechat_app_id"), r.getString("fingerprint"));
             return new Client(client, mapping, r.getBoolean("product_active"));
         }, client.getId());
         if (registrations.size() != 1) throw new BusinessException(ErrorCode.ACCESS_DENIED);
@@ -76,18 +73,15 @@ final class WechatRegistrations {
     }
 
     MiniApp app(Mapping mapping) {
-        // 注册信息不能将数据库密码、KEK 等无关配置作为 AppSecret 发送给微信。
-        if (!secretRefs.contains(mapping.secretRef())) throw unavailable();
-        try {
-            String secret = CredentialProperties.require(environment, mapping.secretRef());
-            if (secret.isBlank()) throw unavailable();
-            return new MiniApp(mapping.appId(), secret);
-        } catch (IllegalStateException missing) {
-            throw unavailable();
-        }
-    }
-
-    private static BusinessException unavailable() {
-        return new BusinessException(ErrorCode.AUTH_STATE_UNAVAILABLE);
+        // Redis 绑定票据只携带指纹。取密文时再次检查，避免使用已替换的配置。
+        var values = jdbc.query("""
+                SELECT wechat_app_secret_ciphertext, wechat_app_secret_key_version
+                FROM iam_client_metadata WHERE registered_client_id=? AND wechat_app_id=?
+                AND encode(sha256(convert_to(wechat_app_secret_key_version || ':' ||
+                    wechat_app_secret_ciphertext,'UTF8')),'hex')=?
+                """, (row, i) -> new WechatSecrets.Encrypted(row.getString(1), row.getInt(2)),
+                mapping.registrationId(), mapping.appId(), mapping.credentialFingerprint());
+        if (values.size() != 1) throw new BusinessException(ErrorCode.INVALID_CREDENTIALS);
+        return new MiniApp(mapping.appId(), secrets.decrypt(mapping.clientId(), mapping.appId(), values.getFirst()));
     }
 }

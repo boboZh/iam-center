@@ -91,8 +91,8 @@ abstract class SessionFixture extends ContainerIntegrationTest {
         repo.save(web);
         repo.save(mini);
         jdbc.update("""
-                INSERT INTO iam_client_metadata(registered_client_id,client_type,product_id,wechat_app_id,wechat_app_secret_ref)
-                VALUES (?,'WEB',?,NULL,NULL),(?,'WECHAT_MINI',?,'app','ref')
+                INSERT INTO iam_client_metadata(registered_client_id,client_type,product_id,wechat_app_id,wechat_app_secret_ciphertext,wechat_app_secret_key_version)
+                VALUES (?,'WEB',?,NULL,NULL,NULL),(?,'WECHAT_MINI',?,'app',repeat('x',40),1)
                 """, web.getId(), product, mini.getId(), product);
     }
 

@@ -15,8 +15,11 @@ COMMON = {"client_name": "智能填报", "product_id": "550e8400-e29b-41d4-a716-
 WEB = {**COMMON, "client_type": "WEB", "redirect_uris": ["https://example.org/callback"]}
 MINI = {
     **COMMON, "client_type": "WECHAT_MINI",
-    "wechat_app_id": "wx123", "wechat_app_secret_ref": "WECHAT_REPORT_APP_SECRET",
+    "wechat_app_id": "wx123", "wechat_app_secret": "mock-secret",
 }
+
+
+MINI_RESPONSE = {key: value for key, value in MINI.items() if key != "wechat_app_secret"}
 
 
 class ClientRegistration(unittest.TestCase):
@@ -42,16 +45,27 @@ class ClientRegistration(unittest.TestCase):
                 with self.subTest(kind=payload["client_type"], field=list(extra)):
                     self.assertFalse(request.is_valid({**payload, **extra}))
 
+    def test_wechat_secret_is_required_and_write_only(self):
+        register = self.body(self.register["requestBody"])
+        replace = self.body(self.paths["/api/admin/clients/{client_id}/configuration"]["put"]["requestBody"])
+        for schema, base in ((register, MINI_RESPONSE), (replace, {"wechat_app_id": "wx123"})):
+            schema.validate({**base, "wechat_app_secret": "a" * 32})
+            self.assertFalse(schema.is_valid({**base, "wechat_app_secret_ref": "OLD_REF"}))
+            self.assertFalse(schema.is_valid(base))
+            for invalid in ("", None, "a b", "a\n", "KEY=value"):
+                self.assertFalse(schema.is_valid({**base, "wechat_app_secret": invalid}))
+
     def test_registration_returns_business_id_and_web_secret_only(self):
         response = self.body(self.register["responses"]["200"])
-        web = {**WEB, "wechat_app_id": None, "wechat_app_secret_ref": None}
-        mini = {**MINI, "redirect_uris": []}
+        web = {**WEB, "wechat_app_id": None}
+        mini = {**MINI_RESPONSE, "redirect_uris": []}
         for fields in (web, mini):
             client = {**fields, "client_id": BUSINESS_ID}
             payload = {"client": client}
             if fields is web:
                 payload["client_secret"] = SECRET
             response.validate(payload)
+            self.assertFalse(response.is_valid({**payload, "client": {**client, "wechat_app_secret": "mock-secret"}}))
             self.assertFalse(response.is_valid({**payload, "client": {**client, "status": "ACTIVE"}}))
             self.assertEqual(response.is_valid({"client": client}), fields is mini)
             self.assertEqual(response.is_valid({"client": client, "client_secret": SECRET}), fields is web)
@@ -71,7 +85,7 @@ class ClientRegistration(unittest.TestCase):
         ):
             web = {
                 **WEB, "client_id": BUSINESS_ID, "redirect_uris": uris,
-                "wechat_app_id": None, "wechat_app_secret_ref": None,
+                "wechat_app_id": None,
             }
             with self.subTest(response="registration", uris=uris):
                 payload = {"client": web, "client_secret": SECRET}
@@ -84,7 +98,7 @@ class ClientRegistration(unittest.TestCase):
 
     def test_web_client_list_product_binding(self):
         response = self.body(self.paths["/api/admin/clients"]["get"]["responses"]["200"])
-        web = {**WEB, "wechat_app_id": None, "wechat_app_secret_ref": None}
+        web = {**WEB, "wechat_app_id": None}
         for client_id, product_id, expected in (
             (ADMIN_ID, None, True),
             (ADMIN_ID, COMMON["product_id"], False),
@@ -98,9 +112,9 @@ class ClientRegistration(unittest.TestCase):
 
     def test_client_list_excludes_status_for_all_client_types(self):
         listing = self.body(self.paths["/api/admin/clients"]["get"]["responses"]["200"])
-        web = {**WEB, "client_id": BUSINESS_ID, "wechat_app_id": None, "wechat_app_secret_ref": None}
+        web = {**WEB, "client_id": BUSINESS_ID, "wechat_app_id": None}
         admin = {**web, "client_id": ADMIN_ID, "product_id": None}
-        mini = {**MINI, "client_id": BUSINESS_ID, "redirect_uris": []}
+        mini = {**MINI_RESPONSE, "client_id": BUSINESS_ID, "redirect_uris": []}
         for client in (web, admin, mini):
             with self.subTest(client_id=client["client_id"], kind=client["client_type"]):
                 page = {"items": [client], "page": 1, "size": 1, "total": 1}

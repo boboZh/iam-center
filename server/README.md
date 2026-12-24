@@ -74,12 +74,13 @@ docker compose down
 | `IAM_BOOTSTRAP_ADMIN_PASSWORD` | 首次引导密码，16～32 位，必须包含英文大写、小写、数字及指定符号（见下方账号密码规则）。引导成功后从启动配置移除，首次使用前在数据库换密 |
 | `IAM_ADMIN_BFF_CLIENT_SECRET` | 管理端 BFF 持续使用的密钥 |
 | `IAM_JWK_KEK` | 签名私钥加密密钥，须安全备份，丢失后无法恢复私钥 |
+| `IAM_WECHAT_KEK` | 微信 AppSecret 专用主密钥（版本 1），所有实例一致，须独立安全备份 |
 | `IAM_ISSUER` | 本地认证网关为 `https://auth.iam.test:8443`。旧版根目录 `.env` 需补充此项并重启后端，否则管理端会话和 OIDC 发现接口会返回 503 |
 | `IAM_ADMIN_BFF_REDIRECT_URI` | 单个 HTTPS 回调地址，可省略端口，显式端口范围为 1～65535。本地为 `https://admin.iam.test:8443/bff/admin/callback` |
 
-前三项凭证按 Spring 配置源的优先级读取原始字符串，应用不会展开其中的 `${...}`。请直接提供凭证值，使用 YAML 时将纯数字等可能被识别为其他类型的值用引号包裹。通过 Shell 或 Compose 注入密码时，也要避免部署工具提前展开其中的美元符号。
+前四项凭证按 Spring 配置源的优先级读取原始字符串，应用不会展开其中的 `${...}`。请直接提供凭证值，使用 YAML 时将纯数字等可能被识别为其他类型的值用引号包裹。通过 Shell 或 Compose 注入密码时，也要避免部署工具提前展开其中的美元符号。
 
-前三项请分别独立生成。引导密码可用 `openssl rand -base64 21 | tr '/+' '_-' | sed 's/^/Aa1_/'` 生成。BFF 密钥与 KEK 使用 32 字节随机值的无填充 Base64URL 编码，可每次执行一次 `openssl rand -base64 32 | tr '/+' '_-' | tr -d '='`。账号密码与客户端密钥仅保存带 `{bcrypt}` 前缀的哈希。私钥采用 AES-256-GCM 加密 PKCS#8，AAD 为 UTF-8 编码的 kid，依次存放 12 字节 nonce、密文、16 字节认证标签。再次启动不会重置账号、客户端或签名密钥，修改配置不会轮换数据库中的凭证。
+前四项请分别独立生成。引导密码可用 `openssl rand -base64 21 | tr '/+' '_-' | sed 's/^/Aa1_/'` 生成。BFF 密钥与 KEK 使用 32 字节随机值的无填充 Base64URL 编码，可每次执行一次 `openssl rand -base64 32 | tr '/+' '_-' | tr -d '='`。账号密码与 Web 客户端密钥仅保存带 `{bcrypt}` 前缀的哈希。私钥采用 AES-256-GCM 加密 PKCS#8，AAD 为 UTF-8 编码的 kid，依次存放 12 字节 nonce、密文、16 字节认证标签。再次启动不会重置账号、客户端或签名密钥，修改配置不会轮换数据库中的凭证。
 
 所有实例运行期间须保留相同的 `IAM_JWK_KEK`。密钥按需加载并每 30 秒刷新（`iam.jwk.refresh-delay`）。取用时核对数据库有效集合，只解密 ACTIVE，VERIFY_ONLY 只读未过期公钥。引用、密文、公钥或试签异常时拒绝加载，不生成临时密钥。
 
@@ -105,11 +106,11 @@ SELECT redirect_uris FROM oauth2_registered_client WHERE client_id = 'iam-admin-
 | --- | --- | --- |
 | [管理端 BFF](../deploy/clients/admin-bff/.env.example) | 代码固定为 `iam-admin-web`，仅系统引导器可预置 | `IAM_ADMIN_BFF_CLIENT_SECRET`，本地由启动脚本首次生成 |
 | [业务 WEB BFF](../deploy/clients/web-bff/.env.example) | `IAM_CLIENT_ID` | `IAM_BFF_CLIENT_SECRET`，仅注入该业务的 BFF |
-| [微信小程序](../deploy/clients/mini/.env.example) | `IAM_CLIENT_ID` | 不签发 IAM 客户端密钥，微信 AppSecret 仅由服务端按引用读取 |
+| [微信小程序](../deploy/clients/mini/.env.example) | `IAM_CLIENT_ID` | 不签发 IAM 客户端密钥，微信 AppSecret 仅由 IAM 按需解密 |
 
 业务登记请求不得指定 `client_id` 或 `client_secret`。每个客户端分别使用 IAM 返回的 `client.client_id`。替换配置和轮换密钥时保留原标识。业务 WEB 的 `client_secret` 仅在登记或轮换成功时展示一次，轮换后更新对应 BFF 的密钥。
 
-业务登记、分页查询、配置替换及密钥轮换由 `ClientService` 提供，公共 HTTP 入口为 `/api/admin/clients`。WEB 回调地址按 SAS 格式拼接后最多 1000 字符，拒绝原始逗号并校验读回集合。所有业务产品均可登记小程序，登记时提交服务端配置引用，禁止提交微信 AppSecret。V3 完成后管理端读取缺失的 BFF 密钥时会报错。
+业务登记、分页查询、配置替换及密钥轮换由 `ClientService` 提供，公共 HTTP 入口为 `/api/admin/clients`。WEB 回调地址按 SAS 格式拼接后最多 1000 字符，拒绝原始逗号并校验读回集合。所有业务产品均可登记小程序，登记及替换时通过 HTTPS 提交只写的 wechat_app_secret，禁止记录请求体。V3 完成后管理端读取缺失的 BFF 密钥时会报错。
 
 全局停用产品使用 `PATCH /api/admin/products/{product_id}`，影响所有租户的该产品。停用单个租户的订阅使用 `PUT /api/admin/tenants/{tenant_id}/subscriptions/{product_id}`，仅影响指定租户的该产品。两种操作均覆盖 Web 和小程序。`iam-admin-web` 无业务产品，仍按平台或租户管理角色授权。
 
@@ -121,6 +122,14 @@ SELECT redirect_uris FROM oauth2_registered_client WHERE client_id = 'iam-admin-
 - MyBatis 自动扫描 `com.iam` 下带 `@Mapper` 的接口。Flyway 在启动时扫描 `src/main/resources/db/migration/`。`V1__init_core_tables.sql` 用于空库初始化，创建 2 个共用域和 13 张核心表，覆盖账号、租户、成员、产品、订阅、最近租户、外部身份、SAS 授权、客户端配置和刷新会话及令牌。`V2__init_support_tables.sql` 创建状态保护、补偿队列、审计日志、JWK 密钥和 SSO 会话 5 张支撑表。已应用的迁移应保持不变，后续变更使用新版本脚本。
 - 默认配置保护 `/v3/api-docs`、`/swagger-ui.html` 和 `/actuator/metrics`。`IamApplicationTest` 使用模拟认证验证文档与指标。
 - 通过环境变量 `IAM_ISSUER` 设置固定的对外 HTTPS 签发方，例如本地网关 `https://auth.iam.test:8443`。SAS 公开 `GET /.well-known/openid-configuration` 和 `GET /.well-known/jwks.json`。发现文档中的 URL 由签发方生成，不采信请求 Host。缺失配置时两个端点均返回 503，密钥加载异常时 JWKS 返回 503。授权和兑换流程在阶段 3.3 接入。
+
+### 控制台日志脱敏
+
+`logback.xml` 从启动时就通过 `%safeEvent` 输出格式化消息和异常堆栈，包括 `Caused by` 与 `Suppressed`。保留 `%nopex`，避免 Logback 再追加一份未脱敏的异常。告警继续使用原有固定字段。
+
+密码、授权码、令牌、票据、微信凭证、主密钥等敏感字段值会替换为 `[REDACTED]`，手机号隐藏中间四位。Cookie、Authorization、SQL 绑定参数和数据库报错中的失败行可能包含多个无标签的值，整段隐藏。排障时可按请求 ID 查找异常并查看最内层原因。
+
+文本规则不能可靠识别任意无标签秘密。不要记录原始请求体、配置对象、凭证明文或密文，也不要把这些值拼入异常消息。
 
 ## RS256 签发与验签
 
@@ -206,13 +215,19 @@ V3 的 `must_change_password=true` 表示等待数据库换密。此时禁止签
 
 ### 微信登录配置与手机号核验
 
-微信登录根据 `client_id` 确定所属产品，要求登记类型为 `WECHAT_MINI` 且关联产品已启用。服务端按 `wechat_app_secret_ref` 读取外置配置，默认允许部署模板中的 `WECHAT_REPORT_APP_SECRET`。使用其他配置名时，在 `iam.wechat.secret-refs` 列出允许的微信配置名（逗号分隔，只填名称）。引用未获允许、未配置或为空时返回 503，不发送微信请求。例如，同时接入填报和收银小程序时，分别注入对应的 AppSecret，设置 `iam.wechat.secret-refs=WECHAT_REPORT_APP_SECRET,WECHAT_POS_APP_SECRET`，并为各客户端登记对应的 AppID 和引用名。
+V8 完成后，运行时从 `iam_client_metadata` 读取 AppID、AppSecret 密文和版本。无需配置 `WECHAT_APP_ID` 或 `WECHAT_APP_SECRET`。保留用于解密的 `IAM_WECHAT_KEK` 及仍在使用的各版本主密钥。
+
+微信登录按 client_id 确定产品，要求 WECHAT_MINI 且产品已启用。IAM 用 AES-256-GCM 加密 AppSecret，按版本读取专用 KEK，解密失败返回 503，不调用微信。新增小程序只需在管理后台登记。替换配置后旧绑定票据失效。
+
+升级前备份数据库并停止旧实例。所有实例注入相同的 IAM_WECHAT_KEK（生成方式同上，禁止复用签名 KEK）。有旧小程序时保留旧 iam.wechat.secret-refs（默认 WECHAT_REPORT_APP_SECRET）及其引用值。Spring Boot 启动时由 Flyway V8 逐条加密后删除引用列，任一引用不可用则整批回滚，补齐后重试。完成后移除旧引用配置，同步发布新版管理端。
+
+轮换时先给所有实例增加 IAM_WECHAT_KEK_V2，再将 IAM_WECHAT_KEK_VERSION 从默认 1 切至 2，按部署方式重启生效。新写入使用版本 2，旧数据按原版本解密。通过管理端重新提交旧小程序配置，查询 `SELECT wechat_app_secret_key_version,count(*) FROM iam_client_metadata WHERE client_type='WECHAT_MINI' GROUP BY 1` 确认旧版本已清空后再从在线配置移除旧密钥，备份恢复仍需对应版本。后续版本以此类推。
 
 用户在每个小程序首次登录时分别授权手机号。不同 AppID 核验到相同手机号时，分别绑定同一已有个人账号。后续按 AppID 和 openid 查询，解绑只删除目标身份。`unionid` 仅预留，接入多个小程序无需绑定微信开放平台。
 
 `POST /api/auth/wechat/login` 仅接收 `client_id`、`code`。先查登录来源 IP 额度，无效微信登录码计入 IP 失败次数。找到绑定后再检查账号与 IP 额度。未绑定返回 409 和 300 秒一次性 `binding_ticket`，不能用作会话。已绑定的个人账号按业务 Web 规则自动进入租户。签发事务重查绑定、注册和租户授权，保存会话和最近租户。无可用租户返回 403。
 
-V1 仅注册 `WechatPhoneVerifyProvider`（`WECHAT_PHONE_CODE`）。`POST /api/auth/wechat/bind` 只接收 `binding_ticket` 和 `phone_code`。绑定服务原子消费凭证、复核客户端映射后，按服务端配置引用读取 AppSecret，构造 `MiniApp` 并传入 `verify(app, phoneCode)`。每次核验普通模式获取微信稳定版令牌，再提交一次手机号授权码。只接受水印 AppID 一致、区号为 86 的号码，返回标准化的 11 位手机号。调用方仅用该结果匹配已有个人账号。
+V1 仅注册 `WechatPhoneVerifyProvider`（`WECHAT_PHONE_CODE`）。`POST /api/auth/wechat/bind` 只接收 `binding_ticket` 和 `phone_code`。绑定服务原子消费凭证、复核客户端映射后，解密 AppSecret，构造 `MiniApp` 并传入 `verify(app, phoneCode)`。每次核验普通模式获取微信稳定版令牌，再提交一次手机号授权码。只接受水印 AppID 一致、区号为 86 的号码，返回标准化的 11 位手机号。调用方仅用该结果匹配已有个人账号。
 
 未匹配到个人账号返回 403 并提示联系租户管理员。超级管理员禁止通过应用新增绑定，返回 403 FORBIDDEN_ADMIN_SCOPE。同一 AppID 下账号或 openid 已有绑定时返回 409。签发前再次核对注册、账号与租户，身份记录、会话及最近租户一起提交，失败需重新登录获取凭证。绑定按 AppID 和 openid 组合的带密钥摘要限流，默认每 600 秒 5 次，支持 `iam.wechat.bind-window-seconds` 和 `iam.wechat.bind-requests`。同一窗口时长内 3 次冲突或 5 分钟内 3 次 429 触发告警，同一规则和主体 10 分钟内合并。
 

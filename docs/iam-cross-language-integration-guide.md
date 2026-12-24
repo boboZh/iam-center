@@ -13,7 +13,7 @@
 ### 写入前校验
 
 - 账号和产品支持创建、查询、修改、停用和启用，无删除操作。成员关系仍可软删除。租户名最多 100 个字符，业务产品编码不得使用管理受众 `IAM_ADMIN`。名称、客户端标识及小程序配置值不能全为空白。
-- 业务登记请求禁止传入 `client_id` 和 `client_secret`。各环境保存登记响应中的 `client.client_id`（`cli_` 加去掉连字符的小写 UUID v4），授权、微信登录、刷新和管理操作按原值使用。轮换密钥不改变标识。WEB 登记和轮换时将仅展示一次的 `client_secret` 安全交给 BFF，小程序无此字段。`client_name` 最多 200 个，授权请求的 `state` 最多 500 个。登记与替换回调白名单时，单个 URI 和按 SAS 持久化格式序列化后的整列都不得超过 1000 个字符。服务端应校验包含分隔符的总长并验证读回集合与登记值完全一致。默认逗号分隔映射无法无损保存含原始逗号的 URI，遇到这种值须拒绝写入，禁止静默拆分、截断或改写。
+- 业务登记请求禁止传入 `client_id` 和 `client_secret`。各环境保存登记响应中的 `client.client_id`（`cli_` 加去掉连字符的小写 UUID v4），授权、微信登录、刷新和管理操作按原值使用。轮换密钥不改变标识。WEB 登记和轮换时将仅展示一次的 `client_secret` 安全交给 BFF，小程序无此字段。平台管理员登记和替换小程序时须提交 wechat_app_id 和只写的 wechat_app_secret，响应不含微信密钥或密文。`client_name` 最多 200 个，授权请求的 `state` 最多 500 个。登记与替换回调白名单时，单个 URI 和按 SAS 持久化格式序列化后的整列都不得超过 1000 个字符。服务端应校验包含分隔符的总长并验证读回集合与登记值完全一致。默认逗号分隔映射无法无损保存含原始逗号的 URI，遇到这种值须拒绝写入，禁止静默拆分、截断或改写。
 - 订阅开始和非空截止时间限 `0..253402300799`，对应 UTC 1970 年初至 9999 年末。截止须严格晚于开始，永久订阅的截止为 null。
 - 以上校验在写入 guard 或修改数据前完成。一般输入错误返回 `400 INVALID_REQUEST`，回调错误返回 `400 INVALID_REDIRECT_URI`。OAuth 端点按第 6 节封装。JSON Schema 校验单字段，服务端另验组合长度、时间先后、注册归属和授权。
 
@@ -43,7 +43,7 @@ BFF（Backend for Frontend）是服务于对应 Web 页面的后端。智能填�
 
 ### 微信与业务租户
 
-- `POST /api/auth/wechat/login` 仅提交 client_id 与 wx.login 的 code。按 client_id 确认登记类型为 WECHAT_MINI 且关联产品已启用，按服务端密钥引用换取 openid。按 (WECHAT_MINI, app_id, openid) 查绑定，忽略 unionid。未绑定返回 409 UNBOUND_EXTERNAL_IDENTITY，含 binding_ticket 和 expires_in=300。Redis 私有记录绑定 client_id、product_code、app_id、openid。
+- `POST /api/auth/wechat/login` 仅提交 client_id 与 wx.login 的 code。按 client_id 确认登记类型为 WECHAT_MINI 且关联产品已启用，由 IAM 按客户端及 AppID 解密已登记的 AppSecret 换取 openid。按 (WECHAT_MINI, app_id, openid) 查绑定，忽略 unionid。未绑定返回 409 UNBOUND_EXTERNAL_IDENTITY，含 binding_ticket 和 expires_in=300。Redis 私有记录绑定 client_id、product_code、app_id、openid。
 - `POST /api/auth/wechat/bind` 只接收 binding_ticket 和 phone_code。原子消费一次，凭证失效或映射变化要求重新登录。服务端按当前 AppID 调用 getPhoneNumber 核验手机号。不同小程序的相同授权号码匹配同一已有 PERSONAL，未找到返回 403 ACCESS_DENIED 并提示联系管理员。同小程序内任一方向冲突返回 409 IDENTITY_CONFLICT。拒绝客户端传入明文手机号、openid 或 unionid。首次绑定和再次登录签发前复核注册与授权。微信不承担强制改密。
 - 业务 Web 和微信排除专用账号。按产品筛选启用租户、ACTIVE 且未移除的本人关系和当前有效订阅。0 个返回 403 NO_AVAILABLE_TENANT，1 个自动进入，多个优先上次有效租户，否则按 joined_at、tenant_id 升序取首个。历史选择失效时返回 tenant_fallback=true 提示，首次为 false。业务签发结果含 tenant_id 与 tenant_fallback。仅成功登录和切换更新 (account_id, product_id) 偏好，同产品跨端共享。刷新不更新。业务不发选租户凭证。
 - 个人信息页标明当前租户。打开切换入口时重新请求 `GET /api/iam/me`，Web 经 BFF 代理。IAM 按已验证会话中的账号和产品重查上述候选，不读取业务本地权限。仅多个候选时允许选择，切换前提醒未保存修改。列表仅供展示。

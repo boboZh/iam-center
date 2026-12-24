@@ -139,7 +139,7 @@ class AccessTokenIT extends ContainerIntegrationTest {
     void miniUsesSameClaimsAndDeadlines() {
         jdbc.update("""
                 UPDATE iam_client_metadata SET client_type='WECHAT_MINI', wechat_app_id='test',
-                    wechat_app_secret_ref='WECHAT_TEST' WHERE registered_client_id=?
+                    wechat_app_secret_ciphertext=repeat('x',40),wechat_app_secret_key_version=1 WHERE registered_client_id=?
                 """, registered.getId());
         jdbc.update("UPDATE iam_refresh_session SET client_type='WECHAT_MINI'");
         registered = RegisteredClient.withId(registered.getId()).clientId(client)

@@ -24,7 +24,7 @@ class WechatBindingTicketsIT extends ContainerIntegrationTest {
     @Autowired StringRedisTemplate redis;
     @Autowired JdbcTemplate jdbc;
     private final Context context = new Context(new Mapping("client", "registered", UUID.randomUUID(),
-            "FORM", "wx-app", "secret-ref"), "wx-openid");
+            "FORM", "wx-app", "credential-fingerprint"), "wx-openid");
 
     @Test
     void resolvesOnlyExactAppAndOpenid() {

@@ -89,6 +89,35 @@ class BootstrapMigrationIT extends ContainerIntegrationTest {
     }
 
     @Test
+    void upgradesLegacyWechatReferenceAtomically(@Autowired DataSource source, @Autowired BootstrapMigration bootstrap) {
+        String schema = "wechat_upgrade";
+        Flyway.configure().dataSource(source).schemas(schema).callbacks(bootstrap).target("7").load().migrate();
+        jdbc.update("INSERT INTO wechat_upgrade.iam_product(product_code,product_name) VALUES ('POS','收银')");
+        // 在独立 schema 复用已引导的登记行，模拟 V7 的小程序引用。
+        jdbc.update("""
+                UPDATE wechat_upgrade.iam_client_metadata SET client_type='WECHAT_MINI',
+                    product_id=(SELECT id FROM wechat_upgrade.iam_product WHERE product_code='POS'),
+                    wechat_app_id='wx123',wechat_app_secret_ref='LEGACY_WX'
+                """);
+        var env = new MockEnvironment().withProperty("IAM_WECHAT_KEK", IAM_WECHAT_KEK);
+        var secrets = new WechatSecrets(env);
+        var migration = new V8__encrypt_wechat_secrets(env, secrets, java.util.Set.of("LEGACY_WX"));
+        var upgrade = Flyway.configure().dataSource(source).schemas(schema).javaMigrations(migration).load();
+        assertThatThrownBy(upgrade::migrate).isInstanceOf(FlywayException.class);
+        String sql = "SELECT * FROM wechat_upgrade.iam_client_metadata";
+        assertThat(jdbc.queryForMap(sql)).containsEntry("wechat_app_secret_ref", "LEGACY_WX")
+                .doesNotContainKey("wechat_app_secret_ciphertext");
+        env.setProperty("LEGACY_WX", "mock-legacy-secret");
+        assertThat(upgrade.migrate().migrationsExecuted).isOne();
+        var row = jdbc.queryForMap(sql);
+        assertThat(row).doesNotContainKey("wechat_app_secret_ref");
+        assertThat(row.toString()).doesNotContain("mock-legacy-secret");
+        var encrypted = new WechatSecrets.Encrypted((String) row.get("wechat_app_secret_ciphertext"),
+                (Integer) row.get("wechat_app_secret_key_version"));
+        assertThat(secrets.decrypt("iam-admin-web", "wx123", encrypted)).isEqualTo("mock-legacy-secret");
+    }
+
+    @Test
     void encryptedSigningKeyMatchesPublishedPublicKey() throws Exception {
         var row = jdbc.queryForMap("SELECT * FROM iam_jwk_key");
         assertThat(row).containsEntry("status", "ACTIVE").containsEntry("kek_ref", "IAM_JWK_KEK");

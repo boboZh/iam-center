@@ -54,7 +54,7 @@ curl --cacert deploy/tls/fullchain.pem --resolve admin.iam.test:8443:127.0.0.1 h
 | 变量 | 用途 |
 | --- | --- |
 | `IAM_JWK_KEK_FILE` | 仓库外只读密钥文件的绝对路径，限制为 IAM 进程可读 |
-| `WECHAT_REPORT_APP_SECRET` | 示例小程序 AppSecret，客户端元数据只存变量名。接入其他小程序时分别向 IAM 注入对应的 AppSecret，并在 [iam.wechat.secret-refs](../server/README.md#微信登录配置与手机号核验) 中列出所有允许的引用名 |
+| `IAM_WECHAT_KEK` | 微信 AppSecret 专用加密主密钥，所有实例一致，独立生成并安全备份。升级时须保留旧白名单和引用值直到 V8 成功，见[迁移及轮换](../server/README.md#微信登录配置与手机号核验) |
 | `IAM_INTERNAL_FORM_SECRET` | FORM 与 IAM 间的独立内部服务凭证，按产品隔离 |
 
 各端独立配置见 [clients](clients/)。禁止把真实凭证填入跟踪的示例文件。

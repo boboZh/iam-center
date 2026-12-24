@@ -217,7 +217,7 @@ class PortalBrowserE2E extends WebAuthFixture {
                 SELECT count(*) FROM oauth2_registered_client c JOIN iam_client_metadata m ON m.registered_client_id=c.id
                 WHERE (client_name='业务网站专测' AND redirect_uris='https://app.test/second' AND client_secret LIKE '{bcrypt}%')
                 OR (client_name='小程序专测' AND wechat_app_id='wx-ui-updated' AND client_secret IS NULL
-                    AND wechat_app_secret_ref='WECHAT_POS_APP_SECRET'
+                    AND wechat_app_secret_key_version=1 AND wechat_app_secret_ciphertext <> 'mock-replacement'
                     AND product_id=(SELECT id FROM iam_product WHERE product_code='POS'))
                 """, Integer.class)).isEqualTo(2);
     }

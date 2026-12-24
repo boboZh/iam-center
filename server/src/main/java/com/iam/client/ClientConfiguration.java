@@ -6,7 +6,6 @@ import java.nio.charset.StandardCharsets;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
-import java.util.regex.Pattern;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.iam.common.BusinessException;
@@ -14,8 +13,8 @@ import com.iam.common.ErrorCode;
 import org.springframework.security.oauth2.server.authorization.client.JdbcRegisteredClientRepository;
 import org.springframework.web.util.UriComponentsBuilder;
 
-record ClientConfiguration(List<String> redirects, String appId, String secretRef) {
-    private static final Pattern SECRET_VALUE = Pattern.compile("(?i)[0-9a-f]{32}");
+record ClientConfiguration(List<String> redirects, String appId, String appSecret) {
+    @Override public String toString() { return "ClientConfiguration[REDACTED]"; }
 
     static ClientConfiguration parse(JsonNode body, String type, int commonFields) {
         if ("WEB".equals(type) && body.size() == commonFields + 1 && body.has("redirect_uris")) {
@@ -23,12 +22,11 @@ record ClientConfiguration(List<String> redirects, String appId, String secretRe
         }
         if ("WECHAT_MINI".equals(type) && body.size() == commonFields + 2) {
             String appId = text(body, "wechat_app_id");
-            String ref = text(body, "wechat_app_secret_ref");
-            // 只接受引用，拒绝误粘贴的配置赋值行及夹带密钥的路径。
-            if (ref.contains("=") || SECRET_VALUE.matcher(ref).find() || ref.matches("(?Us).*\\s.*")) {
+            String secret = text(body, "wechat_app_secret");
+            if (secret.contains("=") || secret.matches("(?Us).*\\s.*")) {
                 throw new BusinessException(ErrorCode.INVALID_REQUEST);
             }
-            return new ClientConfiguration(List.of(), appId, ref);
+            return new ClientConfiguration(List.of(), appId, secret);
         }
         throw new BusinessException(ErrorCode.INVALID_REQUEST);
     }

@@ -76,16 +76,16 @@ printf '%s\n' "$admin" | grep -Eq '^[A-Za-z0-9_-]{16,32}$'
 for category in '[A-Z]' '[a-z]' '[0-9]' '[_-]'; do
     printf '%s\n' "$admin" | grep -Eq "$category"
 done
-for key in IAM_ADMIN_BFF_CLIENT_SECRET IAM_JWK_KEK; do
+for key in IAM_ADMIN_BFF_CLIENT_SECRET IAM_JWK_KEK IAM_WECHAT_KEK; do
     grep -Eq "^$key=[A-Za-z0-9_-]{43}$" .env
 done
 for key in IAM_ISSUER IAM_ADMIN_BFF_REDIRECT_URI IAM_BOOTSTRAP_ADMIN_PASSWORD \
-           IAM_ADMIN_BFF_CLIENT_SECRET IAM_JWK_KEK; do
+           IAM_ADMIN_BFF_CLIENT_SECRET IAM_JWK_KEK IAM_WECHAT_KEK; do
     test "$(grep -c "^$key=" .env)" -eq 1
 done
 grep -Fxq 'IAM_ISSUER=https://auth.iam.test:8443' .env
-test "$(grep -c '^IAM_.*=' .env)" -eq 5
-test "$(grep '^IAM_.*=' .env | cut -d= -f2- | sort -u | wc -l)" -eq 5
+test "$(grep -c '^IAM_.*=' .env)" -eq 6
+test "$(grep '^IAM_.*=' .env | cut -d= -f2- | sort -u | wc -l)" -eq 6
 cp .env original.env
 sh deploy/up.sh
 check_calls up

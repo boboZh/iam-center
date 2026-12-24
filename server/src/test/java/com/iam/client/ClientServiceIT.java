@@ -8,6 +8,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.iam.audit.SecurityAudit;
 import com.iam.identity.AccountAccessService;
+import com.iam.infrastructure.WechatSecrets;
 import com.iam.support.ContainerIntegrationTest;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -32,6 +33,7 @@ import static org.mockito.Mockito.spy;
 @ExtendWith(OutputCaptureExtension.class)
 class ClientServiceIT extends ContainerIntegrationTest {
     @Autowired ClientService clients;
+    @Autowired WechatSecrets secrets;
     @Autowired JdbcTemplate jdbc;
     @Autowired ObjectMapper mapper;
     UUID actor;
@@ -53,7 +55,7 @@ class ClientServiceIT extends ContainerIntegrationTest {
         web = mapper.createObjectNode().put("client_name", "填报").put("product_id", product.toString())
                 .put("client_type", "WEB");
         mini = web.deepCopy().put("client_type", "WECHAT_MINI").put("wechat_app_id", "wx123")
-                .put("wechat_app_secret_ref", "WECHAT_REPORT_APP_SECRET");
+                .put("wechat_app_secret", "mock-secret");
         web.putArray("redirect_uris").add("https://example.org/a%2Cb").add("https://example.org/b");
     }
 
@@ -72,8 +74,9 @@ class ClientServiceIT extends ContainerIntegrationTest {
         assertThat(mapper.valueToTree(wx).has("client_secret")).isFalse();
         assertThat(mapper.valueToTree(wx).at("/client/client_id").asText()).matches("cli_[a-f0-9]{32}");
         assertThat(repository.findByClientId(wx.client().clientId()).getClientSecret()).isNull();
+        assertThat(mapper.valueToTree(wx).toString()).doesNotContain("wechat_app_secret", "mock-secret");
         assertThat(logs.getAll() + created + jdbc.queryForList("SELECT * FROM iam_audit_log"))
-                .doesNotContain(created.clientSecret(), "WECHAT_REPORT_APP_SECRET");
+                .doesNotContain(created.clientSecret(), "mock-secret");
     }
 
     @Test
@@ -166,7 +169,7 @@ class ClientServiceIT extends ContainerIntegrationTest {
     void miniConfigurationCannotChangeTypeOrIssueSecret() {
         var created = clients.register(actor, mini);
         String id = created.client().clientId();
-        var config = mapper.createObjectNode().put("wechat_app_id", "wx2").put("wechat_app_secret_ref", "WX_REF");
+        var config = mapper.createObjectNode().put("wechat_app_id", "wx2").put("wechat_app_secret", "mock-replacement");
         assertThatThrownBy(() -> clients.configure(UUID.randomUUID(), id, config)).hasMessage("FORBIDDEN_ADMIN_SCOPE");
         clients.configure(actor, id, config);
         assertThatThrownBy(() -> clients.rotateSecret(actor, id)).hasMessage("INVALID_REQUEST");
@@ -178,7 +181,7 @@ class ClientServiceIT extends ContainerIntegrationTest {
         assertThatThrownBy(() -> clients.configure(actor, id, config.put("client_id", id))).hasMessage("INVALID_REQUEST");
         var item = clients.list(actor, 1, 1, id).items().getFirst();
         assertThat(item.wechatAppId()).isEqualTo("wx2");
-        assertThat(item.wechatAppSecretRef()).isEqualTo("WX_REF");
+        assertThat(mapper.valueToTree(item).toString()).doesNotContain("wechat_app_secret", "mock-replacement");
         assertThat(item.clientId()).isEqualTo(id);
         assertThat(item.redirectUris()).isEmpty();
         assertThat(repository.findByClientId(id).getClientSecret()).isNull();
@@ -198,7 +201,7 @@ class ClientServiceIT extends ContainerIntegrationTest {
             return result;
         }).doCallRealMethod().when(reader).query(anyString(), any(PreparedStatementSetter.class),
                 any(ResultSetExtractor.class));
-        var page = new ClientService(reader, transaction, access, audit, clock).list(actor, 1, 10, name);
+        var page = new ClientService(reader, transaction, access, audit, clock, secrets).list(actor, 1, 10, name);
         assertThat(page.total()).isZero();
         assertThat(page.items()).isEmpty();
         assertThat(clients.list(actor, 1, 10, name).total()).isOne();
@@ -249,13 +252,12 @@ class ClientServiceIT extends ContainerIntegrationTest {
     void rejectsSecretAssignmentsOnBothWritePaths() {
         String assignment = "WECHAT_APP_SECRET=" + "a".repeat(32);
         var config = mapper.createObjectNode().put("wechat_app_id", "wx2")
-                .put("wechat_app_secret_ref", assignment);
+                .put("wechat_app_secret", assignment);
         String id = clients.register(actor, mini).client().clientId();
-        assertThatThrownBy(() -> clients.register(actor, mini.put("wechat_app_secret_ref", assignment)))
+        assertThatThrownBy(() -> clients.register(actor, mini.put("wechat_app_secret", assignment)))
                 .hasMessage("INVALID_REQUEST");
         assertThatThrownBy(() -> clients.configure(actor, id, config)).hasMessage("INVALID_REQUEST");
-        assertThat(clients.list(actor, 1, 1, id).items().getFirst().wechatAppSecretRef())
-                .isEqualTo("WECHAT_REPORT_APP_SECRET");
+        assertThat(clients.list(actor, 1, 1, id).items().getFirst().wechatAppId()).isEqualTo("wx123");
     }
 
     @Test

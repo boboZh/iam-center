@@ -220,8 +220,8 @@ class SwitchTenantIT extends WebAuthFixture {
                 .clientAuthenticationMethod(ClientAuthenticationMethod.NONE).build();
         new JdbcRegisteredClientRepository(jdbc).save(mini);
         jdbc.update("""
-                INSERT INTO iam_client_metadata(registered_client_id,client_type,product_id,wechat_app_id,wechat_app_secret_ref)
-                VALUES (?,'WECHAT_MINI',?,?,'ref')
+                INSERT INTO iam_client_metadata(registered_client_id,client_type,product_id,wechat_app_id,wechat_app_secret_ciphertext,wechat_app_secret_key_version)
+                VALUES (?,'WECHAT_MINI',?,?,repeat('x',40),1)
                 """, mini.getId(), product, "app" + phone);
         String audience = jdbc.queryForObject("SELECT product_code FROM iam_product WHERE id=?", String.class, product);
         var original = sessions.create(new RefreshTokenStore.NewSession(UUID.randomUUID(), account, 1, source, audience,

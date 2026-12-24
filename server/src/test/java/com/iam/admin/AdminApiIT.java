@@ -1084,11 +1084,12 @@ class AdminApiIT extends ContainerIntegrationTest {
                 .andExpect(jsonPath("$.items[0].client_secret").doesNotHaveJsonPath());
         String mini = """
                 {"client_name":"report-mini","product_id":"%s","client_type":"WECHAT_MINI",
-                 "wechat_app_id":"wx123","wechat_app_secret_ref":"WECHAT_REPORT_APP_SECRET"}
+                 "wechat_app_id":"wx123","wechat_app_secret":"mock-secret"}
                 """.formatted(product);
         mvc.perform(post(base).header("Authorization", platform).contentType("application/json").content(mini))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.client_secret").doesNotHaveJsonPath())
-                .andExpect(jsonPath("$.client.status").doesNotHaveJsonPath());
+                .andExpect(jsonPath("$.client.status").doesNotHaveJsonPath())
+                .andExpect(jsonPath("$.client.wechat_app_secret").doesNotHaveJsonPath());
         mvc.perform(get(base).header("Authorization", platform))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.items[*].status").doesNotHaveJsonPath());
     }

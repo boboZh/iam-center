@@ -21,6 +21,7 @@ public abstract class ContainerIntegrationTest {
 
     protected static final String IAM_BOOTSTRAP_ADMIN_PASSWORD = AccountPasswordPolicy.PLATFORM.generate();
     protected static final String IAM_ADMIN_BFF_CLIENT_SECRET = randomCredential();
+    protected static final String IAM_WECHAT_KEK = randomCredential();
     protected static final String IAM_JWK_KEK = randomCredential();
 
     @Container
@@ -39,6 +40,7 @@ public abstract class ContainerIntegrationTest {
     static void connections(DynamicPropertyRegistry registry) {
         registry.add("IAM_BOOTSTRAP_ADMIN_PASSWORD", () -> IAM_BOOTSTRAP_ADMIN_PASSWORD);
         registry.add("IAM_ADMIN_BFF_CLIENT_SECRET", () -> IAM_ADMIN_BFF_CLIENT_SECRET);
+        registry.add("IAM_WECHAT_KEK", () -> IAM_WECHAT_KEK);
         registry.add("IAM_JWK_KEK", () -> IAM_JWK_KEK);
         registry.add("IAM_ADMIN_BFF_REDIRECT_URI", () -> "https://admin.iam.test:8443/bff/admin/callback");
         registry.add("spring.datasource.url", postgres::getJdbcUrl);

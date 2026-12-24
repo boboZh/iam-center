@@ -32,7 +32,7 @@ class IamApplicationTest {
 
     @Test
     @ExtendWith(OutputCaptureExtension.class)
-    void consoleOnlyEmitsSafeFields(CapturedOutput output) {
+    void consoleRedactsSensitiveValues(CapturedOutput output) {
         var log = LoggerFactory.getLogger(IamApplicationTest.class);
         UUID id = UUID.randomUUID();
         log.warn("password=pw-secret Authorization: Bearer abc.def.ghi rt={} code={}",
@@ -41,6 +41,21 @@ class IamApplicationTest {
                 new IllegalStateException("ticket-secret"));
         assertThat(output.getAll()).contains(id.toString(), "INVALID_TOKEN", "IllegalStateException")
                 .doesNotContain("pw-secret", "abc.def.ghi", "rt-secret", "code-secret", "wx-secret", "ticket-secret");
+    }
+
+    @Test
+    @ExtendWith(OutputCaptureExtension.class)
+    void consoleKeepsMessagesAndSanitizesTheWholeExceptionChain(CapturedOutput output) {
+        var log = LoggerFactory.getLogger(IamApplicationTest.class);
+        log.info("Migration {} finished", 7);
+        var cause = new IllegalStateException("旧微信密钥引用未获允许 client_secret=hiddenCause");
+        cause.addSuppressed(new IllegalArgumentException("retry failed ticket=hiddenSuppressed"));
+        log.error("Migration {} failed", 8, new RuntimeException("database error password=hiddenOuter", cause));
+        assertThat(output.getAll()).contains("Migration 7 finished", "Migration 8 failed", "database error",
+                        "Caused by: java.lang.IllegalStateException: 旧微信密钥引用未获允许",
+                        "Suppressed: java.lang.IllegalArgumentException: retry failed",
+                        "at com.iam.IamApplicationTest.consoleKeepsMessages", "at java.base/")
+                .doesNotContain("hiddenCause", "hiddenSuppressed", "hiddenOuter");
     }
 
     @Test

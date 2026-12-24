@@ -6,7 +6,7 @@ import Records from './Records.vue'
 
 interface Client {
   client_id:string; client_name:string; client_type:'WEB'|'WECHAT_MINI'; product_id:string|null
-  redirect_uris:string[]; wechat_app_id:string|null; wechat_app_secret_ref:string|null
+  redirect_uris:string[]; wechat_app_id:string|null
 }
 type Action = '登记客户端'|'替换配置'|'轮换密钥'
 const list = ref<{refresh():void}>()
@@ -20,10 +20,10 @@ const type = ref<Client['client_type']>('WEB')
 const product = ref('')
 const redirects = ref('')
 const appId = ref('')
-const secretRef = ref('')
+const appSecret = ref('')
 const result = ref<{id:string;secret?:string}>()
 const feedback = ref('')
-const invalidRef = computed(() => /[=\s]|[0-9a-f]{32}/i.test(secretRef.value))
+const invalidSecret = computed(() => /[=\s]/.test(appSecret.value))
 async function load() {
   error.value = ''
   try { products.value = await allPages<Product>('products') }
@@ -39,8 +39,12 @@ function open(action:Action, row?:Client) {
   product.value = row?.product_id || ''
   redirects.value = row?.redirect_uris.join('\n') || ''
   appId.value = row?.wechat_app_id || ''
-  secretRef.value = row?.wechat_app_secret_ref || ''
+  appSecret.value = ''
   feedback.value = ''
+}
+function closeEditor() {
+  appSecret.value = ''
+  mode.value = undefined
 }
 async function save() {
   const item = selected.value
@@ -50,7 +54,7 @@ async function save() {
   } else {
     const config = type.value==='WEB'
       ? {redirect_uris: redirects.value.split('\n').map(s => s.trim()).filter(Boolean)}
-      : {wechat_app_id:appId.value.trim(),wechat_app_secret_ref:secretRef.value}
+      : {wechat_app_id:appId.value.trim(),wechat_app_secret:appSecret.value}
     if (item) {
       await api('clients/' + item.client_id + '/configuration','PUT',config)
     } else {
@@ -60,7 +64,7 @@ async function save() {
       result.value = {id:response.client.client_id,secret:response.client_secret}
     }
   }
-  mode.value = undefined
+  closeEditor()
   list.value?.refresh()
 }
 async function copy(value:string) {
@@ -87,14 +91,14 @@ async function copy(value:string) {
     </template>
   </Records>
   <Editor v-if="mode" :title="mode" :submit="save" :action="mode" :danger="!!selected"
-    :disabled="(!selected && (!name.trim() || nameTooLong)) || (type==='WECHAT_MINI' && invalidRef)" @close="mode=undefined">
+    :disabled="(!selected && (!name.trim() || nameTooLong)) || (type==='WECHAT_MINI' && invalidSecret)" @close="closeEditor">
     <strong v-if="selected">{{ name }} · {{ selected.client_id }}</strong>
     <p v-if="mode==='轮换密钥'">确认后旧密钥立即失效，请同步更新业务服务端。新密钥仅展示一次。</p>
     <template v-else>
       <template v-if="!selected">
         <label>客户端名称<input v-model="name" required></label>
         <small v-if="nameTooLong" role="alert" class="warning">客户端名称不能超过 200 个字符。</small>
-        <label>接入类型<select aria-label="接入类型" v-model="type" @change="product=''">
+        <label>接入类型<select aria-label="接入类型" v-model="type" @change="appSecret=''; product=''">
           <option value="WEB">Web</option><option value="WECHAT_MINI">微信小程序</option>
         </select></label>
         <label>关联产品<select required aria-label="关联产品" v-model="product">
@@ -108,8 +112,9 @@ async function copy(value:string) {
       </template>
       <template v-else>
         <label>微信 AppID<input v-model="appId" required></label>
-        <label>服务端配置引用<input v-model="secretRef" required placeholder="WECHAT_REPORT_APP_SECRET" autocomplete="off"></label>
-        <small :class="{warning:invalidRef}">仅填写配置名或路径，禁止填写 AppSecret 明文。</small>
+        <label>微信 AppSecret<input v-model="appSecret" type="password" required autocomplete="new-password"></label>
+        <small v-if="invalidSecret" class="warning">请直接填写密钥，不含空白或等号。</small>
+        <small v-else>{{ selected ? '已配置。请重新输入 AppSecret 以替换配置。' : '加密保存，提交后无法查看。' }}</small>
       </template>
     </template>
   </Editor>

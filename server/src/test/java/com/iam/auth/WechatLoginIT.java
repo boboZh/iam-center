@@ -29,7 +29,6 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.system.CapturedOutput;
 import org.springframework.boot.test.system.OutputCaptureExtension;
-import org.springframework.test.context.TestPropertySource;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
@@ -39,12 +38,6 @@ import static org.awaitility.Awaitility.await;
 import static org.mockito.Mockito.*;
 
 @ExtendWith(OutputCaptureExtension.class)
-@TestPropertySource(properties = {
-        "iam.wechat.secret-refs=WECHAT_REPORT_APP_SECRET,WECHAT_POS_APP_SECRET,WECHAT_TRAINING_APP_SECRET",
-        "WECHAT_REPORT_APP_SECRET=mock-secret",
-        "WECHAT_POS_APP_SECRET=mock-pos-secret",
-        "WECHAT_TRAINING_APP_SECRET=mock-training-secret"
-})
 class WechatLoginIT extends WebAuthFixture {
     @MockitoBean WechatCodeExchange exchange;
     @MockitoBean WechatPhoneVerifyProvider phones;
@@ -64,19 +57,19 @@ class WechatLoginIT extends WebAuthFixture {
                 ON CONFLICT (product_code) DO UPDATE SET status='ACTIVE' RETURNING id
                 """, UUID.class);
         jdbc.update("UPDATE iam_client_metadata SET product_id=? WHERE registered_client_id=?", product, web.getId());
-        clientId = registerMini("填报", product, app, "WECHAT_REPORT_APP_SECRET");
+        clientId = registerMini("填报", product, app);
         when(exchange.openid(app, "login-code")).thenReturn(openid);
         when(phones.verify(app, "phone-code")).thenReturn(phone);
     }
 
-    private String registerMini(String name, UUID productId, MiniApp mini, String secretRef) {
+    private String registerMini(String name, UUID productId, MiniApp mini) {
         var actor = jdbc.queryForObject("""
                 UPDATE iam_account SET must_change_password=false
                 WHERE platform_role='PLATFORM_SUPER_ADMIN' RETURNING account_id
                 """, UUID.class);
         var body = json.createObjectNode().put("client_name", name).put("product_id", productId.toString())
                 .put("client_type", "WECHAT_MINI").put("wechat_app_id", mini.appId())
-                .put("wechat_app_secret_ref", secretRef);
+                .put("wechat_app_secret", mini.appSecret());
         return clients.register(actor, body).client().clientId();
     }
 
@@ -138,7 +131,7 @@ class WechatLoginIT extends WebAuthFixture {
         bound();
         tenant("MEMBER", 0);
         when(exchange.openid(app, "login-code")).thenAnswer(invocation -> {
-            jdbc.update("UPDATE iam_client_metadata SET wechat_app_secret_ref='changed' WHERE wechat_app_id=?", appId);
+            jdbc.update("UPDATE iam_client_metadata SET wechat_app_secret_key_version=2 WHERE wechat_app_id=?", appId);
             return openid;
         });
         error(loginMini(), 401, "INVALID_CREDENTIALS");
@@ -249,7 +242,7 @@ class WechatLoginIT extends WebAuthFixture {
                 INSERT INTO iam_product(product_code,product_name) VALUES ('POS','收银') RETURNING id
                 """, UUID.class);
         var posApp = new MiniApp("wx" + UUID.randomUUID(), "mock-pos-secret");
-        String posId = registerMini("收银", pos, posApp, "WECHAT_POS_APP_SECRET");
+        String posId = registerMini("收银", pos, posApp);
         var posLogin = Map.of("client_id", posId, "code", "pos-login-code");
         // 即使两个 AppID 下的 openid 字符串相同，也不能复用另一小程序的绑定。
         when(exchange.openid(posApp, "pos-login-code")).thenReturn(openid);
@@ -302,7 +295,7 @@ class WechatLoginIT extends WebAuthFixture {
         jdbc.update("INSERT INTO iam_tenant_subscription(tenant_id,product_id,starts_at) VALUES (?,?,?)",
                 tenant, training, Timestamp.from(clock.instant().minusSeconds(30)));
         var trainingApp = new MiniApp("wx" + UUID.randomUUID(), "mock-training-secret");
-        String trainingId = registerMini("培训", training, trainingApp, "WECHAT_TRAINING_APP_SECRET");
+        String trainingId = registerMini("培训", training, trainingApp);
         var login = Map.of("client_id", trainingId, "code", "training-login-code");
         when(exchange.openid(trainingApp, "training-login-code")).thenReturn("training-openid");
         when(phones.verify(trainingApp, "training-phone-code")).thenReturn(phone);
@@ -353,6 +346,29 @@ class WechatLoginIT extends WebAuthFixture {
     }
 
     @Test
+    void replacingSecretImmediatelyInvalidatesTicketAndUsesNewCredential() throws Exception {
+        String previous = ticket();
+        var actor = jdbc.queryForObject("SELECT account_id FROM iam_account WHERE platform_role='PLATFORM_SUPER_ADMIN'",
+                UUID.class);
+        var replacement = new MiniApp(appId, "mock-replacement");
+        clients.configure(actor, clientId, json.createObjectNode().put("wechat_app_id", appId)
+                .put("wechat_app_secret", replacement.appSecret()));
+        error(bind(previous), 401, "INVALID_CREDENTIALS");
+        verifyNoInteractions(phones);
+        when(exchange.openid(replacement, "login-code")).thenReturn(openid);
+        assertThat(ticket()).isNotEqualTo(previous);
+        verify(exchange).openid(replacement, "login-code");
+    }
+
+    @Test
+    void damagedCredentialFailsBeforeWechatCall() throws Exception {
+        jdbc.update("UPDATE iam_client_metadata SET wechat_app_secret_ciphertext=repeat('x',40) WHERE wechat_app_id=?", appId);
+        error(loginMini(), 503, "AUTH_STATE_UNAVAILABLE");
+        verifyNoInteractions(exchange, phones);
+        noSession();
+    }
+
+    @Test
     void registrationChangeBeforePhoneCheckStopsRequestAndConsumesTicket() throws Exception {
         var ticket = ticket();
         jdbc.update("UPDATE iam_client_metadata SET wechat_app_id='changed' WHERE wechat_app_id=?", appId);
@@ -367,7 +383,7 @@ class WechatLoginIT extends WebAuthFixture {
     void registrationChangeDuringPhoneCheckFailsInsideIssuance() throws Exception {
         tenant("MEMBER", 0);
         when(phones.verify(app, "phone-code")).thenAnswer(invocation -> {
-            jdbc.update("UPDATE iam_client_metadata SET wechat_app_secret_ref='other' WHERE wechat_app_id=?", appId);
+            jdbc.update("UPDATE iam_client_metadata SET wechat_app_secret_key_version=2 WHERE wechat_app_id=?", appId);
             return phone;
         });
         error(bind(ticket()), 401, "INVALID_CREDENTIALS");

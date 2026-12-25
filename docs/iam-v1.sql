@@ -8,7 +8,7 @@ CREATE TABLE iam_account (
     account_id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
     username varchar(64) UNIQUE CHECK (username = lower(btrim(username)) AND username <> '' AND username !~ '^[0-9]{11}$'),
     phone text UNIQUE CHECK (phone ~ '^[0-9]{11}$'),
-    password_hash text NOT NULL CHECK (password_hash <> ''),
+    password_hash text CHECK (password_hash <> ''),
     display_name text NOT NULL CHECK (display_name ~ '[^[:space:]]'),
     account_type text NOT NULL CHECK (account_type IN ('PERSONAL','PLATFORM','TENANT_ADMIN')),
     platform_role text CHECK (platform_role IN ('PLATFORM_SUPER_ADMIN','PLATFORM_ADMIN','PLATFORM_AUDITOR')),
@@ -17,6 +17,7 @@ CREATE TABLE iam_account (
     account_token_version iam_version NOT NULL DEFAULT 1,
     created_at timestamptz NOT NULL DEFAULT now(),
     updated_at timestamptz NOT NULL DEFAULT now(),
+    CONSTRAINT account_password_required CHECK (password_hash IS NOT NULL OR (account_type='PERSONAL' AND NOT must_change_password)),
     CHECK (username IS NOT NULL OR phone IS NOT NULL),
     CHECK (CASE WHEN account_type='PERSONAL' THEN phone IS NOT NULL
                 ELSE username IS NOT NULL AND phone IS NULL END),
@@ -45,8 +46,8 @@ END $$;
 CREATE TRIGGER keep_tenant_code BEFORE UPDATE ON iam_tenant
     FOR EACH ROW EXECUTE FUNCTION iam_keep_tenant_code();
 
--- 创建租户、专用账号与管理员关系同事务。服务锁账号和租户，禁止 PLATFORM 入租、
--- 专用管理员跨租/移除、移除或停用最后一名有效管理员。重加原行并递增版本。
+-- 服务端在建租事务中为每个租户创建唯一的 TENANT_ADMIN 专用账号及管理员关系，禁止跨租、停用或移除该管理员。
+-- 服务锁定账号和租户，禁止 PLATFORM 入租。PERSONAL 不得提升为管理员，加入或恢复只写 MEMBER，重加复用原行并递增版本。
 CREATE TABLE iam_account_tenant (
     id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
     account_id uuid NOT NULL REFERENCES iam_account,
@@ -301,6 +302,8 @@ CREATE TABLE iam_jwk_key (
 CREATE UNIQUE INDEX one_signing_key ON iam_jwk_key(status) WHERE status='ACTIVE';
 
 CREATE TABLE iam_sso_session (
+    authentication_method text NOT NULL DEFAULT 'UNKNOWN'
+    CHECK (authentication_method IN ('UNKNOWN','PASSWORD','SMS_CODE','INVITATION')),
     session_hash text PRIMARY KEY CHECK (session_hash ~ '^[0-9a-f]{64}$'),
     account_id uuid NOT NULL REFERENCES iam_account,
     account_token_version iam_version NOT NULL,
@@ -329,3 +332,30 @@ CREATE TABLE iam_refresh_session_archive (
     revoked_at timestamptz,
     archived_at timestamptz NOT NULL DEFAULT now()
 );
+
+CREATE TABLE iam_tenant_invitation (
+    invitation_id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+    tenant_id uuid NOT NULL REFERENCES iam_tenant,
+    phone text NOT NULL CHECK (phone ~ '^[0-9]{11}$'),
+    member_name text CHECK (member_name ~ '[^[:space:]]'),
+    target_product_id uuid REFERENCES iam_product,
+    inviter_account_id uuid NOT NULL REFERENCES iam_account,
+    token_hash text NOT NULL UNIQUE CHECK (token_hash ~ '^[0-9a-f]{64}$'),
+    status text NOT NULL DEFAULT 'PENDING' CHECK (status IN ('PENDING','ACCEPTED','REVOKED','EXPIRED')),
+    expires_at timestamptz NOT NULL DEFAULT now() + interval '168 hours',
+    accepted_account_id uuid REFERENCES iam_account,
+    accepted_at timestamptz,
+    revoked_at timestamptz,
+    created_at timestamptz NOT NULL DEFAULT now(),
+    updated_at timestamptz NOT NULL DEFAULT now(),
+    CHECK (expires_at > created_at AND updated_at >= created_at),
+    CHECK ((status='ACCEPTED') = (accepted_at IS NOT NULL)),
+    CHECK ((status='ACCEPTED') = (accepted_account_id IS NOT NULL)),
+    CHECK ((status='REVOKED') = (revoked_at IS NOT NULL)),
+    CHECK (accepted_at >= created_at AND accepted_at < expires_at),
+    CHECK (revoked_at >= created_at AND revoked_at < expires_at),
+    CHECK (status <> 'EXPIRED' OR updated_at >= expires_at)
+);
+-- 读写均按 expires_at 判过期。在同一事务先将到期行改为 EXPIRED 再创建新行。
+CREATE UNIQUE INDEX invitation_pending_phone ON iam_tenant_invitation(tenant_id,phone) WHERE status='PENDING';
+CREATE INDEX invitation_history ON iam_tenant_invitation(tenant_id,created_at DESC,invitation_id);

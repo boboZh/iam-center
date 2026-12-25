@@ -84,7 +84,7 @@ async function exerciseBff(page, context) {
   assert.equal(login.status, 200)
   assert.ok(login.body.authorize.startsWith(origin + '/oauth2/authorize?'))
   await page.goto(login.body.authorize)
-  await page.getByLabel('用户名或手机号').fill(input.identifier)
+  await page.getByLabel('用户名').fill(input.identifier)
   await page.getByLabel('密码', { exact: true }).fill(password)
   await page.getByRole('button', { name: '登录', exact: true }).click()
   await page.waitForURL(admin + '/' + entry)
@@ -152,7 +152,7 @@ async function exercise(browser) {
     return
   }
   await page.goto(start)
-  const identifier = page.getByLabel(params.scope === 'openid' ? '手机号' : '用户名或手机号')
+  const identifier = page.getByLabel(params.scope === 'openid' ? '手机号' : '用户名')
   await identifier.waitFor()
   if (scenario === 'login') await checkLayout(page, 'login')
   const cookie = async () => (await context.cookies(origin)).find(c => c.name === '__Host-iam')
@@ -224,31 +224,13 @@ async function exercise(browser) {
     assert.equal(authorizations.length, 0)
     await page.goto(start)
     await page.getByLabel('手机号').waitFor()
-  } else if (scenario === 'confirm') {
-    await submit(password)
-    const choose = async () => {
-      const radio = page.getByRole('radio', { name: '南区' })
-      await radio.waitFor()
-      assert.equal(await page.getByRole('radio').count(), 2)
-      const confirm = page.getByRole('button', { name: '确认进入' })
-      assert.ok(await confirm.isDisabled())
-      await radio.check()
-      const [request] = await Promise.all([
-        page.waitForRequest(r => r.url() === origin + '/api/auth/confirm-tenant'),
-        checkCallback(page, () => confirm.click()),
-      ])
-      assert.deepEqual(Object.keys(request.postDataJSON()), ['tenant_id'])
-    }
-    await page.getByRole('radio', { name: '南区' }).waitFor()
-    await checkLayout(page, 'tenants')
-    await page.reload()
-    await choose()
+  } else if (scenario === 'single-tenant') {
+    await checkCallback(page, () => submit(password))
     const original = await cookie()
     page = await context.newPage()
     params.state = crypto.randomUUID()
     params.nonce = crypto.randomUUID()
-    await page.goto(origin + '/oauth2/authorize?' + new URLSearchParams(params))
-    await choose()
+    await checkCallback(page, () => page.goto(origin + '/oauth2/authorize?' + new URLSearchParams(params)))
     assert.ok((await cookie()).value === original.value)
   } else if (scenario === 'denied') {
     await submit(password)
@@ -266,16 +248,11 @@ async function exercise(browser) {
       const tenant = new URLSearchParams({ ...params, scope: 'openid tenant' })
       const target = origin + '/oauth2/authorize?' + tenant
       const tab = await context.newPage()
-      await tab.goto(origin + '/login')
-      const json = await tab.evaluate(async url => {
-        const response = await fetch(url, { redirect: 'error' })
-        return [response.status, (await response.json()).code]
-      }, target)
-      assert.deepEqual(json, [403, 'NO_AVAILABLE_TENANT'])
-      const html = await tab.goto(target)
-      assert.equal(html.status(), 403)
-      await tab.getByText('当前账号无法进入应用').waitFor()
-      assert.equal(tab.url(), origin + '/denied')
+      await tab.goto(target)
+      await tab.getByText('租户管理', { exact: true }).waitFor()
+      await tab.getByLabel('用户名', { exact: true }).waitFor()
+      assert.equal(tab.url(), origin + '/login')
+      assert.equal(await tab.getByLabel('手机号').count(), 0)
     }
   }
   assert.deepEqual(errors, [])

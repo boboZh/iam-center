@@ -7,7 +7,6 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.iam.audit.SecurityAudit;
 import com.iam.identity.AccountAccessService;
 import com.iam.identity.AccountService;
-import jakarta.servlet.http.HttpServletRequest;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
@@ -47,17 +46,6 @@ class AccountController {
                 () -> accounts.list(page, size, keyword)));
     }
 
-    @PostMapping(produces = AdminJson.TYPE)
-    ResponseEntity<AccountService.Created> create(@AuthenticationPrincipal AdminAccess.Identity user,
-            @RequestBody AdminInput input, HttpServletRequest request) {
-        JsonNode body = input.body();
-        AdminInput.fields(body, "phone", "display_name");
-        String name = body.has("display_name") ? AdminInput.text(body, "display_name") : null;
-        var created = accounts.createPersonal(user.platformOperator(), AdminInput.text(body, "phone"), name);
-        CreationAudit.record(audit, request, user.actor(), null, "ACCOUNT_CREATE", created.account().accountId());
-        return AdminJson.ok(created);
-    }
-
     @PatchMapping("/{id}")
     @ResponseStatus(HttpStatus.NO_CONTENT)
     void rename(@AuthenticationPrincipal AdminAccess.Identity user, @PathVariable String id, @RequestBody AdminInput input) {
@@ -78,19 +66,6 @@ class AccountController {
         audit.execute(user.actor(), null, "ACCOUNT_STATUS", id, () -> {
             AdminInput.fields(body, "status");
             return access.setStatus(user.platformOperator(), account, AdminInput.choice(body, "status", AccountAccessService.Status.class));
-        });
-    }
-
-    @PutMapping("/{id}/platform-role")
-    @ResponseStatus(HttpStatus.NO_CONTENT)
-    void role(@AuthenticationPrincipal AdminAccess.Identity user, @PathVariable String id, @RequestBody AdminInput input) {
-        JsonNode body = input.body();
-        UUID account = AdminInput.id(id);
-        audit.execute(user.actor(), null, "ACCOUNT_PLATFORM_ROLE", id, () -> {
-            AdminInput.fields(body, "platform_role");
-            var role = body.path("platform_role").isNull() ? null
-                    : AdminInput.choice(body, "platform_role", AccountAccessService.PlatformRole.class);
-            return access.setPlatformRole(user.platformOperator(), account, role);
         });
     }
 

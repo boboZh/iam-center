@@ -5,7 +5,6 @@ import java.util.concurrent.CompletableFuture;
 
 import com.iam.common.BusinessException;
 import com.iam.identity.AccountAccessService.Operator;
-import com.iam.identity.AccountAccessService.PlatformRole;
 import com.iam.identity.AccountAccessService.Status;
 import com.iam.support.ContainerIntegrationTest;
 import com.iam.support.PlatformSessions;
@@ -26,22 +25,23 @@ class AccountServiceIT extends ContainerIntegrationTest {
     @Autowired JdbcTemplate jdbc;
     @Autowired StringRedisTemplate redis;
 
+    private UUID personal(String phone, String displayName) {
+        return jdbc.queryForObject("""
+                INSERT INTO iam_account(phone,display_name,password_hash,account_type)
+                VALUES (?,?,?,'PERSONAL') RETURNING account_id
+                """, UUID.class, phone, displayName, encoder.encode(AccountPasswordPolicy.PERSONAL, "OldPass123"));
+    }
+
     @Test
-    void createSearchAndRenameWithoutExposingCredentials() {
+    void searchAndRenameWithoutExposingCredentials() {
         var actor = PlatformSessions.bootstrap(jdbc);
-        var created = accounts.createPersonal(actor, " +86 138 1234 5678 ", null);
-        var account = created.account();
-        UUID id = account.accountId();
-        assertThat(created.toString()).doesNotContain(created.initialPassword());
+        UUID id = personal("13812345678", "138****5678");
+        var account = accounts.get(id);
         assertThat(account.phoneMasked()).isEqualTo("138****5678");
         assertThat(account.displayName()).isEqualTo(account.phoneMasked());
         assertThat(account.mustChangePassword()).isFalse();
         assertThat(account.status()).isEqualTo("ACTIVE");
         assertThat(account.accountType()).isEqualTo("PERSONAL");
-        assertThatThrownBy(() -> accounts.createPersonal(actor, "13812345678", "重复"))
-                .isInstanceOf(BusinessException.class).hasMessage("RESOURCE_CONFLICT");
-        String hash = jdbc.queryForObject("SELECT password_hash FROM iam_account WHERE account_id=?", String.class, id);
-        assertThat(encoder.matches(created.initialPassword(), hash)).isTrue();
         assertThat(accounts.list(1, 20, "13812345678").items()).containsExactly(account);
         accounts.rename(actor, id, "百分比%测试");
         assertThat(accounts.list(1, 1, "%").items()).containsExactly(accounts.get(id));
@@ -54,7 +54,7 @@ class AccountServiceIT extends ContainerIntegrationTest {
     @Test
     void unbindChecksOwnerAndReturnsOnlySummary() {
         var actor = PlatformSessions.bootstrap(jdbc);
-        UUID id = accounts.createPersonal(actor, "13800000001", "甲").account().accountId();
+        UUID id = personal("13800000001", "甲");
         UUID binding = jdbc.queryForObject("""
                 INSERT INTO iam_external_identity(account_id,provider,app_id,openid,unionid)
                 VALUES (?, 'WECHAT_MINI', 'wx-test', 'private-open', 'private-union') RETURNING id
@@ -70,9 +70,9 @@ class AccountServiceIT extends ContainerIntegrationTest {
     }
 
     @Test
-    void roleAndStatusChangesHaveDifferentRevocationScopes() {
+    void statusChangeRevokesAllSessionTypes() {
         var actor = PlatformSessions.bootstrap(jdbc);
-        UUID id = accounts.createPersonal(actor, "13800000002", "乙").account().accountId();
+        UUID id = personal("13800000002", "乙");
         UUID tenant = tenant(id);
         UUID admin = session(id, null);
         UUID business = session(id, tenant);
@@ -80,33 +80,20 @@ class AccountServiceIT extends ContainerIntegrationTest {
                 INSERT INTO iam_sso_session(session_hash,account_id,account_token_version,idle_expires_at,absolute_expires_at)
                 VALUES (repeat('a',64),?,1,now()+interval '1 hour',now()+interval '2 hours')
                 """, id);
-        var self = new Operator(id, admin, version(id));
-        assertThatThrownBy(() -> access.setPlatformRole(self, id, PlatformRole.PLATFORM_ADMIN))
-                .hasMessage("FORBIDDEN_ADMIN_SCOPE");
-        assertThat(access.setPlatformRole(actor, id, PlatformRole.PLATFORM_ADMIN))
-                .isEqualTo(AccountStatePublisher.Result.PUBLISHED);
-        assertThat(accounts.get(id).platformRole()).isEqualTo("PLATFORM_ADMIN");
-        assertThat(accounts.get(id).mustChangePassword()).isFalse();
+        assertThat(access.setStatus(actor, id, Status.DISABLED))
+                .isEqualTo(AccountStatePublisher.Result.COMMITTED_PENDING_PUBLICATION);
+        jdbc.update("UPDATE iam_auth_state_outbox SET next_retry_at=now() WHERE state_key IN (?,?)",
+                "iam:session:state:" + admin, "iam:session:state:" + business);
+        outbox.retryDue();
         assertRevoked(admin);
-        assertThat(activeSso(id)).isTrue();
-        assertThat(jdbc.queryForObject("SELECT status FROM iam_refresh_session WHERE session_id=?",
-                String.class, business)).isEqualTo("ACTIVE");
-        access.setPlatformRole(actor, id, PlatformRole.PLATFORM_ADMIN);
-        assertThat(version(id)).isEqualTo(2);
-        UUID another = session(id, null);
-        access.setPlatformRole(actor, id, null);
-        assertRevoked(another);
-        assertThat(accounts.get(id).platformRole()).isNull();
-        assertThat(version(id)).isEqualTo(3);
-        access.setStatus(actor, id, Status.DISABLED);
         assertThat(activeSso(id)).isFalse();
         assertRevoked(business);
         assertThat(redis.opsForValue().get("iam:account:ver:" + id)).contains("DISABLED");
-        assertThat(version(id)).isEqualTo(4);
+        assertThat(version(id)).isEqualTo(2);
         access.setStatus(actor, id, Status.DISABLED);
-        assertThat(version(id)).isEqualTo(4);
+        assertThat(version(id)).isEqualTo(2);
         access.setStatus(actor, id, Status.ACTIVE);
-        assertThat(version(id)).isEqualTo(4);
+        assertThat(version(id)).isEqualTo(2);
         assertThat(accounts.get(id).status()).isEqualTo("ACTIVE");
         assertRevoked(business);
     }
@@ -114,7 +101,7 @@ class AccountServiceIT extends ContainerIntegrationTest {
     @Test
     void enableAtVersionLimitPublishesWithoutIncrement() {
         var actor = PlatformSessions.bootstrap(jdbc);
-        UUID id = accounts.createPersonal(actor, "13800000007", "版本").account().accountId();
+        UUID id = personal("13800000007", "版本");
         jdbc.update("UPDATE iam_account SET account_token_version=9007199254740990 WHERE account_id=?", id);
         access.setStatus(actor, id, Status.DISABLED);
         assertThat(access.setStatus(actor, id, Status.ACTIVE)).isEqualTo(AccountStatePublisher.Result.PUBLISHED);
@@ -126,7 +113,7 @@ class AccountServiceIT extends ContainerIntegrationTest {
     @Test
     void bulkRevocationCommitsAllSessionsAndDefersPublication() {
         var actor = PlatformSessions.bootstrap(jdbc);
-        UUID id = accounts.createPersonal(actor, "13800000008", "多端").account().accountId();
+        UUID id = personal("13800000008", "多端");
         UUID first = session(id, null);
         UUID second = session(id, null);
         UUID third = session(id, null);
@@ -148,9 +135,11 @@ class AccountServiceIT extends ContainerIntegrationTest {
     @Test
     void cannotDisableLastAdminOrGuardMissingAccount() {
         var actor = PlatformSessions.bootstrap(jdbc);
-        UUID id = accounts.createPersonal(actor, "13800000003", "丙").account().accountId();
+        UUID id = dedicatedAdmin();
         UUID tenant = tenant(id);
         jdbc.update("UPDATE iam_account_tenant SET iam_role='TENANT_ADMIN' WHERE tenant_id=?", tenant);
+        UUID legacy = personal("13800000003", "丙");
+        jdbc.update("INSERT INTO iam_account_tenant(account_id,tenant_id,iam_role) VALUES (?,?,'TENANT_ADMIN')", legacy, tenant);
         assertThatThrownBy(() -> access.setStatus(actor, id, Status.DISABLED)).hasMessage("RESOURCE_CONFLICT");
         assertThatThrownBy(() -> access.setStatus(actor, UUID.randomUUID(), Status.DISABLED)).hasMessage("NOT_FOUND");
         assertThat(jdbc.queryForObject("SELECT count(*) FROM iam_auth_state_guard", Long.class)).isZero();
@@ -160,8 +149,8 @@ class AccountServiceIT extends ContainerIntegrationTest {
     @Test
     void concurrentDisablesKeepOneTenantAdmin() {
         var actor = PlatformSessions.bootstrap(jdbc);
-        UUID first = accounts.createPersonal(actor, "13800000004", "甲").account().accountId();
-        UUID second = accounts.createPersonal(actor, "13800000005", "乙").account().accountId();
+        UUID first = dedicatedAdmin();
+        UUID second = dedicatedAdmin();
         UUID tenant = tenant(first);
         jdbc.update("UPDATE iam_account_tenant SET iam_role='TENANT_ADMIN' WHERE tenant_id=?", tenant);
         jdbc.update("""
@@ -189,12 +178,8 @@ class AccountServiceIT extends ContainerIntegrationTest {
     @Test
     void superAdminIsExcludedFromAccountManagement() {
         var actor = PlatformSessions.bootstrap(jdbc);
-        assertThatThrownBy(() -> access.setPlatformRole(actor, actor.accountId(), null))
-                .hasMessage("FORBIDDEN_ADMIN_SCOPE");
         assertThatThrownBy(() -> access.setStatus(actor, actor.accountId(), Status.DISABLED))
                 .hasMessage("FORBIDDEN_ADMIN_SCOPE");
-        assertThat(PlatformRole.values()).containsExactlyInAnyOrder(
-                PlatformRole.PLATFORM_ADMIN, PlatformRole.PLATFORM_AUDITOR);
         UUID id = jdbc.queryForObject("""
                 INSERT INTO iam_account(phone, display_name, password_hash, account_type, platform_role)
                 VALUES ('13800000009', '受保护', 'test', 'PERSONAL', 'PLATFORM_SUPER_ADMIN')
@@ -214,9 +199,6 @@ class AccountServiceIT extends ContainerIntegrationTest {
         long before = version(id);
         assertThatThrownBy(() -> accounts.rename(actor, id, "替换")).hasMessage("FORBIDDEN_ADMIN_SCOPE");
         assertThatThrownBy(() -> accounts.unbind(actor, id, binding)).hasMessage("FORBIDDEN_ADMIN_SCOPE");
-        assertThatThrownBy(() -> access.setPlatformRole(actor, id, PlatformRole.PLATFORM_ADMIN))
-                .hasMessage("FORBIDDEN_ADMIN_SCOPE");
-        assertThatThrownBy(() -> access.setPlatformRole(actor, id, null)).hasMessage("FORBIDDEN_ADMIN_SCOPE");
         assertThatThrownBy(() -> access.setStatus(actor, id, Status.DISABLED)).hasMessage("FORBIDDEN_ADMIN_SCOPE");
         assertThat(jdbc.queryForMap("SELECT display_name, platform_role, status FROM iam_account WHERE account_id=?", id))
                 .containsEntry("display_name", "受保护")
@@ -229,13 +211,13 @@ class AccountServiceIT extends ContainerIntegrationTest {
     }
 
     @Test
-    void guardedSuperAdminCannotGrantRoles() {
+    void guardedSuperAdminCannotRename() {
         var actor = PlatformSessions.bootstrap(jdbc);
-        UUID id = accounts.createPersonal(actor, "13800000006", "丁").account().accountId();
+        UUID id = personal("13800000006", "丁");
         String key = "iam:account:ver:" + actor.accountId();
         jdbc.update("INSERT INTO iam_auth_state_guard(state_key,operation_id) VALUES (?,gen_random_uuid())", key);
         try {
-            assertThatThrownBy(() -> access.setPlatformRole(actor, id, PlatformRole.PLATFORM_ADMIN))
+            assertThatThrownBy(() -> accounts.rename(actor, id, "不可更改"))
                     .hasMessage("FORBIDDEN_ADMIN_SCOPE");
             assertThat(accounts.get(id).platformRole()).isNull();
             assertThat(version(id)).isOne();
@@ -245,23 +227,9 @@ class AccountServiceIT extends ContainerIntegrationTest {
     }
 
     @Test
-    void tenantAdminCannotReceivePlatformRole() {
-        var actor = PlatformSessions.bootstrap(jdbc);
-        UUID id = jdbc.queryForObject("""
-                INSERT INTO iam_account(username,account_type,display_name,password_hash)
-                VALUES ('demo_admin','TENANT_ADMIN','demo','test') RETURNING account_id
-                """, UUID.class);
-        assertThatThrownBy(() -> access.setPlatformRole(actor, id, PlatformRole.PLATFORM_AUDITOR))
-                .hasMessage("RESOURCE_CONFLICT");
-        assertThat(version(id)).isOne();
-        assertThat(jdbc.queryForObject("SELECT count(*) FROM iam_auth_state_guard", Long.class)).isZero();
-    }
-
-    @Test
     void resetMemberReplacesPasswordRevokesAllSessionsAndKeepsWechat() {
         var actor = platformOperator("13900000001");
-        var created = accounts.createPersonal(actor, "13900000002", "普通成员");
-        UUID id = created.account().accountId();
+        UUID id = personal("13900000002", "普通成员");
         UUID business = session(id, tenant(id));
         UUID admin = session(id, null);
         UUID other = actor.sessionId();
@@ -282,7 +250,7 @@ class AccountServiceIT extends ContainerIntegrationTest {
         assertThat(version(id)).isEqualTo(2);
         String hash = jdbc.queryForObject("SELECT password_hash FROM iam_account WHERE account_id=?", String.class, id);
         assertThat(encoder.matches(reset.initialPassword(), hash)).isTrue();
-        assertThat(encoder.matches(created.initialPassword(), hash)).isFalse();
+        assertThat(encoder.matches("OldPass123", hash)).isFalse();
         assertThat(activeSso(id)).isFalse();
         assertThat(jdbc.queryForObject("""
                 SELECT count(*) FROM iam_refresh_session WHERE account_id=? AND status='REVOKED'
@@ -297,15 +265,16 @@ class AccountServiceIT extends ContainerIntegrationTest {
     }
 
     @Test
-    void resetUsesCurrentTenantRoleAndGeneratesFreshCredentials() {
+    void resetIgnoresHistoricalPersonalRolesAndGeneratesFreshCredentials() {
         var actor = platformOperator("13900000003");
-        UUID id = accounts.createPersonal(actor, "13900000004", "兼任管理员").account().accountId();
+        UUID id = personal("13900000004", "兼任管理员");
         tenant(id);
         jdbc.update("UPDATE iam_account_tenant SET iam_role='TENANT_ADMIN' WHERE account_id=?", id);
+        jdbc.update("UPDATE iam_account SET platform_role='PLATFORM_ADMIN' WHERE account_id=?", id);
         UUID sid = session(id, null);
         var first = access.resetPassword(actor, id);
-        assertThat(first.mustChangePassword()).isTrue();
-        assertThat(accounts.get(id).mustChangePassword()).isTrue();
+        assertThat(first.mustChangePassword()).isFalse();
+        assertThat(accounts.get(id).mustChangePassword()).isFalse();
         assertRevoked(sid);
         jdbc.update("UPDATE iam_account_tenant SET status='REMOVED', removed_at=now() WHERE account_id=?", id);
         var second = access.resetPassword(actor, id);
@@ -334,8 +303,8 @@ class AccountServiceIT extends ContainerIntegrationTest {
     @Test
     void resetRejectsUnauthorizedAndProtectedTargetsBeforeGuard() {
         var actor = platformOperator("13900000006");
-        UUID id = accounts.createPersonal(actor, "13900000007", "成员").account().accountId();
-        UUID root = jdbc.queryForObject("SELECT account_id FROM iam_account WHERE account_type='PLATFORM'", UUID.class);
+        UUID id = personal("13900000007", "成员");
+        UUID root = jdbc.queryForObject("SELECT account_id FROM iam_account WHERE username='platform_admin'", UUID.class);
         assertThatThrownBy(() -> access.resetPassword(actor, root)).hasMessage("FORBIDDEN_ADMIN_SCOPE");
         assertThatThrownBy(() -> access.resetPassword(actor, actor.accountId())).hasMessage("FORBIDDEN_ADMIN_SCOPE");
         var member = PlatformSessions.open(jdbc, id);
@@ -362,16 +331,23 @@ class AccountServiceIT extends ContainerIntegrationTest {
         assertThat(jdbc.queryForObject("SELECT count(*) FROM iam_auth_state_guard", Long.class)).isZero();
     }
 
-    private Operator platformOperator(String phone) {
-        UUID id = insertPlatformAdmin(phone);
+    private UUID dedicatedAdmin() {
+        return jdbc.queryForObject("""
+                INSERT INTO iam_account(username,display_name,password_hash,account_type)
+                VALUES (gen_random_uuid()::text,'租户管理员','test','TENANT_ADMIN') RETURNING account_id
+                """, UUID.class);
+    }
+
+    private Operator platformOperator(String suffix) {
+        UUID id = insertPlatformAdmin(suffix);
         return new Operator(id, session(id, null), version(id));
     }
 
-    private UUID insertPlatformAdmin(String phone) {
+    private UUID insertPlatformAdmin(String suffix) {
         return jdbc.queryForObject("""
-                INSERT INTO iam_account(phone,display_name,password_hash,account_type,platform_role)
-                VALUES (?, '平台管理员', 'test', 'PERSONAL', 'PLATFORM_ADMIN') RETURNING account_id
-                """, UUID.class, phone);
+                INSERT INTO iam_account(username,display_name,password_hash,account_type,platform_role)
+                VALUES (?, '平台管理员', 'test', 'PLATFORM', 'PLATFORM_ADMIN') RETURNING account_id
+                """, UUID.class, "platform_" + suffix);
     }
 
     private UUID tenant(UUID id) {

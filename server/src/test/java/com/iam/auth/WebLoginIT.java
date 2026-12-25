@@ -19,7 +19,6 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.mock.web.MockHttpServletRequest;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
-import org.springframework.web.util.UriComponentsBuilder;
 import jakarta.servlet.http.Cookie;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -29,6 +28,21 @@ import static org.awaitility.Awaitility.await;
 class WebLoginIT extends WebAuthFixture {
     @Autowired PlatformTransactionManager manager;
     @Autowired TenantAuthorizationFlow authorization;
+
+    @Test
+    void databaseProvisionedOperatorsShareRoleButKeepSeparateIdentities() throws Exception {
+        for (String username : new String[]{"ops_first", "ops_second"}) {
+            String secret = AccountPasswordPolicy.PLATFORM.generate();
+            UUID id = jdbc.queryForObject("""
+                    INSERT INTO iam_account(username,display_name,password_hash,account_type,platform_role)
+                    VALUES (?,?,?,'PLATFORM','PLATFORM_SUPER_ADMIN') RETURNING account_id
+                    """, UUID.class, username, username, passwords.encode(AccountPasswordPolicy.PLATFORM, secret));
+            var response = login("platform", username, secret);
+            assertThat(response.statusCode()).isEqualTo(200);
+            assertThat(json.readTree(response.body()).path("next").asText()).isEqualTo("CONTINUE");
+            assertThat(portal.readIdentity(cookie(response)).account()).isEqualTo(id);
+        }
+    }
 
     @Test
     void malformedLoginAndPasswordBodiesAreAuditedBeforeControllerInvocation() throws Exception {
@@ -62,9 +76,8 @@ class WebLoginIT extends WebAuthFixture {
 
     @Test
     void confirmationRejectsAmbiguousJsonBeforeCreatingSso() throws Exception {
-        tenant("TENANT_ADMIN", 0);
-        UUID selected = tenant("TENANT_ADMIN", 1);
-        String pending = cookie(login("tenant", phone, password));
+        UUID selected = tenantAdmin();
+        String pending = legacyConfirmation();
         var body = Map.of("tenant_id", selected);
         assertStrictJson("/api/auth/confirm-tenant", pending, body, "tenant_id");
         assertThat(ssoCount()).isZero();
@@ -164,7 +177,45 @@ class WebLoginIT extends WebAuthFixture {
         assertThat(jdbc.queryForObject("SELECT count(*) FROM iam_recent_tenant WHERE account_id=?", Integer.class, account)).isZero();
         var request = new MockHttpServletRequest();
         request.setCookies(new Cookie(PortalSession.COOKIE, cookie(response)));
-        assertThat(portal.reuse(request).account()).isEqualTo(account);
+        assertThat(portal.reuse(request, TenantAuthorizationFlow.Entry.BUSINESS).account()).isEqualTo(account);
+    }
+
+    @Test
+    void passwordlessCreationNeverAuthenticatesOrCreatesSso(
+            @Autowired com.iam.identity.AccountService accounts) throws Exception {
+        String number = Long.toString(PHONES.incrementAndGet());
+        UUID tenant = subscribedTenant();
+        UUID id = new TransactionTemplate(manager).execute(tx -> {
+            var person = accounts.personalForMembership(number);
+            jdbc.update("INSERT INTO iam_account_tenant(account_id,tenant_id) VALUES (?,?)", person.accountId(), tenant);
+            return person.accountId();
+        });
+        for (int attempt = 0; attempt < 5; attempt++) {
+            var denied = login("business", number, password);
+            assertThat(denied.statusCode()).isEqualTo(401);
+            assertThat(denied.body()).contains("INVALID_CREDENTIALS").doesNotContain("password_set", number);
+            assertRejectedActor(denied, null);
+        }
+        assertThat(login("business", number, password).statusCode()).isEqualTo(429);
+        assertThat(jdbc.queryForObject("""
+                SELECT password_hash IS NULL AND NOT must_change_password AND account_token_version=1
+                    AND NOT EXISTS (SELECT FROM iam_sso_session WHERE account_id=?)
+                    AND NOT EXISTS (SELECT FROM iam_refresh_session WHERE account_id=?)
+                FROM iam_account WHERE account_id=?
+                """, Boolean.class, id, id, id)).isTrue();
+    }
+
+    @Test
+    void existingPasswordOutsideNewPolicyStillLogsInWithoutRewritingHash() throws Exception {
+        tenant("MEMBER", 0);
+        String old = " 旧密码 ";
+        String hash = org.springframework.security.crypto.factory.PasswordEncoderFactories
+                .createDelegatingPasswordEncoder().encode(old);
+        jdbc.update("UPDATE iam_account SET password_hash=? WHERE account_id=?", hash, account);
+        assertThat(login("business", phone, old.strip()).statusCode()).isEqualTo(401);
+        assertThat(login("business", phone, old).body()).contains("CONTINUE");
+        assertThat(jdbc.queryForObject("SELECT password_hash FROM iam_account WHERE account_id=?", String.class, account))
+                .isEqualTo(hash);
     }
 
     @Test
@@ -179,12 +230,11 @@ class WebLoginIT extends WebAuthFixture {
         var wrong = login("platform", phone, "wrong-password");
         assertThat(wrong.statusCode()).isEqualTo(401);
         assertRejectedActor(wrong, null);
-        var denied = login("platform", phone, password);
+        tenantAdmin();
+        var denied = login("platform", username, password);
         assertThat(denied.statusCode()).isEqualTo(403);
         assertRejectedActor(denied, account);
-        tenant("TENANT_ADMIN", 0);
-        tenant("TENANT_ADMIN", 1);
-        var confirmation = cookie(login("tenant", phone, password));
+        var confirmation = legacyConfirmation();
         var invalidChoice = post("/api/auth/confirm-tenant", confirmation, Map.of("tenant_id", UUID.randomUUID()));
         assertThat(invalidChoice.statusCode()).isEqualTo(403);
         assertRejectedActor(invalidChoice, account);
@@ -200,34 +250,56 @@ class WebLoginIT extends WebAuthFixture {
     }
 
     @Test
-    void platformNeedsRoleButNoTenantOrSubscription() throws Exception {
-        assertThat(login("platform", phone, password).body()).contains("FORBIDDEN_ADMIN_SCOPE");
-        jdbc.update("UPDATE iam_account SET platform_role='PLATFORM_AUDITOR' WHERE account_id=?", account);
-        var response = login("platform", phone, password);
-        assertThat(response.statusCode()).isEqualTo(200);
-        assertThat(response.body()).contains("CONTINUE");
+    void platformNeedsDedicatedUsernameAndRoleButNoTenantOrSubscription() throws Exception {
+        platformAccount(null);
+        assertThat(login("platform", username, password).body()).contains("FORBIDDEN_ADMIN_SCOPE");
+        platformAccount("PLATFORM_AUDITOR");
+        assertThat(login("platform", " " + username.toUpperCase() + " ", password).body()).contains("CONTINUE");
+        assertThat(login("tenant", username, password).body()).contains("FORBIDDEN_ADMIN_SCOPE");
     }
 
     @Test
-    void multipleAdminTenantsNeedConfirmationAndRecheckRoleAtSubmission() throws Exception {
+    void legacyRolesDoNotAuthorizePersonalByUsernameOrPhone() throws Exception {
         tenant("TENANT_ADMIN", 0);
-        UUID selected = tenant("TENANT_ADMIN", 1);
-        var response = login("tenant", phone, password);
-        assertThat(response.statusCode()).isEqualTo(200);
-        assertThat(json.readTree(response.body()).path("tenants")).hasSize(2);
-        assertThat(json.readTree(response.body()).path("tenants").get(0).size()).isEqualTo(2);
-        String cookie = cookie(response);
-        jdbc.update("UPDATE iam_account_tenant SET iam_role='MEMBER',membership_version=2 WHERE account_id=? AND tenant_id=?", account, selected);
-        assertThat(post("/api/auth/confirm-tenant", cookie, Map.of("tenant_id", selected)).statusCode()).isEqualTo(403);
-        jdbc.update("UPDATE iam_account_tenant SET iam_role='TENANT_ADMIN',membership_version=3 WHERE account_id=? AND tenant_id=?", account, selected);
-        assertThat(post("/api/auth/confirm-tenant", cookie, Map.of("tenant_id", selected)).statusCode()).isEqualTo(204);
+        jdbc.update("UPDATE iam_account SET username=?,platform_role='PLATFORM_ADMIN' WHERE account_id=?", username, account);
+        for (String entry : java.util.List.of("platform", "tenant")) {
+            assertThat(login(entry, phone, password).statusCode()).isEqualTo(401);
+            assertThat(login(entry, username, password).body()).contains("FORBIDDEN_ADMIN_SCOPE");
+        }
+        assertThat(ssoCount()).isZero();
+        assertThat(login("business", phone, password).body()).contains("CONTINUE");
+    }
+
+    @Test
+    void multipleAdminTenantsRejectLoginAndLegacyConfirmation() throws Exception {
+        UUID selected = tenantAdmin();
+        String pending = legacyConfirmation();
+        tenant("TENANT_ADMIN", 1);
+        assertThat(login("tenant", username, password).statusCode()).isEqualTo(403);
+        assertThat(post("/api/auth/confirm-tenant", pending, Map.of("tenant_id", selected)).statusCode()).isEqualTo(403);
+        assertThat(ssoCount()).isZero();
+    }
+
+    // 仅模拟升级前已存在的确认步骤。新登录不再生成多租户管理候选。
+    private String legacyConfirmation() {
+        String cookie = flows.start(parameters("tenant")).cookie();
+        flows.attach(cookie, new PortalFlowStore.Pending(parameters("tenant"), account, 1L,
+                "CONFIRM_TENANT", null, false, clock.instant().plusSeconds(300), PortalFlowStore.Source.PASSWORD));
+        return cookie;
+    }
+
+    @Test
+    void legacyConfirmationRechecksRoleAtSubmission() throws Exception {
+        UUID selected = tenantAdmin();
+        String pending = legacyConfirmation();
+        jdbc.update("UPDATE iam_account_tenant SET iam_role='MEMBER',membership_version=2 WHERE account_id=?", account);
+        assertThat(post("/api/auth/confirm-tenant", pending, Map.of("tenant_id", selected)).statusCode()).isEqualTo(403);
     }
 
     @Test
     void passwordConfirmationCreatesSsoAndRotatesThePendingCookie() throws Exception {
-        tenant("TENANT_ADMIN", 0);
-        UUID selected = tenant("TENANT_ADMIN", 1);
-        String pending = cookie(login("tenant", phone, password));
+        UUID selected = tenantAdmin();
+        String pending = legacyConfirmation();
         assertThat(ssoCount()).isZero();
 
         var response = post("/api/auth/confirm-tenant", pending, Map.of("tenant_id", selected));
@@ -275,8 +347,7 @@ class WebLoginIT extends WebAuthFixture {
     private record Confirmation(String cookie, UUID selected) {}
 
     private Confirmation beginSsoConfirmation() throws Exception {
-        tenant("TENANT_ADMIN", 0);
-        UUID selected = tenant("TENANT_ADMIN", 1);
+        UUID selected = tenantAdmin();
         var sso = portal.create(account, 1);
         // 进入确认页时原 SSO 仅剩一分钟，早于五分钟预会话到期。
         jdbc.update("""
@@ -284,13 +355,8 @@ class WebLoginIT extends WebAuthFixture {
                     idle_expires_at=last_seen_at + interval '1 minute', absolute_expires_at=last_seen_at + interval '1 minute'
                 WHERE session_hash=?
                 """, sso.identity().hash());
-        var uri = UriComponentsBuilder.fromUriString("http://localhost:" + port + "/oauth2/authorize");
-        parameters("tenant").forEach((key, value) -> uri.queryParam(key, value));
-        var request = HttpRequest.newBuilder(uri.build().encode().toUri())
-                .header("Cookie", PortalSession.COOKIE + "=" + sso.cookie()).GET().build();
-        var response = http.send(request, HttpResponse.BodyHandlers.ofString());
-        assertThat(response.statusCode()).isEqualTo(302);
-        assertThat(response.headers().firstValue("Location")).contains("https://iam.test/select-tenant");
+        flows.attach(sso.cookie(), new PortalFlowStore.Pending(parameters("tenant"), account, 1L,
+                "CONFIRM_TENANT", null, false, clock.instant().plusSeconds(300), PortalFlowStore.Source.SSO));
         return new Confirmation(sso.cookie(), selected);
     }
 
@@ -312,21 +378,20 @@ class WebLoginIT extends WebAuthFixture {
         assertThat(login("business", phone, password).statusCode()).isEqualTo(200);
         assertThat(jdbc.queryForObject("SELECT tenant_id FROM iam_audit_log WHERE actor_id=? AND action='LOGIN'",
                 UUID.class, account)).isEqualTo(business);
-        tenant("TENANT_ADMIN", 1);
-        UUID selected = tenant("TENANT_ADMIN", 2);
-        String pending = cookie(login("tenant", phone, password));
-        assertThat(post("/api/auth/confirm-tenant", pending, Map.of("tenant_id", selected)).statusCode()).isEqualTo(204);
-        assertThat(jdbc.queryForObject("SELECT tenant_id FROM iam_audit_log WHERE actor_id=? AND action='CONFIRM_TENANT'",
+    }
+
+    @Test
+    void adminLoginAuditsOnlyTheDedicatedTenant() throws Exception {
+        UUID selected = tenantAdmin();
+        assertThat(login("tenant", username, password).body()).contains("CONTINUE");
+        assertThat(jdbc.queryForObject("SELECT tenant_id FROM iam_audit_log WHERE actor_id=? AND action='LOGIN'",
                 UUID.class, account)).isEqualTo(selected);
-        assertThat(jdbc.queryForObject("SELECT count(*) FROM iam_audit_log WHERE actor_id=? AND action='LOGIN' AND tenant_id IS NULL",
-                Integer.class, account)).isOne();
     }
 
     @Test
     void confirmationCannotCreateSsoAfterWaitingPastPendingDeadline() throws Exception {
-        var selected = tenant("TENANT_ADMIN", 0);
-        tenant("TENANT_ADMIN", 1);
-        String pending = cookie(login("tenant", phone, password));
+        var selected = tenantAdmin();
+        String pending = legacyConfirmation();
         var initial = clock.instant();
         try (var worker = Executors.newSingleThreadExecutor()) {
             var confirm = new TransactionTemplate(manager).execute(tx -> {
@@ -350,12 +415,13 @@ class WebLoginIT extends WebAuthFixture {
 
     @Test
     void forcedPasswordUsesOnlyPendingSessionAndSuperAdminCannotUseApplicationChange() throws Exception {
-        jdbc.update("UPDATE iam_account SET platform_role='PLATFORM_ADMIN',must_change_password=true WHERE account_id=?", account);
-        var response = login("platform", phone, password);
+        platformAccount("PLATFORM_ADMIN");
+        jdbc.update("UPDATE iam_account SET must_change_password=true WHERE account_id=?", account);
+        var response = login("platform", username, password);
         assertThat(response.body()).contains("CHANGE_PASSWORD");
         assertThat(jdbc.queryForObject("SELECT count(*) FROM iam_sso_session WHERE account_id=?", Integer.class, account)).isZero();
         jdbc.update("UPDATE iam_account SET platform_role='PLATFORM_SUPER_ADMIN' WHERE account_id=?", account);
-        assertThat(login("platform", phone, password).body()).contains("FORBIDDEN_ADMIN_SCOPE");
+        assertThat(login("platform", username, password).body()).contains("FORBIDDEN_ADMIN_SCOPE");
     }
 
     @Test

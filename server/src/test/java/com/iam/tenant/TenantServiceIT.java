@@ -64,11 +64,15 @@ class TenantServiceIT extends ContainerIntegrationTest {
                   AND t.tenant_version=1 AND a.account_token_version=1 AND m.membership_version=1
                 """, String.class, tenant.tenantId(), created.accountId(), name);
         assertThat(encoder.matches(created.initialPassword(), hash)).isTrue();
+        assertThat(jdbc.queryForList("""
+                SELECT account_id FROM iam_account_tenant WHERE tenant_id=? AND iam_role='TENANT_ADMIN'
+                """, UUID.class, tenant.tenantId())).containsExactly(created.accountId());
         UUID admin = jdbc.queryForObject("""
                 INSERT INTO iam_account(phone, display_name, password_hash, account_type, platform_role)
                 VALUES ('13812345678','管理员','hash','PERSONAL','PLATFORM_ADMIN') RETURNING account_id
                 """, UUID.class);
-        assertThat(tenants.create(admin, "乙", "shop02").initialPassword()).isNotEqualTo(created.initialPassword());
+        assertThatThrownBy(() -> tenants.create(admin, "乙", "shop02")).hasMessage("FORBIDDEN_ADMIN_SCOPE");
+        assertThat(tenants.create(actor, "乙", "shop02").initialPassword()).isNotEqualTo(created.initialPassword());
         assertThatThrownBy(() -> tenants.create(actor, "重复", "SHJD")).hasMessage("RESOURCE_CONFLICT");
     }
 

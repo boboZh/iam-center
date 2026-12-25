@@ -168,9 +168,9 @@ class SwitchTenantIT extends WebAuthFixture {
 
     @Test
     void rejectsAdminMissingBearerAndAmbiguousInputs() throws Exception {
-        UUID source = tenant("TENANT_ADMIN", 0);
+        UUID source = tenant("MEMBER", 0);
         UUID target = tenant("MEMBER", 1);
-        assertThat(switchTenant(adminToken(source), target).statusCode()).isEqualTo(403);
+        assertThat(switchTenant(independentPlatformToken(), target).statusCode()).isEqualTo(403);
         assertThat(switchTenant(null, target).statusCode()).isEqualTo(401);
         String at = businessSession(source).accessToken().getTokenValue();
         String path = "/api/auth/switch-tenant";

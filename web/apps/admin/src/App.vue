@@ -108,7 +108,7 @@ function reload() { location.reload() }
     <section class="entry">
       <div class="brand"><img :src="logo" alt="青楚">{{ title }}</div>
       <template v-if="ended"><h1>已退出全部设备</h1><p>此账号的所有登录会话均已结束。</p><a href="/">返回管理入口</a></template>
-      <div v-else-if="!error" class="intro"><img :src="guide" alt=""><div><h1>选择管理入口</h1>使用用户名或手机号登录</div></div>
+      <div v-else-if="!error" class="intro"><img :src="guide" alt=""><div><h1>选择管理入口</h1>使用用户名登录</div></div>
       <template v-if="error"><p role="alert">{{ error }}</p><button @click="reload">重新加载</button></template>
       <p v-else-if="!ended && busy" role="status">正在连接统一认证门户…</p>
       <template v-else-if="!ended">

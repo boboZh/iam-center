@@ -157,7 +157,7 @@ public class WebSasSecurity {
                                 }
                                 PortalSession.Identity identity = null;
                                 if (portal.hasCookie(request)) {
-                                    try { identity = portal.reuse(request); }
+                                    try { identity = portal.reuse(request, client.entry()); }
                                     catch (BusinessException expired) {
                                         if (expired.code() != ErrorCode.INVALID_CREDENTIALS && expired.code() != ErrorCode.SESSION_REVOKED) throw expired;
                                     }
@@ -175,11 +175,11 @@ public class WebSasSecurity {
                                 tenant = selection.tenant();
                                 boolean change = client.entry() != TenantAuthorizationFlow.Entry.BUSINESS && Boolean.TRUE.equals(
                                         jdbc.queryForObject("SELECT must_change_password FROM iam_account WHERE account_id=?", Boolean.class, identity.account()));
-                                if (change || client.entry() == TenantAuthorizationFlow.Entry.TENANT && selection.tenant() == null) {
-                                    if (change && Boolean.TRUE.equals(jdbc.queryForObject("SELECT platform_role='PLATFORM_SUPER_ADMIN' FROM iam_account WHERE account_id=?", Boolean.class, identity.account()))) {
+                                if (change) {
+                                    if (Boolean.TRUE.equals(jdbc.queryForObject("SELECT platform_role='PLATFORM_SUPER_ADMIN' FROM iam_account WHERE account_id=?", Boolean.class, identity.account()))) {
                                         throw new BusinessException(ErrorCode.FORBIDDEN_ADMIN_SCOPE);
                                     }
-                                    String next = change ? "CHANGE_PASSWORD" : "CONFIRM_TENANT";
+                                    String next = "CHANGE_PASSWORD";
                                     pending.attach(PortalSession.cookie(request), new PortalFlowStore.Pending(parameters, identity.account(), identity.version(),
                                             next, selection.tenant(), selection.fallback(), clock.instant().plusSeconds(300), PortalFlowStore.Source.SSO));
                                     redirect(response, issuer, page(next));

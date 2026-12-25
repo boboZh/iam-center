@@ -61,7 +61,8 @@ final class CurrentIdentityController {
         snapshot.setIsolationLevel(TransactionDefinition.ISOLATION_REPEATABLE_READ);
     }
 
-    record Me(UUID account_id, String display_name, UUID tenant_id, List<TenantAuthorizationFlow.Choice> tenants) {}
+    record Me(UUID account_id, String display_name, boolean password_set, UUID tenant_id,
+              List<TenantAuthorizationFlow.Choice> tenants) {}
 
     // 每次请求独立保留已核实的身份，不能用路径中的租户替代会话租户。
     private static final class AuditIdentity {
@@ -79,11 +80,11 @@ final class CurrentIdentityController {
 
     @GetMapping("/api/iam/me")
     ResponseEntity<Me> me(HttpServletRequest request) {
-        return read(request, "iam_account", context -> {
-            String name = jdbc.queryForObject("SELECT display_name FROM iam_account WHERE account_id=?",
-                    String.class, context.account());
-            return new Me(context.account(), name, context.tenant(), context.choices());
-        });
+        return read(request, "iam_account", context -> jdbc.queryForObject("""
+                SELECT display_name, password_hash IS NOT NULL AS password_set
+                FROM iam_account WHERE account_id=?
+                """, (row, index) -> new Me(context.account(), row.getString("display_name"),
+                row.getBoolean("password_set"), context.tenant(), context.choices()), context.account()));
     }
 
     @GetMapping("/api/iam/tenants/{tenant_id}/membership")

@@ -56,7 +56,7 @@ class RefreshTokenIT extends SessionFixture {
         var context = input(kind, sid);
         var claims = verifier.verify(result.accessToken().getTokenValue(), context.audience());
         assertThat(claims.sid()).isEqualTo(sid);
-        assertThat(claims.actor()).isEqualTo(account);
+        assertThat(claims.actor()).isEqualTo(context.account());
         assertThat(claims.tenant()).isEqualTo(context.tenant());
         var row = jdbc.queryForMap("SELECT * FROM iam_refresh_session WHERE session_id=?", sid);
         assertThat(row).containsEntry("account_token_version", 2L)
@@ -69,6 +69,21 @@ class RefreshTokenIT extends SessionFixture {
         assertThat(redis.opsForValue().get("iam:session:state:" + sid)).contains("ACTIVE");
         assertThat(jdbc.queryForObject("SELECT count(*) FROM iam_auth_state_outbox WHERE state_key=?",
                 Integer.class, "iam:session:state:" + sid)).isZero();
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"platform", "tenant"})
+    void personalWithHistoricalRoleCannotRefreshOrIssueManagementTokens(String kind) {
+        var session = input(kind, sid);
+        var issued = create(kind);
+        jdbc.update("UPDATE iam_refresh_session SET account_id=? WHERE session_id=?", account, sid);
+        String raw = issued.refreshToken().getTokenValue();
+        assertThatThrownBy(() -> rotateWeb(admin, raw)).isInstanceOf(OAuth2AuthenticationException.class);
+        assertThat(jdbc.queryForObject("SELECT consumed_at IS NULL FROM iam_refresh_token WHERE session_id=?",
+                Boolean.class, sid)).isTrue();
+        var legacy = new RefreshTokenStore.NewSession(UUID.randomUUID(), account, 2, session.tenant(),
+                "IAM_ADMIN", admin, "WEB", Set.of("openid", kind), "test");
+        assertThatThrownBy(() -> store.create(legacy, jwt -> {})).isInstanceOf(OAuth2AuthenticationException.class);
     }
 
     @Test
@@ -110,7 +125,7 @@ class RefreshTokenIT extends SessionFixture {
                 "iam:membership:" + account + ":" + tenant);
         assertThatThrownBy(() -> create("WEB")).isInstanceOf(OAuth2AuthenticationException.class);
         jdbc.update("UPDATE iam_account SET account_token_version=3 WHERE account_id=?", account);
-        assertThatThrownBy(() -> create("platform")).isInstanceOf(OAuth2AuthenticationException.class);
+        assertThatThrownBy(() -> create("WEB")).isInstanceOf(OAuth2AuthenticationException.class);
         assertThat(jdbc.queryForList("SELECT * FROM iam_refresh_session WHERE session_id=?", sid)).isEmpty();
         assertThat(jdbc.queryForList("SELECT * FROM iam_refresh_token WHERE session_id=?", sid)).isEmpty();
         assertThat(redis.hasKey("iam:session:state:" + sid)).isFalse();

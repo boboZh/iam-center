@@ -25,11 +25,10 @@ class CurrentIdentityIT extends WebAuthFixture {
 
     @Test
     void auditsDeniedMeWithAuthenticatedPortalIdentity() throws Exception {
-        tenant("TENANT_ADMIN", 0);
-        tenant("TENANT_ADMIN", 1);
-        String pending = cookie(login("tenant", phone, password));
+        UUID managed = tenantAdmin();
+        String pending = cookie(login("tenant", username, password));
         jdbc.update("UPDATE iam_account SET must_change_password=true WHERE account_id=?", account);
-        assertDeniedAudit(get(ME, null, pending), null, "iam_account");
+        assertDeniedAudit(get(ME, null, pending), managed, "iam_account");
     }
 
     private void assertDeniedAudit(HttpResponse<String> response, UUID current, String target) throws Exception {
@@ -70,7 +69,9 @@ class CurrentIdentityIT extends WebAuthFixture {
         assertThat(response.statusCode()).isEqualTo(200);
         assertThat(response.headers().firstValue("Cache-Control")).contains("no-store");
         var me = json.readTree(response.body());
-        assertThat(me.size()).isEqualTo(4);
+        assertThat(me.size()).isEqualTo(5);
+        assertThat(me.get("password_set").booleanValue()).isTrue();
+        assertThat(response.body()).doesNotContain("password_hash", "{bcrypt}");
         assertThat(me.path("account_id").asText()).isEqualTo(account.toString());
         assertThat(me.path("display_name").asText()).isEqualTo("tester");
         assertThat(me.path("tenant_id").asText()).isEqualTo(current.toString());
@@ -92,7 +93,7 @@ class CurrentIdentityIT extends WebAuthFixture {
         jdbc.update("UPDATE iam_account_tenant SET member_name='local' WHERE tenant_id=?", tenant);
         var member = get(TENANTS + tenant + "/membership", at, null);
         assertThat(member.statusCode()).isEqualTo(200);
-        assertThat(member.body()).doesNotContain(phone);
+        assertThat(member.body()).doesNotContain(phone, "password_set", "password_hash");
         var data = json.readTree(member.body());
         assertThat(data.size()).isEqualTo(7);
         assertThat(data.path("display_name").asText()).isEqualTo("local");
@@ -107,11 +108,10 @@ class CurrentIdentityIT extends WebAuthFixture {
 
     @Test
     void platformAndTenantAdminUseSeparateEntryRules() throws Exception {
-        UUID managed = tenant("TENANT_ADMIN", 0);
-        UUID ordinary = tenant("MEMBER", 1);
+        UUID managed = tenantAdmin();
+        UUID ordinary = subscribedTenant();
         jdbc.update("DELETE FROM iam_tenant_subscription WHERE tenant_id=?", managed);
-        jdbc.update("UPDATE iam_account SET platform_role='PLATFORM_ADMIN' WHERE account_id=?", account);
-        String platform = adminToken(null);
+        String platform = independentPlatformToken();
         var me = json.readTree(get(ME, platform, null).body());
         assertThat(me.path("tenant_id").isNull()).isTrue();
         assertThat(me.path("tenants").isEmpty()).isTrue();
@@ -145,23 +145,24 @@ class CurrentIdentityIT extends WebAuthFixture {
         assertThat(get(ME, null, flows.start(parameters("business")).cookie()).statusCode()).isEqualTo(401);
         assertThat(get(ME, null, portal.create(account, 1).cookie()).statusCode()).isEqualTo(401);
         String cookie = cookie(login("business", phone, password));
-        assertThat(get(ME, null, cookie).statusCode()).isEqualTo(200);
+        var result = get(ME, null, cookie);
+        assertThat(result.statusCode()).isEqualTo(200);
+        assertThat(json.readTree(result.body()).get("password_set").booleanValue()).isTrue();
         assertThat(get(ME, "broken", cookie).statusCode()).isEqualTo(401);
         jdbc.update("UPDATE iam_sso_session SET revoked_at=now() WHERE account_id=?", account);
         assertThat(get(ME, null, cookie).statusCode()).isEqualTo(401);
     }
 
     @Test
-    void confirmationHasNoSelectedTenantAndForcedChangeCannotRead() throws Exception {
-        tenant("TENANT_ADMIN", 0);
-        tenant("TENANT_ADMIN", 1);
-        String pending = cookie(login("tenant", phone, password));
+    void dedicatedTenantIsSelectedAndForcedChangeCannotRead() throws Exception {
+        UUID managed = tenantAdmin();
+        String pending = cookie(login("tenant", username, password));
         var me = json.readTree(get(ME, null, pending).body());
-        assertThat(me.path("tenant_id").isNull()).isTrue();
-        assertThat(me.path("tenants").size()).isEqualTo(2);
+        assertThat(me.path("tenant_id").asText()).isEqualTo(managed.toString());
+        assertThat(me.path("tenants").size()).isOne();
         jdbc.update("UPDATE iam_account SET must_change_password=true WHERE account_id=?", account);
         assertThat(get(ME, null, pending).statusCode()).isEqualTo(403);
-        assertThat(get(ME, null, cookie(login("tenant", phone, password))).statusCode()).isEqualTo(401);
+        assertThat(get(ME, null, cookie(login("tenant", username, password))).statusCode()).isEqualTo(401);
     }
 
     @Test

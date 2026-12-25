@@ -75,8 +75,8 @@ final class PortalSession {
                 }
                 jdbc.update("""
                         INSERT INTO iam_sso_session(session_hash,account_id,account_token_version,
-                            created_at,last_seen_at,idle_expires_at,absolute_expires_at)
-                        VALUES (?,?,?,?,?,?,?)
+                            created_at,last_seen_at,idle_expires_at,absolute_expires_at,authentication_method)
+                        VALUES (?,?,?,?,?,?,?,'PASSWORD')
                         """, hash, account, version, Timestamp.from(now), Timestamp.from(now),
                         Timestamp.from(now.plus(IDLE_TTL)), Timestamp.from(now.plus(ABSOLUTE_TTL)));
                 return new Created(cookie, new Identity(account, version, hash));
@@ -96,12 +96,14 @@ final class PortalSession {
     }
 
     /** 授权页 GET 复用 SSO；写操作仍必须使用 authenticate 校验 Origin 和 CSRF。 */
-    Identity reuse(HttpServletRequest request) {
+    Identity reuse(HttpServletRequest request, TenantAuthorizationFlow.Entry entry) {
         String hash = SessionDigest.hash(cookie(request));
         try {
             var owners = jdbc.query("""
-                    SELECT account_id,account_token_version FROM iam_sso_session WHERE session_hash=?
-                    """, (row, i) -> new Identity(row.getObject(1, UUID.class), row.getLong(2), hash), hash);
+                    SELECT s.account_id,s.account_token_version FROM iam_sso_session s JOIN iam_account a USING(account_id)
+                    WHERE session_hash=? AND a.account_type=?
+                      AND (a.account_type='PERSONAL' OR s.authentication_method='PASSWORD')
+                    """, (row, i) -> new Identity(row.getObject(1, UUID.class), row.getLong(2), hash), hash, entry.accountType);
             if (owners.size() != 1) {
                 throw new BusinessException(ErrorCode.SESSION_REVOKED);
             }
@@ -111,10 +113,11 @@ final class PortalSession {
                 // 与单会话退出串行，先锁行，再取时间，避免锁等待跨过到期点仍续期。
                 var deadlines = jdbc.query("""
                         SELECT idle_expires_at,absolute_expires_at,last_seen_at,revoked_at
-                        FROM iam_sso_session WHERE session_hash=? AND account_id=? AND account_token_version=? FOR UPDATE
+                        FROM iam_sso_session WHERE session_hash=? AND account_id=? AND account_token_version=?
+                          AND (? OR authentication_method='PASSWORD') FOR UPDATE
                         """, (row, i) -> new Lifetime(row.getTimestamp(1).toInstant(), row.getTimestamp(2).toInstant(),
                         row.getTimestamp(3).toInstant(), row.getTimestamp(4) != null),
-                        hash, owner.account(), owner.version());
+                        hash, owner.account(), owner.version(), entry == TenantAuthorizationFlow.Entry.BUSINESS);
                 Instant now = clock.instant();
                 if (deadlines.size() != 1 || !deadlines.getFirst().validAt(now)) {
                     throw new BusinessException(ErrorCode.SESSION_REVOKED);
@@ -175,6 +178,7 @@ final class PortalSession {
                 SELECT s.account_id,s.account_token_version FROM iam_sso_session s JOIN iam_account a USING(account_id)
                 WHERE session_hash=? AND revoked_at IS NULL AND idle_expires_at>? AND absolute_expires_at>?
                   AND s.account_token_version=a.account_token_version AND a.status='ACTIVE'
+                  AND (a.account_type='PERSONAL' OR s.authentication_method='PASSWORD')
                 """, (row, i) -> new Identity(row.getObject(1, UUID.class), row.getLong(2), hash), hash, now, now);
         if (sessions.size() != 1) {
             throw new BusinessException(ErrorCode.SESSION_REVOKED);
@@ -230,7 +234,10 @@ final class PortalSession {
     void requireCurrent(Identity session) {
         var lifetimes = jdbc.query("""
                 SELECT idle_expires_at,absolute_expires_at,last_seen_at FROM iam_sso_session
-                WHERE session_hash=? AND account_id=? AND account_token_version=? AND revoked_at IS NULL FOR UPDATE
+                WHERE session_hash=? AND account_id=? AND account_token_version=? AND revoked_at IS NULL
+                  AND (authentication_method='PASSWORD' OR EXISTS (
+                      SELECT FROM iam_account a WHERE a.account_id=iam_sso_session.account_id AND a.account_type='PERSONAL'))
+                FOR UPDATE
                 """, (row, i) -> new Lifetime(row.getTimestamp(1).toInstant(), row.getTimestamp(2).toInstant(),
                 row.getTimestamp(3).toInstant(), false), session.hash(), session.account(), session.version());
         if (lifetimes.size() != 1 || !lifetimes.getFirst().validAt(clock.instant())) {

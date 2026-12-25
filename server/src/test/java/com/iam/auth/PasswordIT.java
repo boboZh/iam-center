@@ -26,15 +26,16 @@ import static org.mockito.Mockito.doThrow;
 
 class PasswordIT extends WebAuthFixture {
     @MockitoSpyBean AuthStateCache cache;
-    final String replacement = AccountPasswordPolicy.PERSONAL.generate();
+    final String replacement = AccountPasswordPolicy.PLATFORM.generate();
 
     private Map<String, String> body(String oldPassword, String newPassword) {
         return Map.of("old_password", oldPassword, "new_password", newPassword);
     }
 
     private String forced() throws Exception {
-        jdbc.update("UPDATE iam_account SET platform_role='PLATFORM_ADMIN',must_change_password=true WHERE account_id=?", account);
-        var response = login("platform", phone, password);
+        platformAccount("PLATFORM_ADMIN");
+        jdbc.update("UPDATE iam_account SET must_change_password=true WHERE account_id=?", account);
+        var response = login("platform", username, password);
         assertThat(response.statusCode()).isEqualTo(200);
         assertThat(response.body()).contains("CHANGE_PASSWORD");
         return cookie(response);
@@ -72,6 +73,16 @@ class PasswordIT extends WebAuthFixture {
     }
 
     @Test
+    void legacyPersonalAdminPreSessionCannotChangePassword() throws Exception {
+        jdbc.update("UPDATE iam_account SET platform_role='PLATFORM_ADMIN',must_change_password=true WHERE account_id=?", account);
+        String pending = flows.start(parameters("platform")).cookie();
+        flows.attach(pending, new PortalFlowStore.Pending(parameters("platform"), account, 1L, "CHANGE_PASSWORD",
+                null, false, clock.instant().plusSeconds(300), PortalFlowStore.Source.PASSWORD));
+        assertUncounted(post("/api/auth/change-password", pending, body(password, replacement)), 403, "FORBIDDEN_ADMIN_SCOPE");
+        assertThat(jdbc.queryForObject("SELECT account_token_version FROM iam_account WHERE account_id=?", Long.class, account)).isOne();
+    }
+
+    @Test
     void guardedPasswordPreSessionDoesNotUseQuota() throws Exception {
         String pending = forced();
         jdbc.update("INSERT INTO iam_auth_state_guard(state_key,operation_id) VALUES (?,?)",
@@ -80,7 +91,8 @@ class PasswordIT extends WebAuthFixture {
     }
 
     private PortalSession.Created forcedFromSso() throws Exception {
-        jdbc.update("UPDATE iam_account SET platform_role='PLATFORM_ADMIN',must_change_password=true WHERE account_id=?", account);
+        platformAccount("PLATFORM_ADMIN");
+        jdbc.update("UPDATE iam_account SET must_change_password=true WHERE account_id=?", account);
         var session = portal.create(account, 1);
         String query = parameters("platform").entrySet().stream()
                 .map(e -> e.getKey() + "=" + URLEncoder.encode(e.getValue(), StandardCharsets.UTF_8))
@@ -144,7 +156,7 @@ class PasswordIT extends WebAuthFixture {
         assertThat(jdbc.queryForMap(refreshQuery, account, tokenHash))
                 .containsEntry("status", "ACTIVE").containsEntry("token_revoked", false);
         assertThat(jdbc.queryForObject(liveSso, Integer.class, account)).isEqualTo(1);
-        assertThat(login("platform", phone, password).body()).contains("CHANGE_PASSWORD");
+        assertThat(login("platform", username, password).body()).contains("CHANGE_PASSWORD");
 
         assertThat(post("/api/auth/change-password", pending, body(password, replacement)).statusCode()).isEqualTo(204);
         assertThat(jdbc.queryForMap(credentialQuery, account))
@@ -152,8 +164,8 @@ class PasswordIT extends WebAuthFixture {
         assertThat(jdbc.queryForMap(refreshQuery, account, tokenHash))
                 .containsEntry("status", "REVOKED").containsEntry("token_revoked", true);
         assertThat(jdbc.queryForObject(liveSso, Integer.class, account)).isZero();
-        assertThat(login("platform", phone, password).statusCode()).isEqualTo(401);
-        assertThat(login("platform", phone, replacement).body()).contains("CONTINUE");
+        assertThat(login("platform", username, password).statusCode()).isEqualTo(401);
+        assertThat(login("platform", username, replacement).body()).contains("CONTINUE");
     }
 
     @Test
@@ -173,8 +185,8 @@ class PasswordIT extends WebAuthFixture {
         assertThat(response.headers().firstValue("Set-Cookie").orElseThrow()).contains("Max-Age=0");
         assertThat(jdbc.queryForObject("SELECT must_change_password FROM iam_account WHERE account_id=?", Boolean.class, account)).isFalse();
         assertThat(jdbc.queryForObject("SELECT account_token_version FROM iam_account WHERE account_id=?", Long.class, account)).isEqualTo(2);
-        assertThat(login("platform", phone, password).statusCode()).isEqualTo(401);
-        assertThat(login("platform", phone, replacement).body()).contains("CONTINUE");
+        assertThat(login("platform", username, password).statusCode()).isEqualTo(401);
+        assertThat(login("platform", username, replacement).body()).contains("CONTINUE");
         assertThat(post("/api/auth/change-password", cookie, body(replacement, password)).statusCode()).isEqualTo(401);
     }
 

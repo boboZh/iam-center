@@ -29,7 +29,15 @@ final class TenantAuthorizationFlow {
         this.clock = clock;
     }
 
-    enum Entry { BUSINESS, PLATFORM, TENANT }
+    enum Entry {
+        BUSINESS("PERSONAL"), PLATFORM("PLATFORM"), TENANT("TENANT_ADMIN");
+
+        final String accountType;
+
+        Entry(String accountType) {
+            this.accountType = accountType;
+        }
+    }
     record Client(RegisteredClient registration, UUID product, String audience, Entry entry, Set<String> scopes) {}
     record Choice(UUID tenant_id, String tenant_name) {}
     record Selection(UUID tenant, boolean fallback, List<Choice> choices) {}
@@ -86,12 +94,12 @@ final class TenantAuthorizationFlow {
         if (accounts.size() != 1) throw new BusinessException(ErrorCode.SESSION_REVOKED);
         requireUnguarded(List.of("iam:account:ver:" + account));
         String[] identity = accounts.getFirst();
+        if (!client.entry().accountType.equals(identity[0])) {
+            throw new BusinessException(ErrorCode.FORBIDDEN_ADMIN_SCOPE);
+        }
         if (client.entry() == Entry.PLATFORM) {
             if (identity[1] == null) throw new BusinessException(ErrorCode.FORBIDDEN_ADMIN_SCOPE);
             return new Selection(null, false, List.of());
-        }
-        if (client.entry() == Entry.BUSINESS && !"PERSONAL".equals(identity[0])) {
-            throw new BusinessException(ErrorCode.FORBIDDEN_ADMIN_SCOPE);
         }
         var choices = choices(account, client.entry(), client.product());
         if (choices.isEmpty()) throw new BusinessException(ErrorCode.NO_AVAILABLE_TENANT);
@@ -101,8 +109,8 @@ final class TenantAuthorizationFlow {
             return new Selection(selected, false, choices);
         }
         if (client.entry() == Entry.TENANT) {
-            UUID tenant = choices.size() == 1 ? choices.getFirst().tenant_id() : null;
-            if (tenant != null) requireTenant(account, client, tenant);
+            UUID tenant = choices.getFirst().tenant_id();
+            requireTenant(account, client, tenant);
             return new Selection(tenant, false, choices);
         }
         var recent = jdbc.queryForList("SELECT tenant_id FROM iam_recent_tenant WHERE account_id=? AND product_id=?",
@@ -123,7 +131,10 @@ final class TenantAuthorizationFlow {
                 FROM iam_account_tenant m JOIN iam_tenant t USING(tenant_id)
                 LEFT JOIN iam_tenant_subscription s ON s.tenant_id=t.tenant_id AND s.product_id=?
                 WHERE m.account_id=? AND m.status='ACTIVE' AND m.removed_at IS NULL AND t.status='ACTIVE'
-                  AND ((? AND m.iam_role='TENANT_ADMIN') OR (NOT ? AND s.status='ACTIVE'
+                  AND ((? AND m.iam_role='TENANT_ADMIN' AND NOT EXISTS (
+                          SELECT FROM iam_account_tenant other
+                          WHERE other.account_id=m.account_id AND other.tenant_id<>m.tenant_id))
+                       OR (NOT ? AND s.status='ACTIVE'
                        AND s.starts_at<=? AND (s.expires_at IS NULL OR s.expires_at>?)))
                 ORDER BY m.joined_at,t.tenant_id
                 """, (row, i) -> new Choice(row.getObject(1, UUID.class), row.getString(2)),

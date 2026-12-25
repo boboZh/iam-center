@@ -88,6 +88,7 @@ final class PasswordController {
                     if (saved.account() == null || saved.version() == null) throw new BusinessException(ErrorCode.INVALID_CREDENTIALS);
                     actor = saved.account();
                     var sso = checkPendingSource(pending);
+                    flows.requireAdminEntry(saved);
                     requireUnexpired(saved);
                     limit(actor);
                     accounts.changePassword(actor, saved.version(), oldPassword, newPassword, () -> {

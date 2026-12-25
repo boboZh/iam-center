@@ -1,0 +1,65 @@
+from pathlib import Path
+import unittest
+import yaml
+from jsonschema import Draft202012Validator
+
+
+class InvitationContract(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.spec = yaml.safe_load((Path(__file__).resolve().parents[1] / "openapi-v1.yaml").read_text())
+        cls.paths = cls.spec["paths"]
+        cls.admin = "/api/admin/tenants/{tenant_id}/invitations"
+
+    def request(self, path):
+        body = self.paths[path]["post"]["requestBody"]["content"]["application/json"]["schema"]
+        return Draft202012Validator({**body, "components": self.spec["components"]})
+
+    def test_purpose_specific_inputs(self):
+        validator = self.request("/api/auth/sms/send")
+        for purpose, fields in (("LOGIN", {"phone": "13800000000"}), ("RESET_PASSWORD", {"phone": "13800000000"}),
+                                ("SET_PASSWORD", {}), ("ACCEPT_INVITATION", {"invitation_token": "secret"})):
+            validator.validate({"purpose": purpose, **fields})
+            self.assertFalse(validator.is_valid({"purpose": purpose, **fields, "account_id": "forged"}))
+        for body in [{"purpose": "ADMIN"}, {"purpose": "LOGIN"}, {"purpose": "SET_PASSWORD", "phone": "13800000000"},
+                     {"purpose": "ACCEPT_INVITATION", "phone": "13800000000"}]:
+            self.assertFalse(validator.is_valid(body))
+
+    def test_operations(self):
+        count = 0
+        for path, methods in self.paths.items():
+            if path.startswith((self.admin, "/api/auth/password/", "/api/auth/sms/", "/api/auth/login/sms", "/api/invitations/")):
+                for op in methods.values():
+                    count += 1
+                    security = {"AT": []} if path.startswith(self.admin) else {"Portal": [], "CSRF": []}
+                    self.assertEqual(op["security"], [security])
+                    self.assertTrue({"400", "401", "403", "429", "503"} <= op["responses"].keys())
+        self.assertEqual(count, 10)
+        self.assertTrue(self.paths[self.admin.replace("invitations", "members")]["post"]["deprecated"])
+
+    def test_preview_and_confirmation(self):
+        schema = self.paths["/api/invitations/preview"]["post"]["responses"]["200"]["content"]["application/json"]["schema"]
+        self.assertEqual(set(schema["properties"]), {"tenant_name", "phone_masked", "product_name", "expires_at"})
+        accept = self.request("/api/invitations/accept")
+        body = {"confirm": True, "invitation_token": "secret"}
+        accept.validate(body)
+        accept.validate({**body, "code": "012345"})
+        for bad in ({"confirm": False}, {"code": "12345"}, {"phone": "13800000000"}):
+            self.assertFalse(accept.is_valid({**body, **bad}))
+
+    def test_self_only_and_local_refs(self):
+        me = self.paths["/api/iam/me"]["get"]["responses"]["200"]["content"]["application/json"]["schema"]
+        self.assertIn("password_set", me["required"])
+        self.assertNotIn("password_set", self.spec["components"]["schemas"]["Account"]["properties"])
+        def check(obj):
+            if isinstance(obj, dict):
+                if "$ref" in obj:
+                    target = self.spec
+                    for part in obj["$ref"].split("/")[1:]:
+                        target = target[part]
+                for value in obj.values():
+                    check(value)
+            if isinstance(obj, list):
+                for value in obj:
+                    check(value)
+        check(self.spec)

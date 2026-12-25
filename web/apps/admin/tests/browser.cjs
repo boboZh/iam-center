@@ -24,7 +24,7 @@ module.exports = async (page, input, portal, layout) => {
   await choice.waitFor()
   if (scenario === 'entry') await check('entry')
   await choice.click()
-  await label('用户名或手机号').fill(input.identifier)
+  await label('用户名').fill(input.identifier)
   await label('密码').fill(input.password)
   await click('登录')
   await page.waitForURL(admin + '/' + entry)

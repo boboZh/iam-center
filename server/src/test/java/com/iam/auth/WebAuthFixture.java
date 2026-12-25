@@ -85,11 +85,31 @@ abstract class WebAuthFixture extends ContainerIntegrationTest {
     @Autowired org.springframework.data.redis.core.StringRedisTemplate redis;
     org.springframework.data.redis.core.StringRedisTemplate redis() { return redis; }
 
+    final String username = "admin_" + phone;
+
+    void platformAccount(String role) {
+        jdbc.update("""
+                UPDATE iam_account SET phone=NULL,username=?,account_type='PLATFORM',platform_role=?
+                WHERE account_id=?
+                """, username, role, account);
+    }
+
+    UUID tenantAdmin() {
+        jdbc.update("UPDATE iam_account SET phone=NULL,username=?,account_type='TENANT_ADMIN' WHERE account_id=?",
+                username, account);
+        return tenant("TENANT_ADMIN", 0);
+    }
+
     UUID tenant(String role, int joinedOrder) {
-        UUID tenant = jdbc.queryForObject("INSERT INTO iam_tenant(tenant_code,tenant_name) VALUES (?,'tenant') RETURNING tenant_id",
-                UUID.class, "t" + UUID.randomUUID().toString().replace("-", "").substring(0, 15));
+        UUID tenant = subscribedTenant();
         jdbc.update("INSERT INTO iam_account_tenant(account_id,tenant_id,iam_role,joined_at) VALUES (?,?,?,?)", account, tenant,
                 role, Timestamp.from(clock.instant().plusSeconds(joinedOrder)));
+        return tenant;
+    }
+
+    UUID subscribedTenant() {
+        UUID tenant = jdbc.queryForObject("INSERT INTO iam_tenant(tenant_code,tenant_name) VALUES (?,'tenant') RETURNING tenant_id",
+                UUID.class, "t" + UUID.randomUUID().toString().replace("-", "").substring(0, 15));
         jdbc.update("INSERT INTO iam_tenant_subscription(tenant_id,product_id,starts_at) VALUES (?,?,?)", tenant, product,
                 Timestamp.from(clock.instant().minusSeconds(30)));
         return tenant;
@@ -104,8 +124,20 @@ abstract class WebAuthFixture extends ContainerIntegrationTest {
     }
 
     String adminToken(UUID tenant) {
+        return adminToken(account, tenant);
+    }
+
+    String independentPlatformToken() {
+        UUID operator = jdbc.queryForObject("""
+                INSERT INTO iam_account(username,password_hash,display_name,account_type,platform_role)
+                VALUES (?, 'test','operator','PLATFORM','PLATFORM_ADMIN') RETURNING account_id
+                """, UUID.class, "operator_" + phone);
+        return adminToken(operator, null);
+    }
+
+    private String adminToken(UUID actor, UUID tenant) {
         var client = new JdbcRegisteredClientRepository(jdbc).findByClientId("iam-admin-web");
-        return sessions.create(new RefreshTokenStore.NewSession(UUID.randomUUID(), account, 1, tenant, "IAM_ADMIN",
+        return sessions.create(new RefreshTokenStore.NewSession(UUID.randomUUID(), actor, 1, tenant, "IAM_ADMIN",
                 client, "WEB", Set.of("openid", tenant == null ? "platform" : "tenant"), "test"), jwt -> {})
                 .accessToken().getTokenValue();
     }

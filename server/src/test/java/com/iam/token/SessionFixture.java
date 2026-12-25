@@ -50,6 +50,8 @@ abstract class SessionFixture extends ContainerIntegrationTest {
 
     protected static final AtomicLong phones = new AtomicLong(13800000000L);
     protected final UUID account = UUID.randomUUID();
+    protected final UUID platformOperator = UUID.randomUUID();
+    protected final UUID tenantOperator = UUID.randomUUID();
     protected final UUID tenant = UUID.randomUUID();
     protected final UUID sid = UUID.randomUUID();
     protected RegisteredClient web;
@@ -70,6 +72,15 @@ abstract class SessionFixture extends ContainerIntegrationTest {
                 INSERT INTO iam_account_tenant(account_id,tenant_id,membership_version,iam_role)
                 VALUES (?,?,4,'TENANT_ADMIN')
                 """, account, tenant);
+        jdbc.update("""
+                INSERT INTO iam_account(account_id,username,password_hash,display_name,account_type,
+                    account_token_version,platform_role) VALUES
+                (?,?,'test','ops','PLATFORM',2,'PLATFORM_ADMIN'),(?,?,'test','admin','TENANT_ADMIN',2,NULL)
+                """, platformOperator, "platform_" + phone, tenantOperator, "tenant_" + phone);
+        jdbc.update("""
+                INSERT INTO iam_account_tenant(account_id,tenant_id,membership_version,iam_role)
+                VALUES (?,?,4,'TENANT_ADMIN')
+                """, tenantOperator, tenant);
         UUID product = jdbc.queryForObject("""
                 INSERT INTO iam_product(product_code,product_name) VALUES ('FORM','form')
                 ON CONFLICT (product_code) DO UPDATE SET status='ACTIVE' RETURNING id
@@ -102,7 +113,12 @@ abstract class SessionFixture extends ContainerIntegrationTest {
             case "WECHAT_MINI" -> mini;
             default -> admin;
         };
-        return new NewSession(id, account, 2, kind.equals("platform") ? null : tenant,
+        UUID actor = switch (kind) {
+            case "platform" -> platformOperator;
+            case "tenant" -> tenantOperator;
+            default -> account;
+        };
+        return new NewSession(id, actor, 2, kind.equals("platform") ? null : tenant,
                 client == admin ? "IAM_ADMIN" : "FORM", client, client == mini ? "WECHAT_MINI" : "WEB",
                 client == admin ? Set.of("openid", kind) : client.getScopes(), "Android private");
     }

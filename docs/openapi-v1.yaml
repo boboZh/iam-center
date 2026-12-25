@@ -3,7 +3,7 @@ info:
   title: 统一身份认证与租户授权中心
   version: 1.0.0
   description: |
-    成功响应直接返回所列 JSON 或 204。时间为 Unix 秒。管理接口要求 IAM_ADMIN，管理端 members 路径限当前租户管理角色，其余限平台角色。
+    成功响应直接返回所列 JSON 或 204。时间为 Unix 秒。管理接口要求 IAM_ADMIN，members 和 invitations 路径仅限当前租户的唯一专用管理员，其余限平台角色。个人账号不能提升为租户管理员。
     参数校验在写入前完成，非法输入返回 400 INVALID_REQUEST，回调白名单格式、总长或精确匹配失败返回 400 INVALID_REDIRECT_URI。
     OAuth 端点遵循各自响应格式。详见同目录 IAM 跨语言接入规范。
     客户端不设独立启停。业务端共用关联产品和租户订阅的授权规则，iam-admin-web 按管理角色授权，无需业务产品或订阅。
@@ -275,7 +275,7 @@ paths:
   /api/auth/login:
     post:
       operationId: login
-      summary: Portal 预会话绑定授权请求，业务限手机号，管理可用用户名。按 next 分支继续原请求
+      summary: Portal 预会话绑定授权请求，业务限手机号，管理仅限专用账号用户名。租户管理员直接进入唯一所属租户，必要时先改密
       security:
       - Portal: []
         CSRF: []
@@ -343,7 +343,7 @@ paths:
                 identifier:
                   type: string
                   minLength: 1
-                  description: 业务入口使用手机号，管理入口使用用户名或手机号。
+                  description: 业务入口使用手机号，管理入口仅使用对应专用账号用户名。
                 password:
                   type: string
                   minLength: 1
@@ -353,7 +353,7 @@ paths:
   /api/auth/confirm-tenant:
     post:
       operationId: confirmTenant
-      summary: 仅租户管理多候选时确认，复核角色后继续原授权请求
+      summary: 仅兼容旧预会话，复核专用管理员及唯一所属租户后继续授权。新登录不产生多候选确认
       security:
       - Portal: []
         CSRF: []
@@ -654,7 +654,7 @@ paths:
       summary: 当前账号及当前入口可用租户，平台管理返回空列表
       description: |
         业务端打开租户切换入口时重新查询。按已验证会话的账号和产品列出启用、本人关系有效且订阅生效的租户。
-        IAM 不检查业务本地角色。列表仅供展示，提交切换时重新授权。租户管理仅列本人可管理的租户，无需订阅。
+        IAM 不检查业务本地角色。列表仅供展示，提交切换时重新授权。租户管理仅返回专用账号唯一所属的租户，无需订阅。
       security:
       - AT: []
       - Portal: []
@@ -669,6 +669,7 @@ paths:
                 required:
                 - account_id
                 - display_name
+                - password_set
                 - tenant_id
                 - tenants
                 properties:
@@ -676,6 +677,7 @@ paths:
                     type: string
                     minLength: 1
                     format: uuid
+                  password_set: {type: boolean, description: 仅本人可见的密码设置状态}
                   display_name:
                     type: string
                     minLength: 1
@@ -847,10 +849,10 @@ paths:
           description: 租户检索关键词。
       tags:
       - 平台管理
-      description: IAM_ADMIN，平台管理会话。审计员仅可查审计，平台角色授撤仅超级管理员。
+      description: IAM_ADMIN，平台管理会话。审计员仅可查审计，仅专用账号可管理。
     post:
       operationId: createTenant
-      summary: 按平台管理员填写的编码原子创建租户与专用管理员，一次展示密码
+      summary: 在同一事务中创建租户、唯一的专用管理员账号及管理员成员关系，一次展示密码
       security:
       - AT: []
       responses:
@@ -917,7 +919,7 @@ paths:
       tags:
       - 平台管理
       description: |
-        IAM_ADMIN，限平台管理员和超级管理员。归一化后在创建事务中复核编码与 {tenant_code}_admin。
+        IAM_ADMIN，限平台管理员和超级管理员。每个租户只有一名管理员。建租事务复核归一化编码与 {tenant_code}_admin，创建 TENANT_ADMIN 专用账号并写入 iam_role=TENANT_ADMIN 的成员关系。不得指定或提升 PERSONAL 账号。
         两者任一已占用（含停用及并发冲突）均回滚并返回 409 RESOURCE_CONFLICT，由管理员换码，不自动生成。
   /api/admin/tenant-code-availability:
     get:
@@ -1035,67 +1037,7 @@ paths:
           description: 全局账号检索关键词。
       tags:
       - 平台管理
-      description: IAM_ADMIN，平台管理会话。审计员仅可查审计，平台角色授撤仅超级管理员。
-    post:
-      operationId: createAccount
-      summary: 创建 PERSONAL，手机号重复报冲突
-      security:
-      - AT: []
-      responses:
-        '200':
-          description: 成功
-          content:
-            application/json:
-              schema:
-                type: object
-                additionalProperties: false
-                required:
-                - account
-                - initial_password
-                properties:
-                  account:
-                    $ref: '#/components/schemas/Account'
-                  initial_password:
-                    type: string
-                    minLength: 1
-                    description: 仅在本次成功响应中展示的随机初始密码，不得缓存或写日志。
-        '400':
-          $ref: '#/components/responses/Error400'
-        '401':
-          $ref: '#/components/responses/Error401'
-        '403':
-          $ref: '#/components/responses/Error403'
-        '404':
-          $ref: '#/components/responses/Error404'
-        '409':
-          $ref: '#/components/responses/Error409'
-        '429':
-          $ref: '#/components/responses/Error429'
-        '503':
-          $ref: '#/components/responses/Error503'
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              type: object
-              additionalProperties: false
-              required:
-              - phone
-              properties:
-                phone:
-                  type: string
-                  minLength: 1
-                  pattern: '^\s*(?:\+86\s*)?(?:[0-9]\s*){11}$'
-                  description: 大陆手机号，允许空白和可选 +86 前缀，服务端标准化为 11 位数字后唯一匹配。
-                display_name:
-                  type: string
-                  minLength: 1
-                  pattern: '\S'
-                  description: 个人账号的全局展示名。省略时由服务端写入脱敏手机号。
-      tags:
-      - 平台管理
-      description: IAM_ADMIN，平台管理会话。审计员仅可查审计，平台角色授撤仅超级管理员。
+      description: IAM_ADMIN，平台管理会话。审计员仅可查审计，仅专用账号可管理。
   /api/admin/products:
     get:
       operationId: listProducts
@@ -1170,7 +1112,7 @@ paths:
           description: 产品检索关键词。
       tags:
       - 平台管理
-      description: IAM_ADMIN，平台管理会话。审计员仅可查审计，平台角色授撤仅超级管理员。
+      description: IAM_ADMIN，平台管理会话。审计员仅可查审计，仅专用账号可管理。
     post:
       operationId: createProduct
       summary: 新建业务产品
@@ -1221,7 +1163,7 @@ paths:
                   description: 业务产品名称。
       tags:
       - 平台管理
-      description: IAM_ADMIN，平台管理会话。审计员仅可查审计，平台角色授撤仅超级管理员。
+      description: IAM_ADMIN，平台管理会话。审计员仅可查审计，仅专用账号可管理。
   /api/admin/clients:
     get:
       operationId: listClients
@@ -1296,7 +1238,7 @@ paths:
           description: 客户端检索关键词。
       tags:
       - 平台管理
-      description: IAM_ADMIN，平台管理会话。审计员仅可查审计，平台角色授撤仅超级管理员。
+      description: IAM_ADMIN，平台管理会话。审计员仅可查审计，仅专用账号可管理。
     post:
       operationId: registerClient
       summary: 登记业务客户端，由 IAM 分配永久 client_id
@@ -1499,7 +1441,7 @@ paths:
           default: 20
       tags:
       - 平台管理
-      description: IAM_ADMIN，平台管理会话。审计员仅可查审计，平台角色授撤仅超级管理员。
+      description: IAM_ADMIN，平台管理会话。审计员仅可查审计，仅专用账号可管理。
   /api/admin/auth-state/guards:
     get:
       operationId: listGuards
@@ -1567,7 +1509,7 @@ paths:
           default: 20
       tags:
       - 平台管理
-      description: IAM_ADMIN，平台管理会话。审计员仅可查审计，平台角色授撤仅超级管理员。
+      description: IAM_ADMIN，平台管理会话。审计员仅可查审计，仅专用账号可管理。
   /api/admin/auth-state/outbox:
     get:
       operationId: listOutboxs
@@ -1635,7 +1577,7 @@ paths:
           default: 20
       tags:
       - 平台管理
-      description: IAM_ADMIN，平台管理会话。审计员仅可查审计，平台角色授撤仅超级管理员。
+      description: IAM_ADMIN，平台管理会话。审计员仅可查审计，仅专用账号可管理。
   /api/admin/audit-logs:
     get:
       operationId: listAudit
@@ -1731,7 +1673,7 @@ paths:
           description: 审计事件的操作名称。
       tags:
       - 平台管理
-      description: IAM_ADMIN，平台管理会话。审计员仅可查审计，平台角色授撤仅超级管理员。
+      description: IAM_ADMIN，平台管理会话。审计员仅可查审计，仅专用账号可管理。
   /api/admin/tenants/{tenant_id}:
     patch:
       operationId: renameTenant
@@ -1781,7 +1723,7 @@ paths:
                   description: 租户名称，最多 100 个字符，不能全为空白。
       tags:
       - 平台管理
-      description: IAM_ADMIN，平台管理会话。审计员仅可查审计，平台角色授撤仅超级管理员。
+      description: IAM_ADMIN，平台管理会话。审计员仅可查审计，仅专用账号可管理。
   /api/admin/tenants/{tenant_id}/status:
     put:
       operationId: setTenantStatus
@@ -1830,7 +1772,7 @@ paths:
                   - DISABLED
       tags:
       - 平台管理
-      description: IAM_ADMIN，平台管理会话。审计员仅可查审计，平台角色授撤仅超级管理员。
+      description: IAM_ADMIN，平台管理会话。审计员仅可查审计，仅专用账号可管理。
   /api/admin/accounts/{account_id}/status:
     put:
       operationId: setAccountStatus
@@ -1880,7 +1822,7 @@ paths:
       tags:
       - 平台管理
       description: |
-        IAM_ADMIN 平台管理会话，审计员不可操作。账号不可删除。禁止启停超级管理员。
+        IAM_ADMIN 平台管理会话，审计员不可操作。账号不可删除。禁止启停超级管理员。停用租户唯一的专用管理员账号返回 409 RESOURCE_CONFLICT。
         ACTIVE 转为 DISABLED 时递增 account_token_version，同一事务撤销该账号所有刷新会话和 Web SSO，
         通过 guard 和 Outbox 发布账号与会话状态。重复停用不重复递增。
         重新启用仅恢复登录资格，不回退版本、不恢复旧会话。旧 AT、RT、SSO 均失效，须重新登录。
@@ -1933,59 +1875,7 @@ paths:
                   description: 更正后的全局展示名。
       tags:
       - 平台管理
-      description: IAM_ADMIN，平台管理会话。审计员仅可查审计，平台角色授撤仅超级管理员。
-  /api/admin/accounts/{account_id}/platform-role:
-    put:
-      operationId: assignPlatformRole
-      summary: 仅超级管理员可授撤普通平台角色，禁止修改超级管理员，null 撤销，变更递增账号版本
-      security:
-      - AT: []
-      responses:
-        '204':
-          description: 成功，无正文
-        '400':
-          $ref: '#/components/responses/Error400'
-        '401':
-          $ref: '#/components/responses/Error401'
-        '403':
-          $ref: '#/components/responses/Error403'
-        '404':
-          $ref: '#/components/responses/Error404'
-        '409':
-          $ref: '#/components/responses/Error409'
-        '429':
-          $ref: '#/components/responses/Error429'
-        '503':
-          $ref: '#/components/responses/Error503'
-      parameters:
-      - name: account_id
-        in: path
-        required: true
-        schema:
-          type: string
-          minLength: 1
-          format: uuid
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              type: object
-              additionalProperties: false
-              required:
-              - platform_role
-              properties:
-                platform_role:
-                  anyOf:
-                  - type: string
-                    description: 超级管理员仅通过数据库创建，管理端不可授予。
-                    enum:
-                    - PLATFORM_ADMIN
-                    - PLATFORM_AUDITOR
-                  - type: 'null'
-      tags:
-      - 平台管理
-      description: IAM_ADMIN，平台管理会话。审计员仅可查审计，平台角色授撤仅超级管理员。
+      description: IAM_ADMIN，平台管理会话。审计员仅可查审计，仅专用账号可管理。
   /api/admin/accounts/{account_id}/reset-password:
     post:
       operationId: resetPassword
@@ -2046,7 +1936,7 @@ paths:
           format: uuid
       tags:
       - 平台管理
-      description: IAM_ADMIN，平台管理会话。审计员仅可查审计，平台角色授撤仅超级管理员。
+      description: IAM_ADMIN，平台管理会话。审计员仅可查审计，仅专用账号可管理。
   /api/admin/accounts/{account_id}/identities:
     get:
       operationId: identities
@@ -2082,7 +1972,7 @@ paths:
           format: uuid
       tags:
       - 平台管理
-      description: IAM_ADMIN，平台管理会话。审计员仅可查审计，平台角色授撤仅超级管理员。
+      description: IAM_ADMIN，平台管理会话。审计员仅可查审计，仅专用账号可管理。
   /api/admin/accounts/{account_id}/identities/{identity_id}:
     delete:
       operationId: unbind
@@ -2123,7 +2013,7 @@ paths:
           format: uuid
       tags:
       - 平台管理
-      description: IAM_ADMIN，平台管理会话。审计员仅可查审计，平台角色授撤仅超级管理员。
+      description: IAM_ADMIN，平台管理会话。审计员仅可查审计，仅专用账号可管理。
   /api/admin/tenants/{tenant_id}/members:
     get:
       operationId: listMembers
@@ -2208,7 +2098,8 @@ paths:
       description: IAM_ADMIN，当前租户有效管理员，路径租户须与令牌一致。
     post:
       operationId: addMember
-      summary: 按手机号新建、复用或恢复，只有新建账号展示密码
+      deprecated: true
+      summary: 仅迁移期保留，新建返回一次性密码。阶段 8 切换至邀请后停用此 POST
       security:
       - AT: []
       responses:
@@ -2290,11 +2181,11 @@ paths:
       description: |
         IAM_ADMIN，当前租户有效管理员，路径租户须与令牌一致。按标准化手机号复用 PERSONAL，禁止重置原密码或覆盖全局资料。
         新建 PERSONAL 时 username 留空，display_name 默认写入脱敏手机号。member_name 仅用于当前租户，展示时优先使用。
-        初始专用管理员随租户创建，使用系统生成的用户名，不能通过此接口添加。
+        仅创建或恢复 MEMBER 关系。租户唯一的 TENANT_ADMIN 专用账号由建租事务创建，不能通过此接口添加或授予。
   /api/admin/tenants/{tenant_id}/members/{account_id}:
     patch:
       operationId: updateMember
-      summary: 本租户更名、启停或授予管理角色，至少一项
+      summary: 本租户更名或启停，至少一项，禁止写入 iam_role
       security:
       - AT: []
       responses:
@@ -2349,15 +2240,10 @@ paths:
                   enum:
                   - ACTIVE
                   - DISABLED
-                iam_role:
-                  type: string
-                  enum:
-                  - MEMBER
-                  - TENANT_ADMIN
               minProperties: 1
       tags:
       - 租户成员管理
-      description: IAM_ADMIN，当前租户有效管理员，路径租户须与令牌一致。
+      description: IAM_ADMIN，路径租户须与唯一专用管理员的令牌租户一致。禁止提升个人账号。提交 iam_role 返回 400 INVALID_REQUEST，停用唯一管理员的成员关系返回 409 RESOURCE_CONFLICT。
     delete:
       operationId: removeMember
       summary: 本租户软删除
@@ -2397,7 +2283,7 @@ paths:
           format: uuid
       tags:
       - 租户成员管理
-      description: IAM_ADMIN，当前租户有效管理员，路径租户须与令牌一致。
+      description: IAM_ADMIN，路径租户须与唯一专用管理员的令牌租户一致。移除该管理员返回 409 RESOURCE_CONFLICT。
   /api/admin/products/{product_id}:
     patch:
       operationId: updateProduct
@@ -2450,7 +2336,7 @@ paths:
               minProperties: 1
       tags:
       - 平台管理
-      description: IAM_ADMIN，平台管理会话。审计员仅可查审计，平台角色授撤仅超级管理员。 产品只能修改、停用和启用，不提供删除操作。状态变化影响所有租户的该产品及其各端，递增全部关联订阅的 entitlement_version，保留租户各自的订阅状态和时间窗。
+      description: IAM_ADMIN，平台管理会话。审计员仅可查审计，仅专用账号可管理。 产品只能修改、停用和启用，不提供删除操作。状态变化影响所有租户的该产品及其各端，递增全部关联订阅的 entitlement_version，保留租户各自的订阅状态和时间窗。
   /api/admin/tenants/{tenant_id}/subscriptions:
     get:
       operationId: subscriptions
@@ -2525,7 +2411,7 @@ paths:
           default: 20
       tags:
       - 平台管理
-      description: IAM_ADMIN，平台管理会话。审计员仅可查审计，平台角色授撤仅超级管理员。
+      description: IAM_ADMIN，平台管理会话。审计员仅可查审计，仅专用账号可管理。
   /api/admin/tenants/{tenant_id}/subscriptions/{product_id}:
     put:
       operationId: subscribe
@@ -2604,7 +2490,7 @@ paths:
       tags:
       - 平台管理
       description: |-
-        IAM_ADMIN，平台管理会话。审计员仅可查审计，平台角色授撤仅超级管理员。仅影响指定租户的指定产品，Web 和小程序共用该订阅。
+        IAM_ADMIN，平台管理会话。审计员仅可查审计，仅专用账号可管理。仅影响指定租户的指定产品，Web 和小程序共用该订阅。
         expected_version 为 0 时仅允许新建，初始 entitlement_version 为 1。更新须匹配当前版本，即使字段相同也拒绝旧版本。状态或时间窗变更时版本加一，内容相同则保留原版本。成功返回本次写入确认的版本。
         版本不匹配或版本已达上限且需要递增时返回 409 RESOURCE_CONFLICT。请重新读取并确认后操作，禁止自动覆盖重试。
         起止时间按 UTC Unix 秒传入，永久订阅的 expires_at 为 null。非空截止须晚于开始。时间越界或逆序、预期版本缺失或非法时返回 400 INVALID_REQUEST。
@@ -2677,7 +2563,7 @@ paths:
                     description: 微信 AppSecret，登记或替换时必填，不含空白或等号，禁止回显。
       tags:
       - 平台管理
-      description: IAM_ADMIN，平台管理会话。审计员仅可查审计，平台角色授撤仅超级管理员。
+      description: IAM_ADMIN，平台管理会话。审计员仅可查审计，仅专用账号可管理。
   /api/admin/clients/{client_id}/rotate-secret:
     post:
       operationId: rotateClientSecret
@@ -2719,7 +2605,7 @@ paths:
           $ref: '#/components/schemas/ClientId'
       tags:
       - 平台管理
-      description: IAM_ADMIN，平台管理会话。审计员仅可查审计，平台角色授撤仅超级管理员。
+      description: IAM_ADMIN，平台管理会话。审计员仅可查审计，仅专用账号可管理。
   /api/admin/keys/rotate:
     post:
       operationId: rotateKey
@@ -2749,7 +2635,7 @@ paths:
           $ref: '#/components/responses/Error503'
       tags:
       - 平台管理
-      description: IAM_ADMIN，平台管理会话。审计员仅可查审计，平台角色授撤仅超级管理员。 切换前校验公钥结构、RSA 公私钥配对和试签验签，失败时保留原 ACTIVE 密钥。
+      description: IAM_ADMIN，平台管理会话。审计员仅可查审计，仅专用账号可管理。 切换前校验公钥结构、RSA 公私钥配对和试签验签，失败时保留原 ACTIVE 密钥。
   /api/admin/auth-state/guards/recover:
     post:
       operationId: recoverGuard
@@ -2794,7 +2680,7 @@ paths:
                   format: uuid
       tags:
       - 平台管理
-      description: IAM_ADMIN，平台管理会话。审计员仅可查审计，平台角色授撤仅超级管理员。
+      description: IAM_ADMIN，平台管理会话。审计员仅可查审计，仅专用账号可管理。
   /api/admin/auth-state/outbox/retry:
     post:
       operationId: retryOutbox
@@ -2834,7 +2720,7 @@ paths:
                   description: 需处理的 IAM 授权状态键。
       tags:
       - 平台管理
-      description: IAM_ADMIN，平台管理会话。审计员仅可查审计，平台角色授撤仅超级管理员。
+      description: IAM_ADMIN，平台管理会话。审计员仅可查审计，仅专用账号可管理。
   /internal/iam/auth-state:
     post:
       operationId: authState
@@ -3053,6 +2939,575 @@ paths:
                   uniqueItems: true
       tags:
       - 内部协同
+  /api/auth/sms/send:
+    post:
+      operationId: sendSms
+      summary: 请求一次性验证码
+      description: 绑定 Portal 流程、手机号和用途。仅业务登录预会话可发 LOGIN。SET_PASSWORD 从已登录本人取号，邀请从有效凭证取号。重发废止前码，限流返回 429。发送结果不披露注册状态。
+      tags:
+      - 认证与会话
+      security:
+      - Portal: []
+        CSRF: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              oneOf:
+              - type: object
+                additionalProperties: false
+                required:
+                - purpose
+                - phone
+                properties:
+                  purpose:
+                    type: string
+                    enum:
+                    - LOGIN
+                    - RESET_PASSWORD
+                  phone:
+                    $ref: '#/components/schemas/SmsPhone'
+              - type: object
+                additionalProperties: false
+                required:
+                - purpose
+                properties:
+                  purpose:
+                    type: string
+                    enum:
+                    - SET_PASSWORD
+              - type: object
+                additionalProperties: false
+                required:
+                - purpose
+                - invitation_token
+                properties:
+                  purpose:
+                    type: string
+                    enum:
+                    - ACCEPT_INVITATION
+                  invitation_token:
+                    $ref: '#/components/schemas/InvitationToken'
+      responses:
+        '204':
+          description: 成功，无正文，no-store
+        '400':
+          $ref: '#/components/responses/Error400'
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+        '429':
+          $ref: '#/components/responses/Error429'
+        '503':
+          $ref: '#/components/responses/Error503'
+  /api/auth/login/sms:
+    post:
+      operationId: loginBySms
+      summary: 业务手机号验证码登录
+      description: 仅业务 Portal 登录预会话，消费 LOGIN 后复用租户选择与 OIDC 回跳，不建号。重复验码 401，无可用租户 403。
+      tags:
+      - 认证与会话
+      security:
+      - Portal: []
+        CSRF: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required:
+              - phone
+              - code
+              properties:
+                phone:
+                  $ref: '#/components/schemas/SmsPhone'
+                code:
+                  $ref: '#/components/schemas/SmsCode'
+      responses:
+        '200':
+          description: 成功，no-store
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required:
+                - next
+                properties:
+                  next:
+                    type: string
+                    enum:
+                    - CONTINUE
+        '400':
+          $ref: '#/components/responses/Error400'
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+        '429':
+          $ref: '#/components/responses/Error429'
+        '503':
+          $ref: '#/components/responses/Error503'
+  /api/auth/password/set:
+    post:
+      operationId: setPassword
+      summary: 个人账号首次设密
+      description: 仅已登录无密码本人，核验 SET_PASSWORD，重复设置 409。递增版本，撤销全部会话并重新登录。
+      tags:
+      - 认证与会话
+      security:
+      - Portal: []
+        CSRF: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required:
+              - code
+              - new_password
+              properties:
+                code:
+                  $ref: '#/components/schemas/SmsCode'
+                new_password:
+                  $ref: '#/components/schemas/NewPassword'
+      responses:
+        '204':
+          description: 成功，无正文，no-store
+        '400':
+          $ref: '#/components/responses/Error400'
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+        '409':
+          $ref: '#/components/responses/Error409'
+        '429':
+          $ref: '#/components/responses/Error429'
+        '503':
+          $ref: '#/components/responses/Error503'
+  /api/auth/password/reset-by-sms:
+    post:
+      operationId: resetPasswordBySms
+      summary: 个人账号找回密码
+      description: 业务 Portal 核验 RESET_PASSWORD，仅已设密个人账号。重复消费 401。递增版本，撤销全部会话并重新登录。
+      tags:
+      - 认证与会话
+      security:
+      - Portal: []
+        CSRF: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required:
+              - phone
+              - code
+              - new_password
+              properties:
+                phone:
+                  $ref: '#/components/schemas/SmsPhone'
+                code:
+                  $ref: '#/components/schemas/SmsCode'
+                new_password:
+                  $ref: '#/components/schemas/NewPassword'
+      responses:
+        '204':
+          description: 成功，无正文，no-store
+        '400':
+          $ref: '#/components/responses/Error400'
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+        '429':
+          $ref: '#/components/responses/Error429'
+        '503':
+          $ref: '#/components/responses/Error503'
+  /api/admin/tenants/{tenant_id}/invitations:
+    post:
+      operationId: createInvitation
+      summary: 创建七天有效的定向邀请
+      description: 仅当前租户专用管理员，路径与 IAM_ADMIN 会话租户一致。邀请仅用于加入普通成员，不可指定管理角色。目标产品须有效订阅。同手机号已有有效邀请或已是成员返回 409。手动复制，不发通知。
+      tags:
+      - 租户成员管理
+      security:
+      - AT: []
+      parameters:
+      - name: tenant_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required:
+              - phone
+              properties:
+                phone:
+                  $ref: '#/components/schemas/SmsPhone'
+                member_name:
+                  type: string
+                  pattern: \S
+                target_product_id:
+                  type: string
+                  format: uuid
+      responses:
+        '200':
+          description: 成功，no-store
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InvitationLink'
+        '400':
+          $ref: '#/components/responses/Error400'
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+        '404':
+          $ref: '#/components/responses/Error404'
+        '409':
+          $ref: '#/components/responses/Error409'
+        '429':
+          $ref: '#/components/responses/Error429'
+        '503':
+          $ref: '#/components/responses/Error503'
+    get:
+      operationId: listInvitations
+      summary: 分页查询邀请记录
+      description: 仅当前租户专用管理员，路径与 IAM_ADMIN 会话租户一致。重复查询不消费，过期按截止时间判定，不返回链接或明文手机号。
+      tags:
+      - 租户成员管理
+      security:
+      - AT: []
+      parameters:
+      - name: tenant_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - name: page
+        in: query
+        schema:
+          type: integer
+          minimum: 1
+          default: 1
+      - name: size
+        in: query
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 100
+          default: 20
+      - name: status
+        in: query
+        schema:
+          type: string
+          enum:
+          - PENDING
+          - ACCEPTED
+          - REVOKED
+          - EXPIRED
+      responses:
+        '200':
+          description: 成功，no-store
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required:
+                - items
+                - page
+                - size
+                - total
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/InvitationRecord'
+                  page:
+                    type: integer
+                    minimum: 1
+                  size:
+                    type: integer
+                    minimum: 1
+                    maximum: 100
+                  total:
+                    type: integer
+                    minimum: 0
+        '400':
+          $ref: '#/components/responses/Error400'
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+        '404':
+          $ref: '#/components/responses/Error404'
+        '429':
+          $ref: '#/components/responses/Error429'
+        '503':
+          $ref: '#/components/responses/Error503'
+  /api/admin/tenants/{tenant_id}/invitations/{id}/revoke:
+    post:
+      operationId: revokeInvitation
+      summary: 撤销邀请
+      description: 仅当前租户专用管理员，路径与 IAM_ADMIN 会话租户一致。仅有效待接受邀请可撤销，重复或状态变化返回 409。
+      tags:
+      - 租户成员管理
+      security:
+      - AT: []
+      parameters:
+      - name: tenant_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '204':
+          description: 成功，无正文，no-store
+        '400':
+          $ref: '#/components/responses/Error400'
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+        '404':
+          $ref: '#/components/responses/Error404'
+        '409':
+          $ref: '#/components/responses/Error409'
+        '429':
+          $ref: '#/components/responses/Error429'
+        '503':
+          $ref: '#/components/responses/Error503'
+  /api/admin/tenants/{tenant_id}/invitations/{id}/resend:
+    post:
+      operationId: regenerateInvitation
+      summary: 重新生成邀请链接
+      description: 仅当前租户专用管理员，路径与 IAM_ADMIN 会话租户一致。事务内撤销有效待接受旧邀请并新建，重复提交旧 ID 返回 409。手动复制，不发短信。
+      tags:
+      - 租户成员管理
+      security:
+      - AT: []
+      parameters:
+      - name: tenant_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+      responses:
+        '200':
+          description: 成功，no-store
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InvitationLink'
+        '400':
+          $ref: '#/components/responses/Error400'
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+        '404':
+          $ref: '#/components/responses/Error404'
+        '409':
+          $ref: '#/components/responses/Error409'
+        '429':
+          $ref: '#/components/responses/Error429'
+        '503':
+          $ref: '#/components/responses/Error503'
+  /api/invitations/preview:
+    post:
+      operationId: previewInvitation
+      summary: 查看邀请摘要
+      description: 允许匿名 Portal 预会话重复预览，不消费、不建号。凭证失效返回 401。
+      tags:
+      - 认证与会话
+      security:
+      - Portal: []
+        CSRF: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required:
+              - invitation_token
+              properties:
+                invitation_token:
+                  $ref: '#/components/schemas/InvitationToken'
+      responses:
+        '200':
+          description: 成功，no-store
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required:
+                - tenant_name
+                - phone_masked
+                - product_name
+                - expires_at
+                properties:
+                  tenant_name:
+                    type: string
+                    minLength: 1
+                  phone_masked:
+                    type: string
+                    pattern: ^[0-9]{3}\*{4}[0-9]{4}$
+                  product_name:
+                    anyOf:
+                    - type: string
+                      minLength: 1
+                    - type: 'null'
+                  expires_at:
+                    type: integer
+                    minimum: 0
+                    maximum: 253402300799
+        '400':
+          $ref: '#/components/responses/Error400'
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+        '429':
+          $ref: '#/components/responses/Error429'
+        '503':
+          $ref: '#/components/responses/Error503'
+  /api/invitations/accept:
+    post:
+      operationId: acceptInvitation
+      summary: 本人确认加入企业
+      description: 匹配的已登录个人身份免码，否则匿名预会话须核验本邀请验证码。已登录不匹配须切换身份。禁用返回 403，重复接受返回 409。仅创建或恢复 MEMBER 关系，不授予租户管理权限。仅一次成功，产品不可用时保留成员，禁止回退其他租户。
+      tags:
+      - 认证与会话
+      security:
+      - Portal: []
+        CSRF: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required:
+              - invitation_token
+              - confirm
+              properties:
+                invitation_token:
+                  $ref: '#/components/schemas/InvitationToken'
+                confirm:
+                  const: true
+                code:
+                  $ref: '#/components/schemas/SmsCode'
+      responses:
+        '200':
+          description: 成功，no-store
+          content:
+            application/json:
+              schema:
+                oneOf:
+                - type: object
+                  additionalProperties: false
+                  required:
+                  - tenant_id
+                  - next
+                  properties:
+                    tenant_id:
+                      type: string
+                      format: uuid
+                    next:
+                      type: string
+                      enum:
+                      - JOINED
+                - type: object
+                  additionalProperties: false
+                  required:
+                  - tenant_id
+                  - next
+                  - target_product_id
+                  properties:
+                    tenant_id:
+                      type: string
+                      format: uuid
+                    next:
+                      type: string
+                      enum:
+                      - OPEN_PRODUCT
+                    target_product_id:
+                      type: string
+                      format: uuid
+                - type: object
+                  additionalProperties: false
+                  required:
+                  - tenant_id
+                  - next
+                  - target_product_id
+                  - reason
+                  properties:
+                    tenant_id:
+                      type: string
+                      format: uuid
+                    next:
+                      type: string
+                      enum:
+                      - UNAVAILABLE
+                    target_product_id:
+                      type: string
+                      format: uuid
+                    reason:
+                      type: string
+                      enum:
+                      - PRODUCT_NOT_SUBSCRIBED
+                      - LOCAL_USER_NOT_AUTHORIZED
+                      - ACCESS_DENIED
+        '400':
+          $ref: '#/components/responses/Error400'
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+        '409':
+          $ref: '#/components/responses/Error409'
+        '429':
+          $ref: '#/components/responses/Error429'
+        '503':
+          $ref: '#/components/responses/Error503'
 components:
   securitySchemes:
     AT:
@@ -3074,6 +3529,102 @@ components:
       in: header
       name: X-CSRF-Token
   schemas:
+    SmsPhone:
+      type: string
+      pattern: ^\s*(?:\+86\s*)?(?:[0-9]\s*){11}$
+    SmsCode:
+      type: string
+      pattern: ^[0-9]{6}$
+      writeOnly: true
+    NewPassword:
+      type: string
+      minLength: 8
+      maxLength: 32
+      writeOnly: true
+      description: 按 PERSONAL 策略校验，大小写字母、数字、规定符号至少三类
+    InvitationToken:
+      type: string
+      minLength: 1
+      writeOnly: true
+    InvitationRecord:
+      type: object
+      additionalProperties: false
+      required:
+      - invitation_id
+      - tenant_id
+      - phone_masked
+      - member_name
+      - target_product_id
+      - inviter_account_id
+      - status
+      - created_at
+      - expires_at
+      - accepted_at
+      - revoked_at
+      properties:
+        invitation_id:
+          type: string
+          format: uuid
+        tenant_id:
+          type: string
+          format: uuid
+        phone_masked:
+          type: string
+          pattern: ^[0-9]{3}\*{4}[0-9]{4}$
+        member_name:
+          anyOf:
+          - type: string
+            minLength: 1
+          - type: 'null'
+        target_product_id:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+        inviter_account_id:
+          type: string
+          format: uuid
+        status:
+          type: string
+          enum:
+          - PENDING
+          - ACCEPTED
+          - REVOKED
+          - EXPIRED
+        created_at:
+          type: integer
+          minimum: 0
+          maximum: 253402300799
+        expires_at:
+          type: integer
+          minimum: 0
+          maximum: 253402300799
+        accepted_at:
+          anyOf:
+          - type: integer
+            minimum: 0
+            maximum: 253402300799
+          - type: 'null'
+        revoked_at:
+          anyOf:
+          - type: integer
+            minimum: 0
+            maximum: 253402300799
+          - type: 'null'
+    InvitationLink:
+      type: object
+      additionalProperties: false
+      required:
+      - invitation
+      - invitation_url
+      properties:
+        invitation:
+          $ref: '#/components/schemas/InvitationRecord'
+        invitation_url:
+          type: string
+          format: uri
+          pattern: ^https://
+          description: 仅本次展示，凭证置于片段中，禁止进入请求 URL 或日志
     TenantCodeInput:
       type: string
       description: 平台管理员填写。去首尾空白后限 2～20 位英文字母和数字，字母开头，统一转小写。禁止 admin、system、platform、iam、root。
@@ -3673,9 +4224,9 @@ components:
           - type: 'null'
         iam_role:
           type: string
-          enum:
-          - MEMBER
-          - TENANT_ADMIN
+          readOnly: true
+          description: 仅建租事务创建的唯一专用管理员具有租户管理权限。PERSONAL 账号仅作为 MEMBER 加入，历史角色值不授予管理权限。
+          enum: [MEMBER, TENANT_ADMIN]
         joined_at:
           type: integer
           minimum: 0

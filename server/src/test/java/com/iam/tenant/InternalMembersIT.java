@@ -153,6 +153,7 @@ class InternalMembersIT extends ContainerIntegrationTest {
     void searchUsesOnlyActiveAccountsInPathTenantAndReturnsMinimalFields() throws Exception {
         var id = add(tenant, "13812349876", "Alice", "Shop A", "ACTIVE");
         add(tenant, null, "Admin", null, "ACTIVE");
+        add(tenant, "13811112222", "Bob", null, "ACTIVE");
         add(tenant, "13812349877", "Disabled", null, "DISABLED");
         add(tenant, "13812349878", "Removed", null, "REMOVED");
         var disabled = add(tenant, "13812349879", "Global", null, "ACTIVE");
@@ -167,9 +168,7 @@ class InternalMembersIT extends ContainerIntegrationTest {
         assertThat(page.get("size").asInt()).isEqualTo(20);
         assertThat(page.get("total").asInt()).isEqualTo(2);
         assertThat(page.get("items").size()).isEqualTo(2);
-        var admin = search("?keyword=admin").at("/items/0");
-        assertThat(admin.get("phone_masked").isNull()).isTrue();
-        assertThat(admin.get("display_name").asText()).isEqualTo("Admin");
+        assertThat(search("?keyword=admin").get("total").asInt()).isZero();
         for (String term : new String[]{"alice", "shoP", "13812349876", "%2B86%2013812349876", "9876"}) {
             var matches = search("?keyword=" + term);
             assertThat(matches.get("total").asInt()).isOne();
@@ -216,7 +215,7 @@ class InternalMembersIT extends ContainerIntegrationTest {
 
     @Test
     void searchAndBatchWriteUtf8WhenAcceptHasACompatibleAlternative() throws Exception {
-        UUID id = add(tenant, null, "小明", null, "ACTIVE");
+        UUID id = add(tenant, "13855550000", "小明", null, "ACTIVE");
         String path = "https://127.0.0.1:" + port + "/internal/iam/tenants/" + tenant + "/members";
         String body = json.writeValueAsString(Map.of("account_ids", List.of(id)));
         var search = HttpRequest.newBuilder(URI.create(path));
@@ -265,14 +264,15 @@ class InternalMembersIT extends ContainerIntegrationTest {
                 INSERT INTO iam_tenant_subscription(tenant_id,product_id,starts_at)
                 SELECT ?,id,now() FROM iam_product WHERE product_code='FORM'
                 """, other);
-        UUID active = add(tenant, null, "Dedicated", null, "ACTIVE");
+        UUID dedicated = add(tenant, null, "Dedicated", null, "ACTIVE");
+        UUID active = add(tenant, "13922226666", "Employee", null, "ACTIVE");
         UUID disabled = add(tenant, "13922223333", "Former", null, "DISABLED");
         UUID removed = add(tenant, "13922224444", "Global", "Local", "REMOVED");
         UUID foreign = add(other, "13922225555", "Foreign", null, "ACTIVE");
         jdbc.update("INSERT INTO iam_account_tenant(account_id,tenant_id,member_name) VALUES (?,?,'Foreign alias')",
                 removed, other);
         String request = json.writeValueAsString(Map.of("account_ids",
-                List.of(removed, foreign, active, UUID.randomUUID(), disabled)));
+                List.of(removed, foreign, dedicated, active, UUID.randomUUID(), disabled)));
         var response = batch(tls.service, request);
         assertThat(response.statusCode()).as(response.body()).isEqualTo(200);
         assertThat(response.headers().firstValue("Cache-Control").orElseThrow()).contains("no-store");
@@ -284,7 +284,7 @@ class InternalMembersIT extends ContainerIntegrationTest {
                         {"account_id":"%s","display_name":"Former","phone_masked":"139****3333","member_status":"DISABLED"}
                         """.formatted(disabled)),
                 json.readTree("""
-                        {"account_id":"%s","display_name":"Dedicated","phone_masked":null,"member_status":"ACTIVE"}
+                        {"account_id":"%s","display_name":"Employee","phone_masked":"139****6666","member_status":"ACTIVE"}
                         """.formatted(active)));
         assertThat(jdbc.queryForMap("""
                 SELECT service_id,target,result,summary FROM iam_audit_log WHERE tenant_id=? AND action='MEMBER_BATCH'

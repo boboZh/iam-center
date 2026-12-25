@@ -9,7 +9,7 @@ interface Member {
   account_id:string; display_name:string; phone_masked:string|null; member_status:Status|'REMOVED'
   iam_role:'TENANT_ADMIN'|'MEMBER'; joined_at:number
 }
-type Action = '添加成员'|'禁用成员'|'恢复成员'|'移除成员'|'设为管理员'|'撤销管理员'
+type Action = '添加成员'|'禁用成员'|'恢复成员'|'移除成员'
 const path = 'tenants/' + user.value!.tenant_id + '/members'
 const list = ref<{refresh():void}>()
 const mode = ref<Action>()
@@ -35,11 +35,9 @@ async function save() {
     const target = path + '/' + item.value.account_id
     try {
       if (mode.value==='移除成员') await api(target,'DELETE')
-      else if (mode.value==='设为管理员' || mode.value==='撤销管理员') {
-        await api(target,'PATCH',{iam_role:mode.value==='设为管理员'?'TENANT_ADMIN':'MEMBER'})
-      } else await api(target,'PATCH',{status:mode.value==='禁用成员'?'DISABLED':'ACTIVE'})
+      else await api(target,'PATCH',{status:mode.value==='禁用成员'?'DISABLED':'ACTIVE'})
     } catch (e) {
-      if (e instanceof Failure && e.status===409) throw new Failure(409,e.code,'操作冲突。请确认至少保留一名有效管理员，且不能移除专用管理员。')
+      if (e instanceof Failure && e.status===409) throw new Failure(409,e.code,'操作冲突，请刷新列表后核对成员状态。')
       throw e
     }
   }
@@ -56,13 +54,13 @@ async function save() {
     <template #default="{items}">
       <tr v-for="row in items" :key="row.account_id">
         <td>{{ row.display_name }}<small>{{ row.phone_masked || '专用账号' }}</small></td>
-        <td>{{ row.iam_role==='TENANT_ADMIN'?'租户管理员':'普通成员' }}</td>
+        <td>{{ row.phone_masked === null && row.iam_role === 'TENANT_ADMIN' ? '租户管理员':'普通成员' }}</td>
         <td>{{ new Date(row.joined_at*1000).toLocaleDateString() }}</td>
         <td><span :class="row.member_status">{{ {ACTIVE:'正常',DISABLED:'已禁用',REMOVED:'已移除'}[row.member_status] }}</span></td>
-        <td v-if="row.member_status!=='REMOVED'">
+        <td v-if="row.phone_masked === null && row.iam_role === 'TENANT_ADMIN'">唯一管理员</td>
+        <td v-else-if="row.member_status!=='REMOVED'">
           <button @click="open(row.member_status==='ACTIVE'?'禁用成员':'恢复成员',row)">{{ row.member_status==='ACTIVE'?'禁用':'恢复' }}</button>
-          <button @click="open(row.iam_role==='MEMBER'?'设为管理员':'撤销管理员',row)">{{ row.iam_role==='MEMBER'?'设为管理员':'撤销管理员' }}</button>
-          <button v-if="row.phone_masked" @click="open('移除成员',row)">移除</button>
+          <button @click="open('移除成员',row)">移除</button>
         </td>
         <td v-else>按原手机号重新添加可恢复</td>
       </tr>
@@ -76,7 +74,7 @@ async function save() {
     </template>
     <template v-else>
       <strong>{{ item.display_name }} · {{ item.phone_masked || '专用账号' }}</strong>
-      <p>确认在「{{ user?.tenant_name }}」执行“{{ mode }}”？变更仅影响本租户。请保留至少一名有效管理员。</p>
+      <p>确认在「{{ user?.tenant_name }}」执行“{{ mode }}”？变更仅影响本租户。</p>
     </template>
   </Editor>
   <Credentials v-if="created" :value="created" @close="created=undefined"/>

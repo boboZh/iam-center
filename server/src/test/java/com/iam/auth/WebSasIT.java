@@ -153,8 +153,9 @@ class WebSasIT extends WebAuthFixture {
 
     @Test
     void deniedSsoAuthorizationAuditsTheVerifiedAccountBeforeResponding() throws Exception {
-        var session = portal.create(account, 1);
-        for (String entry : java.util.List.of("platform", "business")) {
+        for (String entry : java.util.List.of("business", "platform")) {
+            if (entry.equals("platform")) platformAccount(null);
+            var session = portal.create(account, 1);
             String reason = entry.equals("platform") ? "FORBIDDEN_ADMIN_SCOPE" : "NO_AVAILABLE_TENANT";
             var response = authorize(parameters(entry), session.cookie());
             assertThat(response.statusCode()).isEqualTo(403);
@@ -400,7 +401,8 @@ class WebSasIT extends WebAuthFixture {
         var start = authorize(request, null);
         assertThat(start.statusCode()).isEqualTo(302);
         assertThat(start.headers().firstValue("Location")).contains("https://iam.test/login");
-        var login = portalWrite(start, "/api/auth/login", Map.of("identifier", phone, "password", password));
+        String identifier = "openid".equals(request.get("scope")) ? phone : username;
+        var login = portalWrite(start, "/api/auth/login", Map.of("identifier", identifier, "password", password));
         assertThat(login.statusCode()).isEqualTo(200);
         assertThat(cookie(login)).isNotEqualTo(cookie(start));
         assertThat(get("/api/iam/me", null, cookie(start)).statusCode()).isEqualTo(401);
@@ -441,17 +443,14 @@ class WebSasIT extends WebAuthFixture {
     }
 
     @Test
-    void managementAuthorizationWaitsForConfirmationAndBindsSelectedTenant() throws Exception {
-        tenant("TENANT_ADMIN", 0);
-        var selected = tenant("TENANT_ADMIN", 1);
+    void managementAuthorizationBindsOnlyTenantWithoutSubscription() throws Exception {
+        var selected = tenantAdmin();
+        jdbc.update("DELETE FROM iam_tenant_subscription WHERE tenant_id=?", selected);
         var request = parameters("tenant");
         request.put("code_challenge", params().get("code_challenge"));
         var login = passwordLogin(request);
-        assertThat(json.readTree(login.body()).get("next").asText()).isEqualTo("CONFIRM_TENANT");
-        assertThat(authorize(request, cookie(login)).headers().firstValue("Location")).contains("https://iam.test/select-tenant");
-        var confirmation = portalWrite(login, "/api/auth/confirm-tenant", Map.of("tenant_id", selected));
-        assertThat(confirmation.statusCode()).isEqualTo(204);
-        var callback = authorize(request, cookie(confirmation));
+        assertThat(json.readTree(login.body()).get("next").asText()).isEqualTo("CONTINUE");
+        var callback = authorize(request, cookie(login));
         var uri = URI.create(callback.headers().firstValue("Location").orElseThrow());
         assertThat(uri.toString()).startsWith(request.get("redirect_uri") + "?").contains("state=" + request.get("state"));
         var exchange = token(Map.of("grant_type", "authorization_code", "code", callbackCode(uri),
@@ -465,14 +464,51 @@ class WebSasIT extends WebAuthFixture {
     }
 
     @Test
+    void managementRequiresMatchingPasswordSsoEvenWhenLegacyRolesExist() throws Exception {
+        tenant("TENANT_ADMIN", 0);
+        jdbc.update("UPDATE iam_account SET platform_role='PLATFORM_ADMIN' WHERE account_id=?", account);
+        var personal = portal.create(account, 1);
+        for (String entry : java.util.List.of("platform", "tenant")) {
+            assertThat(authorize(parameters(entry), personal.cookie()).headers().firstValue("Location"))
+                    .contains("https://iam.test/login");
+        }
+        platformAccount("PLATFORM_ADMIN");
+        var dedicated = portal.create(account, 1);
+        assertThat(authorize(params(), dedicated.cookie()).headers().firstValue("Location")).contains("https://iam.test/login");
+        for (String method : java.util.List.of("UNKNOWN", "SMS_CODE", "INVITATION")) {
+            jdbc.update("UPDATE iam_sso_session SET authentication_method=? WHERE session_hash=?", method, dedicated.identity().hash());
+            assertThat(authorize(parameters("platform"), dedicated.cookie()).headers().firstValue("Location"))
+                    .contains("https://iam.test/login");
+        }
+    }
+
+    @Test
+    void managementCodeRechecksAccountTypeAndPasswordSessionAtExchange() throws Exception {
+        platformAccount("PLATFORM_ADMIN");
+        var request = parameters("platform");
+        request.put("code_challenge", params().get("code_challenge"));
+        var login = passwordLogin(request);
+        var redirect = authorize(request, cookie(login));
+        String code = callbackCode(URI.create(redirect.headers().firstValue("Location").orElseThrow()));
+        var grant = Map.of("grant_type", "authorization_code", "code", code,
+                "redirect_uri", request.get("redirect_uri"), "code_verifier", verifier);
+        jdbc.update("UPDATE iam_sso_session SET authentication_method='UNKNOWN' WHERE account_id=?", account);
+        assertExchangeRolledBack(code, token(grant, request.get("client_id"), IAM_ADMIN_BFF_CLIENT_SECRET), "SESSION_REVOKED");
+        jdbc.update("UPDATE iam_sso_session SET authentication_method='PASSWORD' WHERE account_id=?", account);
+        jdbc.update("UPDATE iam_account SET account_type='PERSONAL',phone=? WHERE account_id=?", phone, account);
+        assertExchangeRolledBack(code, token(grant, request.get("client_id"), IAM_ADMIN_BFF_CLIENT_SECRET), "FORBIDDEN_ADMIN_SCOPE");
+    }
+
+    @Test
     void managementPasswordChangeRequiresFreshLoginBeforeAuthorization() throws Exception {
-        jdbc.update("UPDATE iam_account SET platform_role='PLATFORM_ADMIN',must_change_password=true WHERE account_id=?", account);
+        platformAccount("PLATFORM_ADMIN");
+        jdbc.update("UPDATE iam_account SET must_change_password=true WHERE account_id=?", account);
         var request = parameters("platform");
         request.put("code_challenge", params().get("code_challenge"));
         var login = passwordLogin(request);
         assertThat(json.readTree(login.body()).get("next").asText()).isEqualTo("CHANGE_PASSWORD");
         assertThat(authorize(request, cookie(login)).headers().firstValue("Location")).contains("https://iam.test/change-password");
-        var replacement = AccountPasswordPolicy.PERSONAL.generate();
+        var replacement = AccountPasswordPolicy.PLATFORM.generate();
         var changed = portalWrite(login, "/api/auth/change-password", Map.of("old_password", password, "new_password", replacement));
         assertThat(changed.statusCode()).isEqualTo(204);
         assertThat(changed.headers().firstValue("Set-Cookie")).contains(PortalSession.CLEAR);
@@ -482,7 +518,7 @@ class WebSasIT extends WebAuthFixture {
         assertThat(replay.statusCode()).isEqualTo(401);
         var restart = authorize(request, null);
         assertThat(restart.headers().firstValue("Location")).contains("https://iam.test/login");
-        var authenticated = portalWrite(restart, "/api/auth/login", Map.of("identifier", phone, "password", replacement));
+        var authenticated = portalWrite(restart, "/api/auth/login", Map.of("identifier", username, "password", replacement));
         assertThat(authenticated.statusCode()).isEqualTo(200);
         assertThat(authorize(request, cookie(authenticated)).headers().firstValue("Location").orElseThrow())
                 .startsWith(request.get("redirect_uri") + "?").contains("code=", "state=" + request.get("state"));

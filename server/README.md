@@ -165,7 +165,7 @@ Redis 以 Cookie 摘要定位会话，AT 和 RT 加密保存，存活时间受 R
 `/api/admin/**` 需要设置 `IAM_ISSUER`，请求携带 `iam-admin-web` 的 Bearer AT。过滤器验证 RS256 签名与单元素数组 `aud=["IAM_ADMIN"]`，再从 PostgreSQL 核对会话归属、有效期、账号版本、保护记录与实时角色。租户管理会话还核对租户与成员状态、版本和路径租户。轮换集成测试用隔离数据库的真实签名密钥和测试会话签发管理令牌。
 
 - 租户管理会话仅可访问当前租户的成员接口。列表包含已移除的关系，手机号仅返回脱敏值。恢复关系不返回密码。
-- 平台管理员与超级管理员可管理租户、账号、产品、订阅和客户端，查询审计与签名密钥元数据，执行 Guard 和 Outbox 运维操作。平台角色授撤限超级管理员，审计员仅可查询审计。
+- 平台管理员与超级管理员可管理租户、账号、产品、订阅和客户端，查询审计与签名密钥元数据，执行 Guard 和 Outbox 运维操作。应用不提供平台角色授撤，成员编辑仅允许称呼和启停，审计员仅可查询审计。
 - 平台管理员和超级管理员通过 `POST /api/admin/keys/rotate` 在线轮换，返回新 ACTIVE 元数据，独立审计动作是 `KEY_ROTATE`。基于同一旧钥的并发切换只有一次成功，冲突返回 409。旧钥在切换后 30 分钟内只验签，到期立即排除，下次定时刷新写入 RETIRED 和退役时间。可用 `GET /api/admin/keys` 核对状态。接口字段见 [OpenAPI](../docs/openapi-v1.yaml)。
 
 ### 敏感操作保护
@@ -190,10 +190,10 @@ Redis 以 Cookie 摘要定位会话，AT 和 RT 加密保存，存活时间受 R
 
 ## 账号管理领域服务
 
-- 平台建号、改名、解绑、启停、角色授撤及重置密码均在写事务内锁定操作者和原管理会话，复核权限与版本。受保护的变更在建立保护前和变更事务内各复核一次。普通平台管理员不得对本人账号执行启停，包括重复启用。
+- 平台改名、解绑、启停及重置密码均在写事务内锁定操作者和原管理会话，复核权限与版本。受保护的变更在建立保护前和变更事务内各复核一次。普通平台管理员不得对本人账号执行启停，包括重复启用。
 - 授权复核依赖不可用返回 `503 AUTH_STATE_UNAVAILABLE`。提交结果不确定时返回 `500 INTERNAL_ERROR`，调用方应先核实实际状态，禁止自动重试。
 
-- `PLATFORM_SUPER_ADMIN` 账号只由数据库运维管理。应用内账号列表和计数排除超管，详情返回 `NOT_FOUND`，绑定查询返回空列表。本人和其他管理员均不得通过应用改密、重置密码、调整角色、改名、启停或变更绑定，写操作返回 `403 FORBIDDEN_ADMIN_SCOPE`。完成数据库换密后，超管仍可登录并管理其他账号。只能授撤 `PLATFORM_ADMIN` 和 `PLATFORM_AUDITOR`。
+- `PLATFORM_SUPER_ADMIN` 账号只由数据库运维管理。应用内账号列表和计数排除超管，详情返回 `NOT_FOUND`，绑定查询返回空列表。本人和其他管理员均不得通过应用改密、重置密码、改名、启停或变更绑定，写操作返回 `403 FORBIDDEN_ADMIN_SCOPE`。完成数据库换密后，超管仍可登录并管理其他账号。
 
 ### 超级管理员密码维护
 
@@ -207,11 +207,11 @@ V3 的 `must_change_password=true` 表示等待数据库换密。此时禁止签
 
 ### 普通账号管理
 
-- `AccountService.createPersonal` 在独立的建号事务提交后返回初始密码，调用方不得缓存或记录该结果。已有手机号一律报冲突。账号列表按显示名、用户名、完整手机号或手机号后四位检索，手机号字段脱敏。微信绑定摘要不含 openid、unionid，解绑同时匹配账号和绑定 ID。
-- `AccountAccessService` 由管理端在完成会话鉴权后调用。授撤平台角色需传入已认证操作者 ID，领域服务复核超级管理员权限。角色变更递增账号版本并撤销 IAM_ADMIN 会话。全局停用前检查租户有效管理员，停用撤销所有刷新会话与 Web SSO，重新启用保留停用时的版本，不会恢复旧会话。
+- 平台不提供独立建号接口。引导完成后，新增运维账号由数据库维护，使用独立用户名、独立密码哈希、`account_type=PLATFORM`、`platform_role=PLATFORM_SUPER_ADMIN`，手机号留空。超管须在数据库完成换密并清除强制改密标记后登录。账号列表按显示名、用户名、完整手机号或手机号后四位检索，手机号字段脱敏。微信绑定摘要不含 openid、unionid，解绑同时匹配账号和绑定 ID。
+- `AccountAccessService` 由管理端在完成会话鉴权后调用。全局停用前检查租户有效管理员，停用撤销所有刷新会话与 Web SSO，重新启用保留停用时的版本，不会恢复旧会话。
 - 平台核验目标身份后，管理端使用已认证操作者 ID 调用 `AccountAccessService.resetPassword`。服务在保护前和写入前复核操作者为有效的平台管理员或超级管理员。禁止重置超级管理员和本人账号。本人改密走阶段 3.3。
-- 重置按目标账号类型独立生成密码，提交后仅一次返回。对外只映射 `initial_password` 和 `must_change_password`，不得缓存或记录明文。租户专用管理员、持有平台角色（含只读审计员）或具有 ACTIVE 租户管理员成员关系的账号须在 Web 改密，其余账号清除待改密标记。重置递增账号版本，撤销全部刷新会话、刷新令牌及 Web SSO，保留微信绑定。
-- 密码重置、账号状态和角色变更由 `GuardedAccountPublisher` 接入保护与补偿流程。返回 `COMMITTED_PENDING_PUBLICATION` 表示数据库已提交，等待 Outbox 补发，调用方不能重做业务写入。撤销单个会话时尝试即时发布。一次撤销多个会话时，账号版本和会话撤销在同一事务中提交，账号状态仍尝试即时发布，会话状态交由后台 Outbox 任务发布，返回上述待发布结果。
+- 重置按目标账号类型独立生成密码，提交后仅一次返回。对外只映射 `initial_password` 和 `must_change_password`，不得缓存或记录明文。允许平台重置的专用管理账号须在 Web 改密。个人账号清除待改密标记，历史角色不影响判定。重置递增账号版本，撤销全部刷新会话、刷新令牌及 Web SSO，保留微信绑定。
+- 密码重置和账号状态变更由 `GuardedAccountPublisher` 接入保护与补偿流程。返回 `COMMITTED_PENDING_PUBLICATION` 表示数据库已提交，等待 Outbox 补发，调用方不能重做业务写入。撤销单个会话时尝试即时发布。一次撤销多个会话时，账号版本和会话撤销在同一事务中提交，账号状态仍尝试即时发布，会话状态交由后台 Outbox 任务发布，返回上述待发布结果。
 
 ### 微信登录配置与手机号核验
 
@@ -245,7 +245,7 @@ V1 仅注册 `WechatPhoneVerifyProvider`（`WECHAT_PHONE_CODE`）。`POST /api/a
 
 `AccountPasswordEncoder.encode` 需要指定账号策略，违规时抛出 `IllegalArgumentException`。每次调用 `generate()` 独立生成符合所选策略的 24 位随机密码。首次引导使用环境变量中的平台密码。
 
-`matches` 兼容既有 `{bcrypt}` 哈希，不对旧密码套用新规则，保留首尾空白。空串、无效 Unicode 或超过 72 个 UTF-8 字节的输入仍返回 `false`。
+`matches` 兼容既有 `{bcrypt}` 哈希，不对旧密码套用新规则，保留首尾空白。未设置密码时核验返回 `false`。空串、无效 Unicode 或超过 72 个 UTF-8 字节的输入也返回 `false`。
 
 ## 租户与成员管理
 
@@ -255,11 +255,11 @@ V1 仅注册 `WechatPhoneVerifyProvider`（`WECHAT_PHONE_CODE`）。`POST /api/a
 
 提交后返回租户、账号 ID、用户名和一次性初始密码。初始密码不得缓存或写日志，账号首次登录须改密。管理端通过 `GET /api/admin/tenant-code-availability` 预查，通过 `POST /api/admin/tenants` 独立提交。详见[创建流程](../docs/iam-v1-business-flows.md#租户和初始管理员)。
 
-平台管理员通过 TenantService.rename 更正名称，编码和版本保持不变。setStatus 在启停变化时递增租户版本。启停、成员资格和角色变更通过 AuthStateService 发布，返回 COMMITTED_PENDING_PUBLICATION 时业务已提交，等待 Outbox 补偿，不能重做变更。
+平台管理员通过 TenantService.rename 更正名称，编码和版本保持不变。setStatus 在启停变化时递增租户版本。启停和成员资格变更通过 AuthStateService 发布，返回 COMMITTED_PENDING_PUBLICATION 时业务已提交，等待 Outbox 补偿，不能重做变更。
 
-[MemberService](src/main/java/com/iam/tenant/MemberService.java) 的 Actor 只能来自已校验的租户管理会话，路径租户单独传入。add 仅在新建个人账号时返回初始密码。映射响应时只输出 member、created 和新建时的 initial_password，禁止序列化内部发布结果。有效或停用关系重复添加返回 409，已移除关系按 MEMBER 恢复，保留原加入时间。新关系从版本 1 开始，旧关系恢复递增版本。
+[MemberService](src/main/java/com/iam/tenant/MemberService.java) 的 Actor 只能来自已校验的租户管理会话，路径租户单独传入。阶段 8 前兼容的 add 仅在新建个人账号时返回初始密码。后续邀请流程在核验手机号后使用 AccountService.personalForMembership，与成员同事务创建无密码个人账号或复用原账号。映射响应时只输出 member、created 和新建时的 initial_password，禁止序列化内部发布结果。有效或停用关系重复添加返回 409，已移除关系按 MEMBER 恢复，保留原加入时间。新关系从版本 1 开始，旧关系恢复递增版本。
 
-update 用 Patch.namePresent 区分省略称呼和显式清除。单改称呼不撤权，启停、角色变更或 remove 软删除仅递增目标租户下的成员版本。专用管理员不可移除，降级、停用和移除前在租户锁内检查其他有效管理员。
+update 用 Patch.namePresent 区分省略称呼和显式清除。单改称呼不撤权，启停或 remove 软删除仅递增目标租户下的成员版本。每个租户只有建租时创建的一名专用管理员。成员接口不能提升个人账号，个人账号的历史角色也不生效。成员和全局账号操作在租户锁内保护唯一管理员，禁止停用或移除。
 
 ## 刷新会话归档
 
@@ -345,7 +345,7 @@ Portal 的可信来源取固定 `IAM_ISSUER` 的 HTTPS Origin，按浏览器格�
 
 `reuse` 供授权页读取 SSO。创建和复用均按既有账号状态键取事务锁，检查实时账号状态、版本及 guard。复用还锁定 SSO 行，再检查撤销和双期限，续期不超过原绝对截止时间。并发全局退出或改密更新版本后，旧上下文不能创建或复用 SSO。Cookie 写操作继续通过 `authenticate` 校验同源和 CSRF，退出及全局撤销沿用原实现。
 
-SSO 已接入服务端密码登录、改密门禁和 SAS 授权。`WebSasIT` 用 HTTP 客户端保存初始授权请求，读取 302 响应的 Cookie 和 CSRF 头，验证登录后继续原授权、管理租户确认和改密后重新登录。测试还覆盖授权码兑换、本人查询、业务切换、退出和下一次 SSO 登录。
+SSO 已接入服务端密码登录、改密门禁和 SAS 授权。`WebSasIT` 用 HTTP 客户端保存初始授权请求，读取 302 响应的 Cookie 和 CSRF 头，验证登录后继续原授权、单租户管理授权和改密后重新登录。测试还覆盖授权码兑换、本人查询、业务切换、退出和下一次 SSO 登录。
 
 ## Portal 页面初始化（3.5）
 
@@ -359,7 +359,7 @@ SSO 已接入服务端密码登录、改密门禁和 SAS 授权。`WebSasIT` 用
 
 ## Web 密码登录
 
-3.3 已提供密码登录和租户管理确认接口。请求必须携带服务端建立的短时授权预会话、同源 Origin 和会话绑定 CSRF。登录成功轮换 Cookie，并用响应头 `X-CSRF-Token` 提供新值。强制改密和待确认状态仅保存预会话，不创建 SSO。业务默认租户只作本次授权选择，最近租户在兑换成功时写入。
+业务密码登录使用个人手机号，管理入口仅使用对应专用账号的用户名和密码。租户专用管理员直接进入唯一所属租户，不依赖业务订阅。多租户关联拒绝授权。确认接口仅兼容原预会话，仍须复核唯一租户及专用账号。请求必须携带服务端建立的短时授权预会话、同源 Origin 和会话绑定 CSRF。登录成功轮换 Cookie，并用响应头 `X-CSRF-Token` 提供新值。强制改密和待确认状态仅保存预会话，不创建 SSO。业务默认租户只作本次授权选择，最近租户在兑换成功时写入。
 
 登录失败窗口默认 300 秒，每账号 5 次、每来源 IP 60 次；通过 `iam.login.window-seconds`、`iam.login.account-failures`、`iam.login.ip-failures` 配置正整数。成功不消耗或清空失败额度。同一账号或来源 IP 的摘要主体在 5 分钟内收到 3 次 429 时输出脱敏告警，按主体在 10 分钟内合并；告警故障保留原 429。计数键使用外置 `IAM_JWK_KEK` 经带用途前缀的 HMAC 摘要，不保存登录标识或 IP 明文；多实例须使用相同配置。轮换 KEK 会使已有失败窗口的摘要失去匹配，应在运维窗口评估。
 
@@ -381,7 +381,7 @@ SSO 已接入服务端密码登录、改密门禁和 SAS 授权。`WebSasIT` 用
 
 ## SAS Web 授权与兑换
 
-`GET /oauth2/authorize` 校验完整授权参数、登记的 Web 客户端、入口 scope 和精确回调。未认证时保存 5 分钟预会话并跳转 Portal；已有 SSO 时复查账号与当前入口授权。管理强制改密及多租户确认完成前不签发授权码。SAS 负责授权码及 PKCE，授权码上下文经 JDBC 持久化，包含预分配 sid、账号版本及适用租户。
+`GET /oauth2/authorize` 校验完整授权参数、登记的 Web 客户端、入口 scope 和精确回调。未认证时保存 5 分钟预会话并跳转 Portal；已有 SSO 时复查账号与当前入口授权。管理入口只复用匹配账号类型且标记为 PASSWORD 的 SSO，否则重新登录。管理强制改密完成前不签发授权码。SAS 负责授权码及 PKCE，授权码上下文经 JDBC 持久化，包含预分配 sid、账号版本及适用租户。
 
 `POST /oauth2/token` 仅接受 Basic 机密客户端认证和契约规定的表单字段。授权码在状态锁和行锁内复核有效期、消费状态、归属、回调、原 SSO 和实时授权；会话创建、授权码消费、ID Token/AT 持久化及业务最近租户更新同事务提交。RT 只存独立摘要，SAS 表不保存 RT。兑换必含 ID Token 及原 nonce，刷新使用已实现的 RT 原子轮换及重放撤销；OAuth 错误包含 error 和稳定 code。
 
@@ -393,7 +393,7 @@ SSO 已接入服务端密码登录、改密门禁和 SAS 授权。`WebSasIT` 用
 
 ## 本人上下文
 
-业务 BFF 持当前 AT 请求 `GET /api/iam/me`。IAM 在同一个只读快照内核对会话、账号、客户端、授权版本和订阅，按当前产品列出候选。当前租户取自当前会话，最近使用偏好只影响登录。每次打开切换入口重新请求，响应带 `Cache-Control: no-store`。租户管理仅列本人可管理租户，平台管理返回空列表及空当前租户。
+业务 BFF 持当前 AT 请求 `GET /api/iam/me`。仅本人响应包含布尔值 `password_set`，无密码账号使用密码登录或凭旧密码改密均返回 401。IAM 在同一个只读快照内核对会话、账号、客户端、授权版本和订阅，按当前产品列出候选。当前租户取自当前会话，最近使用偏好只影响登录。每次打开切换入口重新请求，响应带 `Cache-Control: no-store`。租户管理仅列本人可管理租户，平台管理返回空列表及空当前租户。
 
 `GET /api/iam/tenants/{tenant_id}/products` 和 `GET /api/iam/tenants/{tenant_id}/membership` 校验路径租户属于当前入口的本人候选，再返回有效产品或本人成员关系。成员称呼优先于全局展示名，手机号脱敏。
 

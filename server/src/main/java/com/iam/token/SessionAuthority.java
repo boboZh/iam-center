@@ -71,8 +71,10 @@ final class SessionAuthority {
                        t.status='ACTIVE' AND t.tenant_version=s.tenant_version AND m.status='ACTIVE'
                        AND m.removed_at IS NULL AND m.membership_version=s.membership_version))
                   AND ((s.audience='IAM_ADMIN' AND cm.product_id IS NULL AND NOT a.must_change_password
-                        AND (s.tenant_id IS NULL AND a.platform_role IS NOT NULL
-                             OR s.tenant_id IS NOT NULL AND m.iam_role='TENANT_ADMIN'))
+                        AND (s.tenant_id IS NULL AND a.account_type='PLATFORM' AND a.platform_role IS NOT NULL
+                             OR s.tenant_id IS NOT NULL AND a.account_type='TENANT_ADMIN' AND m.iam_role='TENANT_ADMIN'
+                                AND NOT EXISTS (SELECT FROM iam_account_tenant other
+                                    WHERE other.account_id=a.account_id AND other.tenant_id<>s.tenant_id)))
                     OR (a.account_type='PERSONAL' AND s.audience=p.product_code AND p.status='ACTIVE'
                         AND e.status='ACTIVE' AND e.entitlement_version=s.entitlement_version AND e.starts_at<=?))
                   AND NOT EXISTS (SELECT FROM iam_auth_state_guard WHERE state_key IN (

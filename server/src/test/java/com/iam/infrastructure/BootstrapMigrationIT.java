@@ -102,7 +102,7 @@ class BootstrapMigrationIT extends ContainerIntegrationTest {
         var env = new MockEnvironment().withProperty("IAM_WECHAT_KEK", IAM_WECHAT_KEK);
         var secrets = new WechatSecrets(env);
         var migration = new V8__encrypt_wechat_secrets(env, secrets, java.util.Set.of("LEGACY_WX"));
-        var upgrade = Flyway.configure().dataSource(source).schemas(schema).javaMigrations(migration).load();
+        var upgrade = Flyway.configure().dataSource(source).schemas(schema).javaMigrations(migration).target("8").load();
         assertThatThrownBy(upgrade::migrate).isInstanceOf(FlywayException.class);
         String sql = "SELECT * FROM wechat_upgrade.iam_client_metadata";
         assertThat(jdbc.queryForMap(sql)).containsEntry("wechat_app_secret_ref", "LEGACY_WX")

@@ -46,7 +46,6 @@ public class AdminSecurity {
         var outboxRoute = new MvcRequestMatcher(mappings, "/api/admin/auth-state/outbox/**");
         var guardRoute = new MvcRequestMatcher(mappings, "/api/admin/auth-state/guards/**");
         var members = new MvcRequestMatcher(mappings, "/api/admin/tenants/{tenant}/members/**");
-        var roles = new MvcRequestMatcher(mappings, "/api/admin/accounts/{id}/platform-role");
         var logs = new MvcRequestMatcher(mappings, "/api/admin/audit-logs");
         var auditRoute = new AdminAuditRoute(mappings);
         return http.securityMatcher("/api/admin/**")
@@ -69,8 +68,6 @@ public class AdminSecurity {
                                 Scope scope = Scope.PLATFORM;
                                 if (memberRoute.isMatch()) {
                                     scope = Scope.MEMBERS;
-                                } else if (roles.matches(request)) {
-                                    scope = Scope.SUPER;
                                 } else if (logs.matches(request) && "GET".equals(request.getMethod())) {
                                     scope = Scope.AUDIT;
                                 }

@@ -103,7 +103,7 @@ class InternalMemberController {
                 WITH matching AS NOT MATERIALIZED (
                     SELECT account_id, coalesce(nullif(member_name,''),display_name) AS name, phone, m.status, joined_at
                     FROM iam_account a JOIN iam_account_tenant m USING (account_id)
-                    WHERE m.tenant_id=? AND a.status='ACTIVE' AND m.status='ACTIVE' AND m.removed_at IS NULL
+                    WHERE m.tenant_id=? AND a.account_type='PERSONAL' AND a.status='ACTIVE' AND m.status='ACTIVE' AND m.removed_at IS NULL
                     %s
                 )
                 SELECT counts.total, entries.* FROM (SELECT count(*) AS total FROM matching) counts
@@ -134,7 +134,7 @@ class InternalMemberController {
         return access.read(scope, () -> jdbc.query("""
                 SELECT account_id, coalesce(nullif(member_name,''),display_name) AS name, phone, m.status
                 FROM iam_account a JOIN iam_account_tenant m USING (account_id)
-                WHERE m.tenant_id=? AND m.account_id=ANY(?::uuid[])
+                WHERE m.tenant_id=? AND a.account_type='PERSONAL' AND m.account_id=ANY(?::uuid[])
                 """, InternalMemberController::member, scope.tenant(), new SqlArrayValue("uuid", ids.toArray())));
     }
 

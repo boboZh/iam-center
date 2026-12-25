@@ -151,6 +151,28 @@ class WechatLoginIT extends WebAuthFixture {
     }
 
     @Test
+    void boundPasswordlessAccountSeesOnlyItsPasswordStatus() throws Exception {
+        bound();
+        tenant("MEMBER", 0);
+        jdbc.update("UPDATE iam_account SET password_hash=NULL WHERE account_id=?", account);
+        var tokens = json.readTree(loginMini().body());
+        String at = tokens.get("access_token").asText();
+        var me = get("/api/iam/me", at, null);
+        assertThat(me.statusCode()).isEqualTo(200);
+        assertThat(me.body()).doesNotContain("password_hash", phone);
+        var status = json.readTree(me.body()).get("password_set");
+        assertThat(status.isBoolean()).isTrue();
+        assertThat(status.booleanValue()).isFalse();
+        assertThat(bearerPost("/api/auth/change-password", at, json.writeValueAsString(Map.of(
+                "old_password", password, "new_password", "OtherPass123!"))).statusCode()).isEqualTo(401);
+        assertThat(jdbc.queryForObject("""
+                SELECT password_hash IS NULL AND NOT must_change_password AND account_token_version=1
+                FROM iam_account WHERE account_id=?
+                """, Boolean.class, account)).isTrue();
+        assertThat(get("/api/iam/me", at, null).statusCode()).isEqualTo(200);
+    }
+
+    @Test
     void boundLoginSharesBusinessSelectionAndFallback() throws Exception {
         bound();
         error(loginMini(), 403, "NO_AVAILABLE_TENANT");
@@ -285,8 +307,7 @@ class WechatLoginIT extends WebAuthFixture {
 
     @Test
     void disablingFormKeepsOtherProductLoginAndRefreshAvailableInSameTenant() throws Exception {
-        jdbc.update("UPDATE iam_account SET platform_role='PLATFORM_ADMIN' WHERE account_id=?", account);
-        var admin = adminToken(null);
+        var admin = independentPlatformToken();
         var tenant = tenant("MEMBER", 0);
         bound();
         var training = jdbc.queryForObject("""
@@ -624,8 +645,7 @@ class WechatLoginIT extends WebAuthFixture {
     @ParameterizedTest(name = "Web and mini share availability, global product change = {0}")
     @ValueSource(booleans = {true, false})
     void productAndSubscriptionChangesInvalidateBothClientsWithinScope(boolean global) throws Exception {
-        jdbc.update("UPDATE iam_account SET platform_role='PLATFORM_ADMIN' WHERE account_id=?", account);
-        String admin = adminToken(null);
+        String admin = independentPlatformToken();
         bound();
         var first = tenant("MEMBER", 0);
         var second = tenant("MEMBER", 1);

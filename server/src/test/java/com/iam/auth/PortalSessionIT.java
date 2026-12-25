@@ -98,13 +98,13 @@ class PortalSessionIT extends ContainerIntegrationTest {
         Instant absolute = time(hash, "absolute_expires_at");
         for (int i = 0; i < 3; i++) {
             clock.advance(Duration.ofHours(7));
-            assertThat(portal.reuse(request(created.cookie()))).isEqualTo(created.identity());
+            assertThat(portal.reuse(request(created.cookie()), TenantAuthorizationFlow.Entry.BUSINESS)).isEqualTo(created.identity());
         }
         assertThat(time(hash, "last_seen_at")).isEqualTo(clock.instant());
         assertThat(time(hash, "idle_expires_at")).isEqualTo(absolute);
         assertThat(time(hash, "absolute_expires_at")).isEqualTo(absolute);
         clock.advance(Duration.ofHours(3));
-        assertThatThrownBy(() -> portal.reuse(request(created.cookie())))
+        assertThatThrownBy(() -> portal.reuse(request(created.cookie()), TenantAuthorizationFlow.Entry.BUSINESS))
                 .isInstanceOf(BusinessException.class).hasMessage("SESSION_REVOKED");
     }
 
@@ -113,7 +113,7 @@ class PortalSessionIT extends ContainerIntegrationTest {
         var created = portal.create(account, 1);
         Instant idle = time(created.identity().hash(), "idle_expires_at");
         clock.advance(Duration.ofHours(8));
-        assertThatThrownBy(() -> portal.reuse(request(created.cookie())))
+        assertThatThrownBy(() -> portal.reuse(request(created.cookie()), TenantAuthorizationFlow.Entry.BUSINESS))
                 .isInstanceOf(BusinessException.class).hasMessage("SESSION_REVOKED");
         assertThat(time(created.identity().hash(), "idle_expires_at")).isEqualTo(idle);
     }
@@ -122,11 +122,11 @@ class PortalSessionIT extends ContainerIntegrationTest {
     void backwardsClockDoesNotReduceStoredTimes() {
         var created = portal.create(account, 1);
         clock.advance(Duration.ofHours(1));
-        portal.reuse(request(created.cookie()));
+        portal.reuse(request(created.cookie()), TenantAuthorizationFlow.Entry.BUSINESS);
         Instant seen = time(created.identity().hash(), "last_seen_at");
         Instant idle = time(created.identity().hash(), "idle_expires_at");
         clock.advance(Duration.ofMinutes(-5));
-        portal.reuse(request(created.cookie()));
+        portal.reuse(request(created.cookie()), TenantAuthorizationFlow.Entry.BUSINESS);
         assertThat(time(created.identity().hash(), "last_seen_at")).isEqualTo(seen);
         assertThat(time(created.identity().hash(), "idle_expires_at")).isEqualTo(idle);
     }
@@ -144,7 +144,7 @@ class PortalSessionIT extends ContainerIntegrationTest {
             default -> throw new AssertionError(change);
         }
         clock.advance(Duration.ofMinutes(1));
-        assertThatThrownBy(() -> portal.reuse(request(created.cookie()))).isInstanceOf(BusinessException.class)
+        assertThatThrownBy(() -> portal.reuse(request(created.cookie()), TenantAuthorizationFlow.Entry.BUSINESS)).isInstanceOf(BusinessException.class)
                 .hasMessage(change.equals("guard") ? "AUTH_STATE_UNAVAILABLE" : "SESSION_REVOKED");
         assertThat(time(created.identity().hash(), "last_seen_at")).isEqualTo(seen);
     }
@@ -169,7 +169,7 @@ class PortalSessionIT extends ContainerIntegrationTest {
         var first = portal.create(account, 1);
         var second = portal.create(account, 1);
         portal.logoutAll(first.identity());
-        assertThatThrownBy(() -> portal.reuse(request(second.cookie())))
+        assertThatThrownBy(() -> portal.reuse(request(second.cookie()), TenantAuthorizationFlow.Entry.BUSINESS))
                 .isInstanceOf(BusinessException.class).hasMessage("SESSION_REVOKED");
         assertThatThrownBy(() -> portal.create(account, 1))
                 .isInstanceOf(BusinessException.class).hasMessage("SESSION_REVOKED");
@@ -182,7 +182,7 @@ class PortalSessionIT extends ContainerIntegrationTest {
     void cookieReadsDoNotAuthorizeWritesWithoutOriginAndCsrf() {
         var created = portal.create(account, 1);
         var request = request(created.cookie());
-        assertThat(portal.reuse(request)).isEqualTo(created.identity());
+        assertThat(portal.reuse(request, TenantAuthorizationFlow.Entry.BUSINESS)).isEqualTo(created.identity());
         assertThatThrownBy(() -> portal.authenticate(request)).isInstanceOf(BusinessException.class).hasMessage("ACCESS_DENIED");
         request.addHeader("Origin", "https://iam.test");
         request.addHeader("X-CSRF-Token", created.csrfToken());
@@ -191,14 +191,14 @@ class PortalSessionIT extends ContainerIntegrationTest {
 
     @Test
     void rejectsMissingUnknownAndDuplicateCookies() {
-        assertThatThrownBy(() -> portal.reuse(new MockHttpServletRequest()))
+        assertThatThrownBy(() -> portal.reuse(new MockHttpServletRequest(), TenantAuthorizationFlow.Entry.BUSINESS))
                 .isInstanceOf(BusinessException.class).hasMessage("INVALID_CREDENTIALS");
-        assertThatThrownBy(() -> portal.reuse(request("unknown")))
+        assertThatThrownBy(() -> portal.reuse(request("unknown"), TenantAuthorizationFlow.Entry.BUSINESS))
                 .isInstanceOf(BusinessException.class).hasMessage("SESSION_REVOKED");
         var created = portal.create(account, 1);
         var request = request(created.cookie());
         request.setCookies(new Cookie(PortalSession.COOKIE, created.cookie()), new Cookie(PortalSession.COOKIE, "other"));
-        assertThatThrownBy(() -> portal.reuse(request))
+        assertThatThrownBy(() -> portal.reuse(request, TenantAuthorizationFlow.Entry.BUSINESS))
                 .isInstanceOf(BusinessException.class).hasMessage("INVALID_CREDENTIALS");
     }
 
@@ -222,7 +222,7 @@ class PortalSessionIT extends ContainerIntegrationTest {
             try {
                 assertThat(locked.await(10, TimeUnit.SECONDS)).isTrue();
                 var attempt = workers.submit(() -> assertThatThrownBy(() -> {
-                    if (reuse) portal.reuse(request(created.cookie()));
+                    if (reuse) portal.reuse(request(created.cookie()), TenantAuthorizationFlow.Entry.BUSINESS);
                     else portal.create(account, 1);
                 }).isInstanceOf(BusinessException.class).hasMessage("SESSION_REVOKED"));
                 release.countDown();

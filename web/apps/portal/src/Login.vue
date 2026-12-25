@@ -33,7 +33,7 @@ async function submit() {
   error.value = ''
   const id = identifier.value.trim()
   if (!id || (flow.entry === 'BUSINESS' && !/^[0-9]{11}$/.test(id.replace(/^\+86/, '').replace(/\s/g, '')))) {
-    error.value = flow.entry === 'BUSINESS' ? '请输入 11 位手机号。' : '请输入用户名或手机号。'
+    error.value = flow.entry === 'BUSINESS' ? '请输入 11 位手机号。' : '请输入用户名。'
     return
   }
   busy.value = true
@@ -65,11 +65,11 @@ async function submit() {
   <template v-if="context">
     <p class="eyebrow">{{ labels[context.entry] }}</p>
     <h1>欢迎登录</h1>
-    <p>{{ context.entry === 'BUSINESS' ? '请使用已登记的手机号登录。' : '请使用管理员用户名或本人手机号登录。' }}</p>
+    <p>{{ context.entry === 'BUSINESS' ? '请使用已登记的手机号登录。' : '请使用专用管理员用户名登录。' }}</p>
     <form @submit.prevent="submit">
-      <label>{{ context.entry === 'BUSINESS' ? '手机号' : '用户名或手机号' }}
+      <label>{{ context.entry === 'BUSINESS' ? '手机号' : '用户名' }}
         <input v-model="identifier" :type="context.entry === 'BUSINESS' ? 'tel' : 'text'"
-          :placeholder="context.entry === 'BUSINESS' ? '请输入手机号' : '请输入用户名或手机号'"
+          :placeholder="context.entry === 'BUSINESS' ? '请输入手机号' : '请输入用户名'"
           autocomplete="username" required />
       </label>
       <label>密码<input v-model="password" type="password" placeholder="请输入密码" autocomplete="current-password" required /></label>

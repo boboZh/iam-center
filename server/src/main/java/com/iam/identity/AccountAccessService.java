@@ -1,9 +1,7 @@
 package com.iam.identity;
 
 import java.util.List;
-import java.util.Objects;
 import java.util.UUID;
-import java.util.concurrent.atomic.AtomicBoolean;
 
 import com.iam.common.AuthorizationReadFailure;
 import com.iam.common.BusinessException;
@@ -16,9 +14,6 @@ import org.springframework.transaction.annotation.Transactional;
 @Service
 public class AccountAccessService {
     public enum Status { ACTIVE, DISABLED }
-    /** 管理端可授予的角色。超级管理员仅由数据库创建。 */
-    public enum PlatformRole { PLATFORM_ADMIN, PLATFORM_AUDITOR }
-
     private final JdbcTemplate jdbc;
     private final AccountStatePublisher states;
 
@@ -47,12 +42,7 @@ public class AccountAccessService {
         if (operator == null || operator.accountId().equals(id)) {
             throw new BusinessException(ErrorCode.FORBIDDEN_ADMIN_SCOPE);
         }
-        return change(id, status, operator, null);
-    }
-
-    /** 传入 null 角色表示撤销。 */
-    public AccountStatePublisher.Result setPlatformRole(Operator operator, UUID id, PlatformRole role) {
-        return change(id, null, operator, role);
+        return change(id, status, operator);
     }
 
     public record PasswordReset(String initialPassword, boolean mustChangePassword,
@@ -72,73 +62,52 @@ public class AccountAccessService {
             throw new BusinessException(ErrorCode.FORBIDDEN_ADMIN_SCOPE);
         }
         // 在保护和行锁之外完成 bcrypt，持锁后复核策略和权限。
-        AuthorizationReadFailure.check(() -> requirePlatformOperator(operator.accountId(), false));
+        AuthorizationReadFailure.check(() -> requirePlatformOperator(operator.accountId()));
         AccountPasswordPolicy policy = jdbc.query("SELECT account_type FROM iam_account WHERE account_id=?",
                 (row, index) -> AccountPasswordPolicy.valueOf(row.getString(1)), id).stream().findFirst()
                 .orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND));
         String password = policy.generate();
         String hash = encoder.encode(policy, password);
-        AtomicBoolean mustChange = new AtomicBoolean();
+        boolean mustChange = policy != AccountPasswordPolicy.PERSONAL;
         var publication = states.change(id, () -> {
-            lockOperator(operator, id, false);
+            lockOperator(operator, id);
             Target target = AuthorizationReadFailure.read(() -> lockTarget(id));
             requireEditable(target.role());
             if (target.policy() != policy || target.version() == 9_007_199_254_740_991L) {
                 throw new BusinessException(ErrorCode.RESOURCE_CONFLICT);
             }
         }, () -> {
-            // 与成员角色变更串行，按写入时的实际角色确定强制改密标记。
-            jdbc.query("""
-                    SELECT id FROM iam_account_tenant WHERE account_id=? ORDER BY tenant_id FOR UPDATE
-                    """, row -> {}, id);
-            mustChange.set(jdbc.queryForObject("""
+            jdbc.update("""
                     UPDATE iam_account SET password_hash=?, account_token_version=account_token_version+1,
-                        must_change_password=(account_type='TENANT_ADMIN' OR platform_role IS NOT NULL OR EXISTS (
-                            SELECT FROM iam_account_tenant WHERE account_id=? AND status='ACTIVE'
-                                AND iam_role='TENANT_ADMIN')),
-                        updated_at=now() WHERE account_id=? RETURNING must_change_password
-                    """, Boolean.class, hash, id, id));
+                        must_change_password=?, updated_at=now() WHERE account_id=?
+                    """, hash, mustChange, id);
             return revokeSessions(id, Revocation.PASSWORD_RESET);
         });
-        return new PasswordReset(password, mustChange.get(), publication);
+        return new PasswordReset(password, mustChange, publication);
     }
 
-    private AccountStatePublisher.Result change(UUID id, Status status, Operator operator, PlatformRole role) {
+    private AccountStatePublisher.Result change(UUID id, Status status, Operator operator) {
         if (id == null) {
             throw new BusinessException(ErrorCode.INVALID_REQUEST);
         }
-        boolean roleChange = status == null;
-        String roleName = role == null ? null : role.name();
         return states.change(id, () -> {
-            lockOperator(operator, id, roleChange);
+            lockOperator(operator, id);
             Target target = AuthorizationReadFailure.read(() -> lockTarget(id));
             requireEditable(target.role());
-            if (role != null && target.policy() == AccountPasswordPolicy.TENANT_ADMIN) {
+            boolean changed = status != target.status();
+            if (changed && status == Status.DISABLED && target.version() == 9_007_199_254_740_991L) {
                 throw new BusinessException(ErrorCode.RESOURCE_CONFLICT);
             }
-            boolean changed = roleChange ? !Objects.equals(roleName, target.role()) : status != target.status();
-            boolean incrementVersion = roleChange || status == Status.DISABLED;
-            if (changed && incrementVersion && target.version() == 9_007_199_254_740_991L) {
-                throw new BusinessException(ErrorCode.RESOURCE_CONFLICT);
-            }
-            if (changed && status == Status.DISABLED) {
+            if (changed && status == Status.DISABLED && target.policy() == AccountPasswordPolicy.TENANT_ADMIN) {
                 requireOtherTenantAdmins(id);
             }
         }, () -> {
-            int updated;
-            if (roleChange) {
-                updated = jdbc.update("""
-                        UPDATE iam_account SET platform_role=?, account_token_version=account_token_version+1,
-                            updated_at=now() WHERE account_id=? AND platform_role IS DISTINCT FROM ?
-                        """, roleName, id, roleName);
-            } else {
-                updated = jdbc.update("""
-                        UPDATE iam_account SET status=?, account_token_version=account_token_version+?,
-                            updated_at=now() WHERE account_id=? AND status<>?
-                        """, status.name(), status == Status.DISABLED ? 1 : 0, id, status.name());
-            }
+            int updated = jdbc.update("""
+                    UPDATE iam_account SET status=?, account_token_version=account_token_version+?,
+                        updated_at=now() WHERE account_id=? AND status<>?
+                    """, status.name(), status == Status.DISABLED ? 1 : 0, id, status.name());
             if (updated == 1 && status != Status.ACTIVE) {
-                return revokeSessions(id, roleChange ? Revocation.PLATFORM_ROLE_CHANGED : Revocation.ACCOUNT_DISABLED);
+                return revokeSessions(id, Revocation.ACCOUNT_DISABLED);
             }
             return List.of();
         });
@@ -209,7 +178,7 @@ public class AccountAccessService {
 
     // 建号只锁操作者。其余写入按统一顺序锁账号，再锁原会话，持锁至本次事务结束。
     @Transactional(propagation = Propagation.MANDATORY)
-    void lockOperator(Operator operator, UUID target, boolean superOnly) {
+    void lockOperator(Operator operator, UUID target) {
         if (operator == null) {
             throw new BusinessException(ErrorCode.FORBIDDEN_ADMIN_SCOPE);
         }
@@ -228,7 +197,7 @@ public class AccountAccessService {
             jdbc.query("""
                     SELECT session_id FROM iam_refresh_session WHERE session_id=? AND account_id=? FOR SHARE
                     """, row -> {}, operator.sessionId(), actor);
-            requirePlatformOperator(actor, superOnly);
+            requirePlatformOperator(actor);
             // 锁等待可能跨过过期时间，不能用事务开始时的 now()。
             Boolean current = jdbc.queryForObject("""
                     SELECT EXISTS (
@@ -246,7 +215,7 @@ public class AccountAccessService {
 
     @Transactional(propagation = Propagation.MANDATORY)
     public void lockPlatformSession(Operator operator) {
-        lockOperator(operator, null, false);
+        lockOperator(operator, null);
     }
 
     /** 在业务事务内复核已认证操作者，提交前禁止并发撤权或停用。 */
@@ -255,20 +224,20 @@ public class AccountAccessService {
     public void lockPlatformAdmin(UUID actorId) {
         AuthorizationReadFailure.check(() -> {
             jdbc.query("SELECT account_id FROM iam_account WHERE account_id=? FOR SHARE", row -> {}, actorId);
-            requirePlatformOperator(actorId, false);
+            requirePlatformOperator(actorId);
         });
     }
 
-    private void requirePlatformOperator(UUID actorId, boolean superOnly) {
+    private void requirePlatformOperator(UUID actorId) {
         Boolean authorized = jdbc.queryForObject("""
                 SELECT EXISTS (
                     SELECT FROM iam_account a WHERE a.account_id=? AND a.status='ACTIVE'
-                    AND (a.platform_role='PLATFORM_SUPER_ADMIN' OR (NOT ? AND a.platform_role='PLATFORM_ADMIN'))
+                    AND a.account_type='PLATFORM' AND a.platform_role IN ('PLATFORM_SUPER_ADMIN','PLATFORM_ADMIN')
                     AND NOT a.must_change_password
                     AND NOT EXISTS (
                         SELECT FROM iam_auth_state_guard g
                         WHERE g.state_key='iam:account:ver:' || a.account_id::text))
-                """, Boolean.class, actorId, superOnly);
+                """, Boolean.class, actorId);
         if (!Boolean.TRUE.equals(authorized)) {
             throw new BusinessException(ErrorCode.FORBIDDEN_ADMIN_SCOPE);
         }
@@ -287,7 +256,9 @@ public class AccountAccessService {
                     AND m.iam_role='TENANT_ADMIN' AND NOT EXISTS (
                         SELECT FROM iam_account_tenant other JOIN iam_account a USING(account_id)
                         WHERE other.tenant_id=m.tenant_id AND other.account_id<>m.account_id
-                        AND other.iam_role='TENANT_ADMIN' AND other.status='ACTIVE' AND a.status='ACTIVE'
+                        AND a.account_type='TENANT_ADMIN' AND other.iam_role='TENANT_ADMIN' AND other.status='ACTIVE' AND a.status='ACTIVE'
+                        AND NOT EXISTS (SELECT FROM iam_account_tenant extra
+                            WHERE extra.account_id=a.account_id AND extra.tenant_id<>other.tenant_id)
                         AND NOT EXISTS (SELECT FROM iam_auth_state_guard g
                             WHERE g.state_key IN (
                                 'iam:account:ver:' || a.account_id::text,
@@ -341,17 +312,14 @@ public class AccountAccessService {
         }
     }
 
-    private enum Revocation { PLATFORM_ROLE_CHANGED, ACCOUNT_DISABLED, PASSWORD_RESET, PASSWORD_CHANGED, LOGOUT_ALL }
+    private enum Revocation { ACCOUNT_DISABLED, PASSWORD_RESET, PASSWORD_CHANGED, LOGOUT_ALL }
 
     private List<String> revokeSessions(UUID id, Revocation reason) {
-        boolean adminOnly = reason == Revocation.PLATFORM_ROLE_CHANGED;
-        if (!adminOnly) {
-            jdbc.update("UPDATE iam_sso_session SET revoked_at=now() WHERE account_id=? AND revoked_at IS NULL", id);
-        }
+        jdbc.update("UPDATE iam_sso_session SET revoked_at=now() WHERE account_id=? AND revoked_at IS NULL", id);
         return jdbc.queryForList("""
                 WITH revoked AS (
                     UPDATE iam_refresh_session SET status='REVOKED', revoked_at=now(), revoke_reason=?
-                    WHERE account_id=? AND status='ACTIVE' AND (NOT ? OR audience='IAM_ADMIN')
+                    WHERE account_id=? AND status='ACTIVE'
                     RETURNING session_id
                 ), tokens AS (
                     UPDATE iam_refresh_token SET revoked_at=now()
@@ -365,6 +333,6 @@ public class AccountAccessService {
                 )
                 -- 写入全部会话，只取两行即可区分单会话和批量撤销。
                 SELECT state_key FROM queued LIMIT 2
-                """, String.class, reason.name(), id, adminOnly);
+                """, String.class, reason.name(), id);
     }
 }

@@ -68,7 +68,7 @@ public class MemberService {
         return transaction.execute(status -> {
             Optional<UUID> existing = personalId(normalized);
             Optional<AccountService.Created> created = existing.isPresent()
-                    ? Optional.empty() : accounts.tryCreateForMembership(normalized);
+                    ? Optional.empty() : accounts.tryCreateForLegacyMembership(normalized);
             UUID id = existing.or(() -> created.map(value -> value.account().accountId()))
                     .or(() -> personalId(normalized))
                     .orElseThrow(() -> new BusinessException(ErrorCode.RESOURCE_CONFLICT));
@@ -115,10 +115,9 @@ public class MemberService {
     }
 
     public enum Status { ACTIVE, DISABLED }
-    public enum Role { MEMBER, TENANT_ADMIN }
 
     /** namePresent 区分省略称呼和显式传 null 清除称呼。 */
-    public record Patch(boolean namePresent, String memberName, Status status, Role role) {}
+    public record Patch(boolean namePresent, String memberName, Status status) {}
 
     /** 仅修改称呼时无需发布，返回 empty。 */
     public Optional<AuthStateService.Result> update(Actor actor, UUID tenantId, UUID id, Patch patch) {
@@ -127,7 +126,7 @@ public class MemberService {
             throw new BusinessException(ErrorCode.INVALID_REQUEST);
         }
         validateName(patch.memberName());
-        if (patch.status() == null && patch.role() == null) {
+        if (patch.status() == null) {
             if (!patch.namePresent()) {
                 throw new BusinessException(ErrorCode.INVALID_REQUEST);
             }
@@ -151,7 +150,7 @@ public class MemberService {
         if (id == null) {
             throw new BusinessException(ErrorCode.INVALID_REQUEST);
         }
-        return change(actor, tenantId, id, new Patch(false, null, null, null), true);
+        return change(actor, tenantId, id, new Patch(false, null, null), true);
     }
 
     private static String statusName(Status status) {
@@ -162,27 +161,25 @@ public class MemberService {
 
     private AuthStateService.Result change(Actor actor, UUID tenantId, UUID id, Patch patch, boolean remove) {
         String status = remove ? "REMOVED" : statusName(patch.status());
-        String role = patch.role() == null ? null : patch.role().name();
         return states.change(List.of(key(id, tenantId)), () -> {
             lockAndAuthorize(actor, tenantId, id, true);
             Target target = lockTarget(tenantId, id);
-            boolean changesAccess = (status != null && !status.equals(target.status()))
-                    || (role != null && !role.equals(target.role()));
+            boolean changesAccess = !status.equals(target.status());
             if ((remove && target.dedicated()) || (changesAccess && target.version() == 9_007_199_254_740_991L)) {
                 throw new BusinessException(ErrorCode.RESOURCE_CONFLICT);
             }
-            if (changesAccess && "ACTIVE".equals(target.status()) && "TENANT_ADMIN".equals(target.role())) {
+            if (target.dedicated() && changesAccess && "ACTIVE".equals(target.status()) && "TENANT_ADMIN".equals(target.role())) {
                 requireAnotherAdmin(tenantId, id);
             }
         }, () -> {
             int updated = jdbc.update("""
                     UPDATE iam_account_tenant SET member_name=CASE WHEN ? THEN ? ELSE member_name END,
                         removed_at=CASE WHEN ? THEN now() ELSE removed_at END,
-                        status=coalesce(?, status), iam_role=coalesce(?, iam_role),
+                        status=?,
                         membership_version=membership_version + CASE
-                            WHEN status<>coalesce(?, status) OR iam_role<>coalesce(?, iam_role) THEN 1 ELSE 0 END
+                            WHEN status<>? THEN 1 ELSE 0 END
                     WHERE account_id=? AND tenant_id=? AND status<>'REMOVED'
-                    """, patch.namePresent(), patch.memberName(), remove, status, role, status, role, id, tenantId);
+                    """, patch.namePresent(), patch.memberName(), remove, status, status, id, tenantId);
             if (updated != 1) {
                 throw new IllegalStateException("成员变更失败");
             }
@@ -204,7 +201,9 @@ public class MemberService {
                 SELECT EXISTS (
                     SELECT FROM iam_account_tenant m JOIN iam_account a USING(account_id)
                     WHERE m.tenant_id=? AND m.account_id<>? AND m.iam_role='TENANT_ADMIN'
-                    AND m.status='ACTIVE' AND a.status='ACTIVE'
+                    AND a.account_type='TENANT_ADMIN' AND m.status='ACTIVE' AND a.status='ACTIVE'
+                    AND NOT EXISTS (SELECT FROM iam_account_tenant other
+                        WHERE other.account_id=a.account_id AND other.tenant_id<>m.tenant_id)
                     AND NOT EXISTS (SELECT FROM iam_auth_state_guard g
                         WHERE g.state_key IN (
                             'iam:account:ver:' || a.account_id::text,
@@ -253,7 +252,9 @@ public class MemberService {
                     SELECT FROM iam_account a JOIN iam_account_tenant m USING(account_id)
                     JOIN iam_tenant t USING(tenant_id)
                     WHERE a.account_id=? AND t.tenant_id=? AND a.status='ACTIVE' AND NOT a.must_change_password
-                    AND t.status='ACTIVE' AND m.status='ACTIVE' AND m.iam_role='TENANT_ADMIN'
+                    AND a.account_type='TENANT_ADMIN' AND t.status='ACTIVE' AND m.status='ACTIVE' AND m.iam_role='TENANT_ADMIN'
+                    AND NOT EXISTS (SELECT FROM iam_account_tenant other
+                        WHERE other.account_id=a.account_id AND other.tenant_id<>m.tenant_id)
                     AND NOT EXISTS (SELECT FROM iam_auth_state_guard WHERE state_key IN (?, ?, ?)))
                 """, Boolean.class, actor.accountId(), tenantId, "iam:account:ver:" + actor.accountId(),
                 "iam:tenant:" + tenantId, guardedSelf ? null : key(actor.accountId(), tenantId).value()));

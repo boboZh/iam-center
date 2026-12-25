@@ -18,7 +18,6 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
-import org.springframework.transaction.support.TransactionTemplate;
 
 @Service
 public class AccountService {
@@ -36,14 +35,11 @@ public class AccountService {
     };
 
     private final JdbcTemplate jdbc;
-    private final TransactionTemplate transaction;
     private final AccountPasswordEncoder encoder;
     private final AccountAccessService access;
 
-    public AccountService(JdbcTemplate jdbc, TransactionTemplate transaction, AccountPasswordEncoder encoder,
-                          AccountAccessService access) {
+    public AccountService(JdbcTemplate jdbc, AccountPasswordEncoder encoder, AccountAccessService access) {
         this.jdbc = jdbc;
-        this.transaction = transaction;
         this.encoder = encoder;
         this.access = access;
     }
@@ -62,46 +58,41 @@ public class AccountService {
     @JsonNaming(PropertyNamingStrategies.SnakeCaseStrategy.class)
     public record Identity(UUID id, String provider, String appId, long createdAt) {}
 
-    /** 平台单独建号。手机号已存在时不复用，也不返回已有凭证。 */
-    @Transactional(propagation = Propagation.NEVER)
-    public Created createPersonal(Operator operator, String phone, String displayName) {
+    /** 调用方已核验手机号，在建立成员关系的同一事务内创建或复用个人账号。 */
+    @Transactional(propagation = Propagation.MANDATORY)
+    public Account personalForMembership(String phone) {
         String normalized = InputNormalizer.phone(phone);
-        String name = displayName == null ? LogSanitizer.maskPhone(normalized) : requiredText(displayName);
-        String password = AccountPasswordPolicy.PERSONAL.generate();
-        String hash = encoder.encode(AccountPasswordPolicy.PERSONAL, password);
-        Account account = transaction.execute(status -> {
-            lockPersonalPhone(normalized);
-            access.lockOperator(operator, null, false);
-            return insertPersonal(normalized, name, hash)
-                    .orElseThrow(() -> new BusinessException(ErrorCode.RESOURCE_CONFLICT));
-        });
-        return new Created(account, password);
+        lockPersonalPhone(normalized);
+        // 复用时不更新账号。共享锁保证调用方完成成员写入前账号不会被并发停用。
+        Account account = insertPersonal(normalized, null).orElseGet(() -> jdbc.query(
+                "SELECT " + COLUMNS + " FROM iam_account WHERE phone=? AND account_type='PERSONAL' FOR SHARE",
+                ACCOUNT, normalized).stream().findFirst()
+                .orElseThrow(() -> new BusinessException(ErrorCode.RESOURCE_CONFLICT)));
+        if (!"ACTIVE".equals(account.status())) throw new BusinessException(ErrorCode.ACCESS_DENIED);
+        return account;
     }
 
-    /** 与成员关系同事务建号。并发未胜出时，调用方重新读取已提交的个人账号。 */
+    /** 仅供阶段 8 下线前的旧添加成员接口使用。并发未胜出时不返回初始凭证。 */
     @Transactional(propagation = Propagation.MANDATORY)
-    public Optional<Created> tryCreateForMembership(String phone) {
+    public Optional<Created> tryCreateForLegacyMembership(String phone) {
         String normalized = InputNormalizer.phone(phone);
         String password = AccountPasswordPolicy.PERSONAL.generate();
         String hash = encoder.encode(AccountPasswordPolicy.PERSONAL, password);
         lockPersonalPhone(normalized);
-        return insertPersonal(normalized, LogSanitizer.maskPhone(normalized), hash)
-                .map(account -> new Created(account, password));
+        return insertPersonal(normalized, hash).map(account -> new Created(account, password));
     }
 
-    // 两条建号路径在取得任何账号锁之前，先按规范手机号串行。否则平台建号可能
-    // 持有操作者锁等待手机号唯一索引，与成员建号、跨账号改名形成循环等待。
-    // 事务结束自动释放，唯一约束和 ON CONFLICT 仍负责最终仲裁。
+    // 在取得账号行锁前按标准化手机号串行，事务结束自动释放。
     private void lockPersonalPhone(String normalized) {
         jdbc.query("SELECT pg_advisory_xact_lock(hashtextextended('iam:personal:phone:' || ?, 0))",
                 row -> {}, normalized);
     }
 
-    private Optional<Account> insertPersonal(String phone, String name, String hash) {
+    private Optional<Account> insertPersonal(String phone, String hash) {
         return jdbc.query("""
                 INSERT INTO iam_account(phone, display_name, password_hash, account_type)
                 VALUES (?, ?, ?, 'PERSONAL') ON CONFLICT (phone) DO NOTHING RETURNING
-                """ + COLUMNS, ACCOUNT, phone, name, hash).stream().findFirst();
+                """ + COLUMNS, ACCOUNT, phone, LogSanitizer.maskPhone(phone), hash).stream().findFirst();
     }
 
     public Account get(UUID id) {
@@ -126,9 +117,9 @@ public class AccountService {
         return new Page(items, page, size, total);
     }
 
-    // 与角色授予共用账号行锁，持锁到资料或绑定写入完成。
+    // 持有账号行锁，直到资料或绑定写入完成。
     private void lockEditableAccount(Operator operator, UUID id) {
-        access.lockOperator(operator, id, false);
+        access.lockOperator(operator, id);
         String role = AuthorizationReadFailure.read(() -> jdbc.query(
                 "SELECT platform_role FROM iam_account WHERE account_id=? FOR UPDATE", rows -> {
                     if (!rows.next()) {

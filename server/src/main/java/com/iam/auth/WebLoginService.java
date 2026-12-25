@@ -53,27 +53,17 @@ final class WebLoginService {
     Result login(PortalFlowStore.Snapshot snapshot, String identifier, String password, String ip, AuditIdentity identity) {
         if (!"LOGIN".equals(snapshot.pending().next())) throw new BusinessException(ErrorCode.INVALID_CREDENTIALS);
         var client = flow.request(snapshot.pending().parameters());
+        boolean phone = client.entry() == TenantAuthorizationFlow.Entry.BUSINESS;
         String normalized;
-        boolean phone;
         try {
-            normalized = InputNormalizer.phone(identifier);
-            phone = true;
-        } catch (BusinessException invalidPhone) {
-            if (client.entry() == TenantAuthorizationFlow.Entry.BUSINESS) {
-                rejectIdentifier(identifier, ip);
-                throw new BusinessException(ErrorCode.INVALID_CREDENTIALS);
+            normalized = phone ? InputNormalizer.phone(identifier) : InputNormalizer.username(identifier);
+            // PostgreSQL text 不接受 NUL，孤立代理项经 JDBC 编码会被替换。
+            if (normalized.indexOf(0) >= 0 || !StandardCharsets.UTF_8.newEncoder().canEncode(normalized)) {
+                throw new BusinessException(ErrorCode.INVALID_REQUEST);
             }
-            try {
-                normalized = InputNormalizer.username(identifier);
-                // PostgreSQL text 不接受 NUL，孤立代理项经 JDBC 编码会被替换。
-                if (normalized.indexOf(0) >= 0 || !StandardCharsets.UTF_8.newEncoder().canEncode(normalized)) {
-                    throw new BusinessException(ErrorCode.INVALID_REQUEST);
-                }
-            } catch (BusinessException invalidUsername) {
-                rejectIdentifier(identifier, ip);
-                throw new BusinessException(ErrorCode.INVALID_CREDENTIALS);
-            }
-            phone = false;
+        } catch (BusinessException invalid) {
+            rejectIdentifier(identifier, ip);
+            throw new BusinessException(ErrorCode.INVALID_CREDENTIALS);
         }
         var matches = jdbc.query("SELECT account_id,account_token_version,password_hash,status,must_change_password,platform_role "
                 + "FROM iam_account WHERE " + (phone ? "phone" : "username") + "=?",
@@ -82,8 +72,10 @@ final class WebLoginService {
         Account account = matches.isEmpty() ? null : matches.getFirst();
         var keys = failures.keys(account == null ? normalized : account.id().toString(), ip);
         failures.check(keys);
-        boolean correct = passwords.matches(password, account == null ? dummy : account.hash());
-        if (!correct || account == null || !account.active()) {
+        // 无密码和未知账号执行相同的核验、限流和拒绝流程，替代哈希永远不能授权。
+        boolean hasPassword = account != null && account.hash() != null;
+        boolean correct = passwords.matches(password, hasPassword ? account.hash() : dummy);
+        if (!hasPassword || !correct || !account.active()) {
             failures.failed(keys);
             throw new BusinessException(ErrorCode.INVALID_CREDENTIALS);
         }
@@ -95,8 +87,6 @@ final class WebLoginService {
         if (client.entry() != TenantAuthorizationFlow.Entry.BUSINESS && account.change()) {
             if ("PLATFORM_SUPER_ADMIN".equals(account.role())) throw new BusinessException(ErrorCode.FORBIDDEN_ADMIN_SCOPE);
             next = "CHANGE_PASSWORD";
-        } else if (client.entry() == TenantAuthorizationFlow.Entry.TENANT && selection.tenant() == null) {
-            next = "CONFIRM_TENANT";
         }
         var value = new PortalFlowStore.Pending(snapshot.pending().parameters(), account.id(), account.version(),
                 next, selection.tenant(), selection.fallback(), snapshot.pending().expiresAt(), PortalFlowStore.Source.PASSWORD);

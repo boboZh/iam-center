@@ -81,13 +81,45 @@ class PortalContextIT extends WebAuthFixture {
     }
 
     private void assertDeniedAudit(HttpResponse<String> response, java.util.UUID actor, String code) throws Exception {
+        assertDeniedAudit(response, actor, null, code);
+    }
+
+    private void assertDeniedAudit(HttpResponse<String> response, java.util.UUID actor,
+                                   java.util.UUID tenant, String code) throws Exception {
         var requestId = json.readTree(response.body()).get("request_id").asText();
         assertThat(jdbc.queryForMap("""
                 SELECT actor_id,tenant_id,action,target,result,summary FROM iam_audit_log WHERE request_id=?
                 """, requestId))
-                .containsEntry("actor_id", actor).containsEntry("tenant_id", null)
+                .containsEntry("actor_id", actor).containsEntry("tenant_id", tenant)
                 .containsEntry("action", "READ_PORTAL_CONTEXT").containsEntry("target", "iam_account")
                 .containsEntry("result", "FAILURE").containsEntry("summary", code);
+    }
+
+    @Test
+    void tenantDisabledAfterLoginRetainsVerifiedAuditContext() throws Exception {
+        var tenant = tenantAdmin();
+        String session = cookie(login("tenant", username, password));
+        jdbc.update("UPDATE iam_tenant SET status='DISABLED',tenant_version=tenant_version+1 WHERE tenant_id=?", tenant);
+
+        var crossOrigin = context(session, "flow", "same-site");
+        assertThat(crossOrigin.statusCode()).isEqualTo(403);
+        assertDeniedAudit(crossOrigin, null, "ACCESS_DENIED");
+
+        var rejected = context(session, "flow", "same-origin");
+        assertThat(rejected.statusCode()).isEqualTo(403);
+        assertDeniedAudit(rejected, account, tenant, "NO_AVAILABLE_TENANT");
+    }
+
+    @Test
+    void forcedPasswordContextRetainsVerifiedTenantOnRejection() throws Exception {
+        var tenant = tenantAdmin();
+        jdbc.update("UPDATE iam_account SET must_change_password=true WHERE account_id=?", account);
+        String pending = cookie(login("tenant", username, password));
+        jdbc.update("UPDATE iam_tenant SET status='DISABLED',tenant_version=tenant_version+1 WHERE tenant_id=?", tenant);
+
+        var rejected = context(pending, "password", "same-origin");
+        assertThat(rejected.statusCode()).isEqualTo(403);
+        assertDeniedAudit(rejected, account, tenant, "NO_AVAILABLE_TENANT");
     }
 
     @Test
@@ -95,11 +127,11 @@ class PortalContextIT extends WebAuthFixture {
         var session = portal.create(account, 1);
         assertThat(context(session.cookie(), "password", "same-origin").body())
                 .contains("SELF_PASSWORD", "PERSONAL").doesNotContain("authorize", account.toString());
-        tenant("TENANT_ADMIN", 0);
+        tenantAdmin();
         jdbc.update("UPDATE iam_account SET must_change_password=true WHERE account_id=?", account);
-        String pending = cookie(login("tenant", phone, password));
+        String pending = cookie(login("tenant", username, password));
         assertThat(context(pending, "password", "same-origin").body())
-                .contains("CHANGE_PASSWORD", "PERSONAL", "/oauth2/authorize?").doesNotContain(account.toString());
+                .contains("CHANGE_PASSWORD", "TENANT_ADMIN", "/oauth2/authorize?").doesNotContain(account.toString());
         jdbc.update("UPDATE iam_account SET account_token_version=2 WHERE account_id=?", account);
         assertThat(context(pending, "password", "same-origin").statusCode()).isEqualTo(401);
     }

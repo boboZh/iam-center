@@ -62,7 +62,7 @@ class PortalBrowserE2E extends WebAuthFixture {
         var input = new LinkedHashMap<String, Object>();
         input.put("scenario", scenario);
         input.put("params", parameters(entry));
-        input.put("identifier", "forced".equals(scenario) ? "demo_admin" : phone);
+        input.put("identifier", "business".equals(entry) ? phone : username);
         input.put("password", password);
         input.put("replacement", com.iam.identity.AccountPasswordPolicy.TENANT_ADMIN.generate());
         input.put("serverPort", port);
@@ -116,7 +116,7 @@ class PortalBrowserE2E extends WebAuthFixture {
 
     @Test
     void adminEntry() throws Exception {
-        jdbc.update("UPDATE iam_account SET platform_role='PLATFORM_ADMIN' WHERE account_id=?", account);
+        platformAccount("PLATFORM_ADMIN");
         browser("admin-entry", "platform");
         assertThat(jdbc.queryForObject("SELECT count(*) FROM iam_sso_session WHERE account_id=? AND revoked_at IS NULL",
                 Integer.class, account)).isZero();
@@ -124,7 +124,7 @@ class PortalBrowserE2E extends WebAuthFixture {
 
     @Test
     void adminTenantEntry() throws Exception {
-        tenant("TENANT_ADMIN", 0);
+        tenantAdmin();
         jdbc.update("DELETE FROM iam_tenant_subscription WHERE product_id=?", product);
         browser("admin-tenant-entry", "tenant");
         assertThat(jdbc.queryForObject("SELECT account_token_version FROM iam_account WHERE account_id=?", Long.class, account)).isEqualTo(2L);
@@ -132,7 +132,7 @@ class PortalBrowserE2E extends WebAuthFixture {
 
     @Test
     void adminTenants() throws Exception {
-        jdbc.update("UPDATE iam_account SET platform_role='PLATFORM_ADMIN' WHERE account_id=?", account);
+        platformAccount("PLATFORM_ADMIN");
         browser("admin-tenants", "platform");
         assertThat(jdbc.queryForObject("""
                 SELECT count(*) FROM iam_tenant t JOIN iam_account_tenant m USING(tenant_id) JOIN iam_account a USING(account_id)
@@ -143,7 +143,7 @@ class PortalBrowserE2E extends WebAuthFixture {
 
     @Test
     void adminProducts() throws Exception {
-        jdbc.update("UPDATE iam_account SET platform_role='PLATFORM_ADMIN' WHERE account_id=?", account);
+        platformAccount("PLATFORM_ADMIN");
         browser("admin-products", "platform");
         assertThat(jdbc.queryForObject("SELECT product_name FROM iam_product WHERE product_code='QC_STORES' AND status='ACTIVE'",
                 String.class)).isEqualTo("巡店检查");
@@ -151,8 +151,8 @@ class PortalBrowserE2E extends WebAuthFixture {
 
     @Test
     void adminSubscriptions() throws Exception {
-        jdbc.update("UPDATE iam_account SET platform_role='PLATFORM_ADMIN' WHERE account_id=?", account);
-        var tenant = tenant("MEMBER", 0);
+        platformAccount("PLATFORM_ADMIN");
+        var tenant = subscribedTenant();
         jdbc.update("UPDATE iam_tenant SET tenant_name='青禾' WHERE tenant_id=?", tenant);
         jdbc.update("INSERT INTO iam_product(product_code,product_name) VALUES ('A_SUB','订阅专测')");
         browser("admin-subscriptions", "platform");
@@ -165,8 +165,8 @@ class PortalBrowserE2E extends WebAuthFixture {
 
     @Test
     void adminSubscriptionRace() throws Exception {
-        jdbc.update("UPDATE iam_account SET platform_role='PLATFORM_ADMIN' WHERE account_id=?", account);
-        var tenant = tenant("MEMBER", 0);
+        platformAccount("PLATFORM_ADMIN");
+        var tenant = subscribedTenant();
         jdbc.update("UPDATE iam_tenant SET tenant_name='云杉并发' WHERE tenant_id=?", tenant);
         jdbc.update("UPDATE iam_product SET product_name='并发专测' WHERE id=?", product);
         jdbc.update("""
@@ -183,34 +183,38 @@ class PortalBrowserE2E extends WebAuthFixture {
 
     @Test
     void adminAccounts() throws Exception {
-        jdbc.update("UPDATE iam_account SET platform_role='PLATFORM_SUPER_ADMIN' WHERE account_id=?", account);
+        platformAccount("PLATFORM_SUPER_ADMIN");
         var target = jdbc.queryForObject("""
                 INSERT INTO iam_account(display_name,phone,password_hash,account_type)
                 VALUES ('解绑专测','13611114444','test','PERSONAL') RETURNING account_id
                 """, java.util.UUID.class);
         jdbc.update("INSERT INTO iam_external_identity(account_id,provider,app_id,openid) VALUES (?,'WECHAT_MINI','wx-test','admin-ui')", target);
+        jdbc.update("""
+                INSERT INTO iam_account(display_name,phone,password_hash,account_type)
+                VALUES ('账号管理专测','13611115555','test','PERSONAL')
+                """);
         browser("admin-accounts", "platform");
         assertThat(jdbc.queryForObject("SELECT count(*) FROM iam_external_identity WHERE account_id=?", Integer.class, target)).isZero();
         assertThat(jdbc.queryForObject("""
-                SELECT count(*) FROM iam_account WHERE phone='13611115555' AND must_change_password
-                AND status='ACTIVE' AND platform_role='PLATFORM_AUDITOR'
+                SELECT count(*) FROM iam_account WHERE phone='13611115555' AND NOT must_change_password
+                AND status='ACTIVE' AND platform_role IS NULL
                 """, Integer.class)).isOne();
     }
 
     @Test
     void adminMembers() throws Exception {
-        var tenant = tenant("TENANT_ADMIN", 0);
+        var tenant = tenantAdmin();
         browser("admin-members", "tenant");
         assertThat(jdbc.queryForObject("""
                 SELECT membership_version FROM iam_account_tenant m JOIN iam_account a USING(account_id)
                 WHERE tenant_id=? AND phone='13500001111' AND m.status='ACTIVE' AND iam_role='MEMBER'
                 AND removed_at IS NULL AND NOT must_change_password
-                """, Long.class, tenant)).isEqualTo(6L);
+                """, Long.class, tenant)).isEqualTo(5L);
     }
 
     @Test
     void adminClients() throws Exception {
-        jdbc.update("UPDATE iam_account SET platform_role='PLATFORM_ADMIN' WHERE account_id=?", account);
+        platformAccount("PLATFORM_ADMIN");
         jdbc.update("INSERT INTO iam_product(product_code,product_name) VALUES ('FORM','填报专测'),('POS','收银专测')");
         browser("admin-clients", "platform");
         assertThat(jdbc.queryForObject("""
@@ -224,7 +228,7 @@ class PortalBrowserE2E extends WebAuthFixture {
 
     @Test
     void adminKeys() throws Exception {
-        jdbc.update("UPDATE iam_account SET platform_role='PLATFORM_ADMIN' WHERE account_id=?", account);
+        platformAccount("PLATFORM_ADMIN");
         var previous = jdbc.queryForObject("SELECT kid FROM iam_jwk_key WHERE status='ACTIVE'", String.class);
         browser("admin-keys", "platform");
         assertThat(jdbc.queryForObject("SELECT count(*) FROM iam_jwk_key WHERE status='ACTIVE'", Integer.class)).isOne();
@@ -235,7 +239,7 @@ class PortalBrowserE2E extends WebAuthFixture {
 
     @Test
     void adminAudit() throws Exception {
-        jdbc.update("UPDATE iam_account SET platform_role='PLATFORM_AUDITOR' WHERE account_id=?", account);
+        platformAccount("PLATFORM_AUDITOR");
         browser("admin-audit", "platform");
         assertThat(jdbc.queryForObject("""
                 SELECT count(*) FROM iam_audit_log WHERE actor_id=? AND action='AUDIT_LIST' AND result='SUCCESS'
@@ -244,9 +248,9 @@ class PortalBrowserE2E extends WebAuthFixture {
 
     @Test
     void adminOperations() throws Exception {
-        jdbc.update("UPDATE iam_account SET platform_role='PLATFORM_ADMIN' WHERE account_id=?", account);
-        var retry = "iam:tenant:" + tenant("MEMBER", 0);
-        var recover = "iam:tenant:" + tenant("MEMBER", 1);
+        platformAccount("PLATFORM_ADMIN");
+        var retry = "iam:tenant:" + subscribedTenant();
+        var recover = "iam:tenant:" + subscribedTenant();
         jdbc.update("INSERT INTO iam_auth_state_outbox(state_key,retry_count) VALUES (?,12)", retry);
         jdbc.update("""
                 INSERT INTO iam_auth_state_guard(state_key,operation_id,created_at)
@@ -266,7 +270,7 @@ class PortalBrowserE2E extends WebAuthFixture {
 
     @Test
     void adminJourney() throws Exception {
-        jdbc.update("UPDATE iam_account SET platform_role='PLATFORM_ADMIN' WHERE account_id=?", account);
+        platformAccount("PLATFORM_ADMIN");
         browser("admin-journey", "platform");
         assertThat(jdbc.queryForObject("""
                 SELECT count(*) FROM iam_tenant t JOIN iam_account_tenant m USING(tenant_id)
@@ -279,7 +283,7 @@ class PortalBrowserE2E extends WebAuthFixture {
 
     @Test
     void adminBffToPortalLogout() throws Exception {
-        jdbc.update("UPDATE iam_account SET platform_role='PLATFORM_ADMIN' WHERE account_id=?", account);
+        platformAccount("PLATFORM_ADMIN");
         browser("bff-platform", "platform");
         assertThat(jdbc.queryForObject("SELECT count(*) FROM iam_refresh_session WHERE account_id=? AND revoke_reason='LOGOUT'",
                 Integer.class, account)).isOne();
@@ -289,7 +293,7 @@ class PortalBrowserE2E extends WebAuthFixture {
 
     @Test
     void tenantBffLogoutAll() throws Exception {
-        var tenant = tenant("TENANT_ADMIN", 0);
+        var tenant = tenantAdmin();
         browser("bff-tenant", "tenant");
         assertThat(jdbc.queryForObject("""
                 SELECT count(*) FROM iam_refresh_session WHERE account_id=? AND tenant_id=? AND status='REVOKED'
@@ -314,15 +318,14 @@ class PortalBrowserE2E extends WebAuthFixture {
 
     @Test
     void platformLogin() throws Exception {
-        jdbc.update("UPDATE iam_account SET platform_role='PLATFORM_ADMIN' WHERE account_id=?", account);
+        platformAccount("PLATFORM_ADMIN");
         browser("platform", "platform");
     }
 
     @Test
     void forcedChange() throws Exception {
-        tenant("TENANT_ADMIN", 0);
-        jdbc.update("UPDATE iam_account SET account_type='TENANT_ADMIN', phone=NULL, username='demo_admin',"
-                + "must_change_password=true WHERE account_id=?", account);
+        tenantAdmin();
+        jdbc.update("UPDATE iam_account SET must_change_password=true WHERE account_id=?", account);
         browser("forced", "tenant");
         assertThat(jdbc.queryForMap("SELECT account_token_version, must_change_password FROM iam_account WHERE account_id=?", account))
                 .containsEntry("account_token_version", 2L).containsEntry("must_change_password", false);
@@ -338,16 +341,14 @@ class PortalBrowserE2E extends WebAuthFixture {
     }
 
     @Test
-    void adminConfirmation() throws Exception {
-        tenant("TENANT_ADMIN", 0);
-        var selected = tenant("TENANT_ADMIN", 1);
-        tenant("MEMBER", 2);
+    void singleTenantAdminEntersDirectlyAndReusesSso() throws Exception {
+        var selected = tenantAdmin();
         jdbc.update("UPDATE iam_tenant SET tenant_name='南区' WHERE tenant_id=?", selected);
-        browser("confirm", "tenant");
+        browser("single-tenant", "tenant");
         assertThat(jdbc.queryForObject("SELECT count(*) FROM iam_recent_tenant WHERE account_id=?", Integer.class, account)).isZero();
         assertThat(jdbc.queryForObject("SELECT count(*) FROM iam_sso_session WHERE account_id=?", Integer.class, account)).isOne();
         assertThat(jdbc.queryForList("SELECT attributes::jsonb->>'tenant_id' FROM oauth2_authorization WHERE principal_name=?",
-                String.class, phone)).containsExactly(selected.toString(), selected.toString());
+                String.class, username)).containsExactly(selected.toString(), selected.toString());
     }
 
     @Test

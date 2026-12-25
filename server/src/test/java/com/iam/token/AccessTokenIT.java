@@ -174,11 +174,14 @@ class AccessTokenIT extends ContainerIntegrationTest {
         assertThatThrownBy(() -> SasTokens.generate(generator, registered, PRINCIPAL, sid, tenant, scopes))
                 .isInstanceOf(OAuth2AuthenticationException.class);
         jdbc.update("UPDATE iam_account_tenant SET iam_role='TENANT_ADMIN'");
-        var token = SasTokens.generate(generator, registered, PRINCIPAL, sid, tenant, scopes);
+        assertThatThrownBy(() -> SasTokens.generate(generator, registered, PRINCIPAL, sid, tenant, scopes))
+                .isInstanceOf(OAuth2AuthenticationException.class);
+        jdbc.update("UPDATE iam_account SET account_type='TENANT_ADMIN',phone=NULL,username='dedicated' WHERE account_id=?", account);
+        var token = SasTokens.generate(generator, registered, "dedicated", sid, tenant, scopes);
         assertThat(SignedJWT.parse(token.getTokenValue()).getPayload().toJSONObject())
                 .containsEntry("aud", List.of("IAM_ADMIN")).doesNotContainKey("entitlement_version");
         assertThat(verifier.verify(token.getTokenValue(), "IAM_ADMIN").tenant()).isEqualTo(tenant);
-        assertThatThrownBy(() -> SasTokens.generate(generator, registered, PRINCIPAL, sid, tenant, Set.of("openid","platform")))
+        assertThatThrownBy(() -> SasTokens.generate(generator, registered, "dedicated", sid, tenant, Set.of("openid","platform")))
                 .isInstanceOf(OAuth2AuthenticationException.class);
     }
 

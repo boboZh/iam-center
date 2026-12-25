@@ -53,10 +53,8 @@ final class AdminAuditRoute {
         memberRemoval = mvc.pattern(DELETE, members + "/{id}");
         routes = List.of(
                 new Route(mvc.pattern(GET, accounts), "ACCOUNT_LIST", "iam_account"),
-                new Route(mvc.pattern(POST, accounts), "ACCOUNT_CREATE", "iam_account"),
                 new Route(mvc.pattern(PATCH, accounts + "/{id}"), "ACCOUNT_RENAME", "iam_account", "id"),
                 new Route(mvc.pattern(PUT, accounts + "/{id}/status"), "ACCOUNT_STATUS", "iam_account", "id"),
-                new Route(mvc.pattern(PUT, accounts + "/{id}/platform-role"), "ACCOUNT_PLATFORM_ROLE", "iam_account", "id"),
                 new Route(passwordReset, "ACCOUNT_RESET_PASSWORD", "iam_account", "id"),
                 new Route(mvc.pattern(GET, accounts + "/{id}/identities"), "IDENTITY_LIST", "iam_account", "id"),
                 new Route(mvc.pattern(DELETE, accounts + "/{id}/identities/{binding}"),

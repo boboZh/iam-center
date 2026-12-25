@@ -44,7 +44,7 @@ module.exports = async ({page, input, click, label, text, assert}) => {
   await page.goto(admin + '/')
   await page.getByRole('button', {name:/租户管理/}).click()
   const signIn = async password => {
-    await label('用户名或手机号').fill(username)
+    await label('用户名').fill(username)
     await label('密码').fill(password)
     await click('登录')
   }

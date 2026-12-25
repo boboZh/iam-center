@@ -97,11 +97,10 @@ class MemberController {
         JsonNode body = input.body();
         UUID account = AdminInput.id(id);
         audit.execute(user.actor(), tenant, "MEMBER_UPDATE", id, () -> {
-            AdminInput.fields(body, "member_name", "status", "iam_role");
+            AdminInput.fields(body, "member_name", "status");
             var patch = new MemberService.Patch(body.has("member_name"),
                     body.hasNonNull("member_name") ? AdminInput.text(body, "member_name") : null,
-                    body.has("status") ? AdminInput.choice(body, "status", MemberService.Status.class) : null,
-                    body.has("iam_role") ? AdminInput.choice(body, "iam_role", MemberService.Role.class) : null);
+                    body.has("status") ? AdminInput.choice(body, "status", MemberService.Status.class) : null);
             return members.update(actor(user), tenant, account, patch);
         });
     }

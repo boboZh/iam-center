@@ -77,6 +77,15 @@ final class PortalFlowStore {
         }
     }
 
+    /** 升级前个人账号也可能留有管理预会话，不能据此继续管理流程。 */
+    void requireAdminEntry(Pending pending) {
+        var client = flow.request(pending.parameters());
+        if (client.entry() == TenantAuthorizationFlow.Entry.BUSINESS) {
+            throw new BusinessException(ErrorCode.ACCESS_DENIED);
+        }
+        flow.select(pending.account(), pending.version(), client, pending.tenant());
+    }
+
     void rotate(Snapshot old, PortalSession.Created created, Pending pending) {
         if (!Long.valueOf(1).equals(redis.execute(ROTATE, List.of(key(old.cookie()), key(created.cookie())),
                 old.encoded(), encode(pending)))) {

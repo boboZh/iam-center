@@ -150,14 +150,14 @@ class AdminBffIT extends WebAuthFixture {
     }
 
     private void platform() {
-        jdbc.update("UPDATE iam_account SET platform_role='PLATFORM_ADMIN' WHERE account_id=?", account);
+        platformAccount("PLATFORM_ADMIN");
     }
 
     private String callback(Browser browser, String entry) throws Exception {
         URI uri = begin(browser, entry);
         String path = uri.getRawPath() + "?" + uri.getRawQuery();
         var start = get(path, null, null);
-        var signed = post("/api/auth/login", cookie(start), Map.of("identifier", phone, "password", password));
+        var signed = post("/api/auth/login", cookie(start), Map.of("identifier", username, "password", password));
         assertThat(signed.statusCode()).as(signed.body()).isEqualTo(200);
         var result = get(path, null, cookie(signed));
         assertThat(result.statusCode()).isEqualTo(302);
@@ -186,7 +186,7 @@ class AdminBffIT extends WebAuthFixture {
     @ParameterizedTest @ValueSource(strings = {"platform", "tenant"})
     void exchangesRealCodeAndRotatesBrowserSession(String entry) throws Exception {
         if ("platform".equals(entry)) platform();
-        else tenant("TENANT_ADMIN", 0);
+        else tenantAdmin();
         var browser = authenticated(entry);
         String encoded = redis.opsForValue().get(browser.key());
         assertThat(encoded).startsWith("session:").doesNotContain("eyJ", "access", "refresh", account.toString(), browser.cookie());
@@ -328,8 +328,18 @@ class AdminBffIT extends WebAuthFixture {
     }
 
     @Test
+    void sessionViewRejectsLegacyPersonalAccountEvenWhenPlatformRoleRemains() throws Exception {
+        platform();
+        var browser = authenticated("platform");
+        jdbc.update("UPDATE iam_account SET account_type='PERSONAL',phone=? WHERE account_id=?", phone, account);
+        var response = bff("GET", "session", browser, null, null);
+        assertThat(response.statusCode()).isEqualTo(401);
+        assertThat(redis.hasKey(browser.key())).isFalse();
+    }
+
+    @Test
     void proxyRetainsLiveMembershipAndRouteChecks() throws Exception {
-        var tenant = tenant("TENANT_ADMIN", 0);
+        var tenant = tenantAdmin();
         var browser = authenticated("tenant");
         var members = TENANTS + "/" + tenant + "/members";
         for (String path : new String[]{TENANTS, TENANTS + "/" + java.util.UUID.randomUUID() + "/members"}) {
@@ -400,7 +410,7 @@ class AdminBffIT extends WebAuthFixture {
 
     @Test
     void temporaryGuardsDoNotDestroyTheAdminSession() throws Exception {
-        var tenant = tenant("TENANT_ADMIN", 0);
+        var tenant = tenantAdmin();
         var browser = authenticated("tenant");
         for (var key : List.of("iam:account:ver:" + account, "iam:tenant:" + tenant,
                 "iam:membership:" + account + ":" + tenant)) {
@@ -472,7 +482,7 @@ class AdminBffIT extends WebAuthFixture {
 
     @Test
     void tenantRefreshKeepsScopeAndDoesNotRetryAfterRevocation() throws Exception {
-        var tenant = tenant("TENANT_ADMIN", 0);
+        var tenant = tenantAdmin();
         var browser = authenticated("tenant");
         var start = clock.instant();
         var path = TENANTS + "/" + tenant + "/members";
@@ -569,7 +579,7 @@ class AdminBffIT extends WebAuthFixture {
     void validatesGrantAndEntryAgainstActualSasResponses(String entry,
             @Autowired org.springframework.context.ApplicationContext context) throws Exception {
         if ("platform".equals(entry)) platform();
-        else tenant("TENANT_ADMIN", 0);
+        else tenantAdmin();
         var pre = start();
         var path = callback(pre, entry);
         var pending = json.readTree(redis.opsForValue().get(pre.key()).substring(6));

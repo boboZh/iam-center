@@ -32,6 +32,7 @@ final class PortalContextController {
 
     private static final class AuditIdentity {
         UUID actor;
+        UUID tenant;
     }
 
     PortalContextController(PortalFlowStore flows, PortalSession portal, TenantAuthorizationFlow authorization,
@@ -51,7 +52,7 @@ final class PortalContextController {
         } catch (BusinessException rejected) {
             if (rejected.code().status() == HttpStatus.FORBIDDEN) {
                 try {
-                    audit.recordRejection(request, identity.actor, null, "READ_PORTAL_CONTEXT",
+                    audit.recordRejection(request, identity.actor, identity.tenant, "READ_PORTAL_CONTEXT",
                             "iam_account", rejected.code());
                 } catch (RuntimeException unavailable) {
                     org.slf4j.LoggerFactory.getLogger(getClass()).error("Portal context audit unavailable");
@@ -72,7 +73,7 @@ final class PortalContextController {
         if (request.getQueryString() != null) throw new BusinessException(ErrorCode.INVALID_REQUEST);
         String cookie = PortalSession.cookie(request);
         var body = switch (String.valueOf(request.getHeader("X-Portal-Page"))) {
-            case "flow" -> flowContext(request, cookie);
+            case "flow" -> flowContext(request, cookie, identity);
             case "password" -> passwordContext(request, cookie, identity);
             case "logout" -> {
                 portal.readIdentity(cookie);
@@ -84,14 +85,17 @@ final class PortalContextController {
                 .header("X-CSRF-Token", PortalSession.csrf(cookie)).body(body);
     }
 
-    private Map<String, String> flowContext(HttpServletRequest request, String cookie) {
+    private Map<String, String> flowContext(HttpServletRequest request, String cookie, AuditIdentity verified) {
         var pending = flows.read(request, false, portal).pending();
         var client = authorization.request(pending.parameters());
         String entry = client.entry().name();
         if ("LOGIN".equals(pending.next()) && pending.source() == PortalFlowStore.Source.ANONYMOUS) {
             return Map.of("entry", entry, "next", "LOGIN");
         }
-        requireIdentity(pending, cookie);
+        requireIdentity(pending, cookie, verified);
+        if (client.entry() != TenantAuthorizationFlow.Entry.BUSINESS) {
+            authorization.select(pending.account(), pending.version(), client, pending.tenant());
+        }
         if ("CONTINUE".equals(pending.next())) {
             return Map.of("entry", entry, "next", "CONTINUE", "authorize", authorize(pending));
         }
@@ -112,9 +116,8 @@ final class PortalContextController {
             if (missing.code() != ErrorCode.INVALID_CREDENTIALS) throw missing;
         }
         if (pending != null && "CHANGE_PASSWORD".equals(pending.next())) {
-            requireIdentity(pending, cookie);
-            verified.actor = pending.account();
-            authorization.request(pending.parameters());
+            requireIdentity(pending, cookie, verified);
+            flows.requireAdminEntry(pending);
             return Map.of("next", "CHANGE_PASSWORD", "account_type", passwordType(pending.account()),
                     "authorize", authorize(pending));
         }
@@ -133,7 +136,7 @@ final class PortalContextController {
         return type;
     }
 
-    private void requireIdentity(PortalFlowStore.Pending pending, String cookie) {
+    private void requireIdentity(PortalFlowStore.Pending pending, String cookie, AuditIdentity verified) {
         if (pending.account() == null || pending.version() == null || pending.source() == PortalFlowStore.Source.ANONYMOUS) {
             throw new BusinessException(ErrorCode.INVALID_CREDENTIALS);
         }
@@ -146,6 +149,9 @@ final class PortalContextController {
         } else {
             portal.requireLiveAccount(pending.account(), pending.version());
         }
+        // 仅在身份校验通过后保留服务端预会话中的上下文，供后续授权拒绝审计使用。
+        verified.actor = pending.account();
+        verified.tenant = pending.tenant();
     }
 
     // 仅恢复 SAS 原请求。回调地址仍由 SAS 校验，页面不能指定跳转目标。

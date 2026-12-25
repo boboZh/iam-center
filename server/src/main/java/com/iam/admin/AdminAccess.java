@@ -29,7 +29,7 @@ class AdminAccess {
         }
     }
 
-    enum Scope { PLATFORM, SUPER, AUDIT, MEMBERS }
+    enum Scope { PLATFORM, AUDIT, MEMBERS }
 
     Identity verifyToken(String authorization) {
         if (authorization == null || !authorization.startsWith("Bearer ")) {
@@ -48,7 +48,9 @@ class AdminAccess {
             throw new BusinessException(ErrorCode.FORBIDDEN_ADMIN_SCOPE);
         }
         var sessions = jdbc.query("""
-                    SELECT a.platform_role, m.iam_role, t.status AS tenant_status, m.status AS member_status,
+                    SELECT a.account_type, a.platform_role, m.iam_role,
+                           EXISTS (SELECT FROM iam_account_tenant other WHERE other.account_id=a.account_id
+                                   AND other.tenant_id<>s.tenant_id) AS other_tenant, t.status AS tenant_status, m.status AS member_status,
                            t.tenant_version=? AND s.tenant_version=t.tenant_version AS current_tenant,
                            m.membership_version=? AND s.membership_version=m.membership_version AS current_member,
                            EXISTS (SELECT FROM iam_auth_state_guard
@@ -91,11 +93,13 @@ class AdminAccess {
                         if (!row.getBoolean("current_member")) {
                             throw new BusinessException(ErrorCode.MEMBERSHIP_VERSION_MISMATCH);
                         }
-                        return "TENANT_ADMIN".equals(row.getString("iam_role"));
+                        return !row.getBoolean("other_tenant") && "TENANT_ADMIN".equals(row.getString("account_type"))
+                                && "TENANT_ADMIN".equals(row.getString("iam_role"));
                     }
+                    if (!"PLATFORM".equals(row.getString("account_type"))) return false;
                     String role = row.getString("platform_role");
                     return "PLATFORM_SUPER_ADMIN".equals(role)
-                            || scope != Scope.SUPER && "PLATFORM_ADMIN".equals(role)
+                            || "PLATFORM_ADMIN".equals(role)
                             || scope == Scope.AUDIT && "PLATFORM_AUDITOR".equals(role);
                 }, identity.tenantVersion(), identity.membershipVersion(), identity.version(),
                 identity.sid(), identity.actor(), identity.tenant());

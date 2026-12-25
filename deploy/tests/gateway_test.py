@@ -66,7 +66,8 @@ with tempfile.TemporaryDirectory() as directory, http.server.HTTPServer(("127.0.
         check(auth, "/login", "portal 200")
         check(auth, "/invite", "portal 200")
         check(admin, "/accounts", "admin 200")
-        for path in ("/oauth2/authorize", "/.well-known/jwks.json", "/api/auth/login", "/api/iam/me",
+        for path in ("/oauth2/authorize", "/.well-known/openid-configuration", "/.well-known/jwks.json",
+                     "/api/auth/login", "/api/iam/me",
                      "/api/invitations/preview", "/api/invitations/accept"):
             check(auth, path, f"{auth}:8443 https {path} 200")
             check(admin, path, "404")
@@ -77,6 +78,8 @@ with tempfile.TemporaryDirectory() as directory, http.server.HTTPServer(("127.0.
         check(auth, callback, "404")
         for host in (auth, admin):
             for path in ("/internal/iam/auth-state", "/api/admin/keys", "/actuator/metrics",
+                         "/internal/iam/tenants/test/members", "/internal/iam/tenants/test/members/batch",
+                         "/internal/iam/tenants/test/members/active-batch",
                          "/internal/iam/tenants/test/members/test/invitation-grant"):
                 check(host, path, "404")
     finally:

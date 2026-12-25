@@ -2,10 +2,21 @@
 set -eu
 cd "$(dirname "$0")/../.."
 tmp=$(mktemp -d /tmp/iam-acl.XXXXXX)
-trap 'kill "$pid" 2>/dev/null || true; wait "$pid" || true; rm -rf "$tmp"' EXIT
+trap 'if [ -n "${pid:-}" ]; then kill "$pid" 2>/dev/null || true; wait "$pid" || true; fi; rm -rf "$tmp"' EXIT
+# 用实际渲染器生成 ACL，Docker 替身保证不会碰到已有容器。
+mkdir -p "$tmp/deploy/redis" "$tmp/bin"
+cp deploy/up.sh "$tmp/deploy/"
+cp deploy/redis/users.acl.template "$tmp/deploy/redis/"
+cd "$tmp"
+printf '#!/bin/sh\nexit 0\n' > bin/docker
+chmod +x bin/docker
 password=$(openssl rand -hex 32)
-hash=$(printf %s "$password" | openssl dgst -sha256 -binary | od -An -v -tx1 | tr -d ' \n')
-sed "s/__IAM_HASH__/$hash/;s/__FORM_HASH__/$hash/" deploy/redis/users.acl.template > "$tmp/users.acl"
+store_password=$(openssl rand -hex 32)
+iam_password=$(openssl rand -hex 32)
+printf 'REDIS_PASSWORD=%s\nFORM_AUTH_READER_PASSWORD=%s\nIAM_AUTH_READER_STORE_DEMO_PASSWORD=%s\n' \
+    "$iam_password" "$password" "$store_password" > .env
+PATH="$tmp/bin:$PATH" sh deploy/up.sh
+cp deploy/redis/users.acl users.acl
 redis-server --port 0 --unixsocket "$tmp/socket" --dir "$tmp" --aclfile "$tmp/users.acl" --save "" > "$tmp/log" &
 pid=$!
 for attempt in $(seq 1 50); do
@@ -22,7 +33,7 @@ denied() {
 }
 set -- iam:account:ver:1 iam:tenant:2 iam:membership:1:2 iam:entitlement:2:FORM iam:session:state:3
 for key do
-    redis-cli -s "$tmp/socket" --user iam SET "$key" ok | grep -qx OK
+    REDISCLI_AUTH="$iam_password" redis-cli -s "$tmp/socket" --user iam SET "$key" ok | grep -qx OK
     reader GET "$key" | grep -qx ok
 done
 [ "$(reader MGET "$@" | grep -cx ok)" = 5 ]
@@ -33,3 +44,14 @@ denied EVAL 'return 1' 0
 denied CONFIG GET dir
 denied ACL WHOAMI
 denied KEYS '*'
+
+REDISCLI_AUTH="$iam_password" redis-cli -s "$tmp/socket" --user iam SET iam:entitlement:2:STORE_DEMO ok | grep -qx OK
+denied GET iam:entitlement:2:STORE_DEMO
+store_reader() {
+    REDISCLI_AUTH="$store_password" redis-cli -s "$tmp/socket" --user store_demo_auth_reader --raw "$@"
+}
+store_reader GET iam:entitlement:2:FORM | grep -q '^NOPERM'
+store_reader MGET iam:account:ver:1 iam:tenant:2 iam:membership:1:2 iam:entitlement:2:STORE_DEMO iam:session:state:3 |
+    grep -cx ok | grep -qx 5
+store_reader GET iam:portal:handoff:1 | grep -q '^NOPERM'
+store_reader SET iam:entitlement:2:STORE_DEMO bad | grep -q '^NOPERM'

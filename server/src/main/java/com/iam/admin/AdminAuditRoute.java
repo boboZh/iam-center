@@ -76,7 +76,6 @@ final class AdminAuditRoute {
                 new Route(mvc.pattern(PATCH, tenants + "/{tenant}"), "TENANT_RENAME", "iam_tenant", "tenant"),
                 new Route(mvc.pattern(PUT, tenants + "/{tenant}/status"), "TENANT_STATUS", "iam_tenant", "tenant"),
                 new Route(mvc.pattern(GET, members), "MEMBER_LIST", "iam_account_tenant"),
-                new Route(mvc.pattern(POST, members), "MEMBER_ADD", "iam_account_tenant"),
                 new Route(mvc.pattern(PATCH, members + "/{id}"), "MEMBER_UPDATE", "iam_account_tenant", "id"),
                 new Route(memberRemoval, "MEMBER_REMOVE", "iam_account_tenant", "id"),
 

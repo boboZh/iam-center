@@ -63,12 +63,16 @@ public class AccountAccessService {
         }
         // 在保护和行锁之外完成 bcrypt，持锁后复核策略和权限。
         AuthorizationReadFailure.check(() -> requirePlatformOperator(operator.accountId()));
-        AccountPasswordPolicy policy = jdbc.query("SELECT account_type FROM iam_account WHERE account_id=?",
-                (row, index) -> AccountPasswordPolicy.valueOf(row.getString(1)), id).stream().findFirst()
+        AccountPasswordPolicy policy = AuthorizationReadFailure.read(() -> jdbc.query(
+                "SELECT account_type FROM iam_account WHERE account_id=?",
+                (row, index) -> AccountPasswordPolicy.valueOf(row.getString(1)), id))
+                .stream().findFirst()
                 .orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND));
+        if (policy == AccountPasswordPolicy.PERSONAL) {
+            throw new BusinessException(ErrorCode.FORBIDDEN_ADMIN_SCOPE);
+        }
         String password = policy.generate();
         String hash = encoder.encode(policy, password);
-        boolean mustChange = policy != AccountPasswordPolicy.PERSONAL;
         var publication = states.change(id, () -> {
             lockOperator(operator, id);
             Target target = AuthorizationReadFailure.read(() -> lockTarget(id));
@@ -79,11 +83,11 @@ public class AccountAccessService {
         }, () -> {
             jdbc.update("""
                     UPDATE iam_account SET password_hash=?, account_token_version=account_token_version+1,
-                        must_change_password=?, updated_at=now() WHERE account_id=?
-                    """, hash, mustChange, id);
+                        must_change_password=true, updated_at=now() WHERE account_id=?
+                    """, hash, id);
             return revokeSessions(id, Revocation.PASSWORD_RESET);
         });
-        return new PasswordReset(password, mustChange, publication);
+        return new PasswordReset(password, true, publication);
     }
 
     private AccountStatePublisher.Result change(UUID id, Status status, Operator operator) {

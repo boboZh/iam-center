@@ -31,6 +31,29 @@ class MemberResponses(unittest.TestCase):
         members = "/internal/iam/tenants/{tenant_id}/members"
         cls.search = response_validator(spec, members, "get")
         cls.batch = response_validator(spec, members + "/batch", "post")
+        active = members + "/active-batch"
+        cls.operation = spec["paths"][active]["post"]
+        cls.eligibility = response_validator(spec, active, "post")
+
+    def test_eligibility_requires_exact_distinct_ids_and_service_identity(self):
+        self.assertEqual(self.operation["security"], [{"Service": []}])
+        self.assertIn("503", self.operation["responses"])
+        request = Draft202012Validator(self.operation["requestBody"]["content"]["application/json"]["schema"])
+        ids = [f"aaaa0000-0000-4000-8000-{i:012d}" for i in range(201)]
+        request.validate({"account_ids": ids[:1]})
+        request.validate({"account_ids": ids[:200]})
+        for invalid in ([], ids, ids[:1] * 2, ["bad"], [ids[0].upper()]):
+            self.assertFalse(request.is_valid({"account_ids": invalid}))
+        self.assertFalse(request.is_valid({"account_ids": ids[:1], "product_code": "FORM"}))
+
+    def test_eligibility_only_returns_id_and_name(self):
+        person = member("ACTIVE")
+        item = {key: person[key] for key in ("account_id", "display_name")}
+        self.eligibility.validate({"items": []})
+        self.eligibility.validate({"items": [item]})
+        for invalid in ([item], {}, {"items": [person]}, {"items": [item, item]},
+                        {"items": [{"account_id": item["account_id"]}]}, {"items": [], "total": 0}):
+            self.assertFalse(self.eligibility.is_valid(invalid))
 
     def test_search_only_accepts_active_members(self):
         page = {"page": 1, "size": 20, "total": 1, "items": [member("ACTIVE")]}

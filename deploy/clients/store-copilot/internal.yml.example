@@ -1,0 +1,18 @@
+# 合并到内网 IAM 实例。保持与公共实例共用的数据库、Redis、签名及 issuer 配置。
+server:
+  forward-headers-strategy: none
+  ssl:
+    enabled: true
+    client-auth: want
+    certificate: file:/run/iam/server.crt
+    certificate-private-key: file:/run/iam/server.key
+    trust-certificate: file:/run/iam/service-ca.crt
+iam:
+  internal:
+    services:
+      - service-id: store-copilot
+        product-code: ${IAM_PRODUCT_CODE}
+        certificate-sha256: ${STORE_CERT_SHA256}
+        sources: ["${STORE_SOURCE_CIDR}"]
+    auth-state-per-minute: 120
+    members-per-minute: 120

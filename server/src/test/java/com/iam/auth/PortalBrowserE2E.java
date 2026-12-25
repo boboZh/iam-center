@@ -278,12 +278,17 @@ class PortalBrowserE2E extends WebAuthFixture {
     @Test
     void adminMembers() throws Exception {
         var tenant = tenantAdmin();
+        jdbc.update("INSERT INTO iam_account(phone,display_name,account_type) VALUES ('13500001111','成员专测','PERSONAL')");
+        jdbc.update("""
+                INSERT INTO iam_account_tenant(tenant_id,account_id,member_name)
+                SELECT ?,account_id,'成员专测' FROM iam_account WHERE phone='13500001111'
+                """, tenant);
         browser("admin-members", "tenant");
         assertThat(jdbc.queryForObject("""
                 SELECT membership_version FROM iam_account_tenant m JOIN iam_account a USING(account_id)
-                WHERE tenant_id=? AND phone='13500001111' AND m.status='ACTIVE' AND iam_role='MEMBER'
-                AND removed_at IS NULL AND NOT must_change_password
-                """, Long.class, tenant)).isEqualTo(5L);
+                WHERE tenant_id=? AND phone='13500001111' AND m.status='REMOVED' AND iam_role='MEMBER'
+                AND removed_at IS NOT NULL AND password_hash IS NULL
+                """, Long.class, tenant)).isEqualTo(4L);
     }
 
     @Test
@@ -350,9 +355,13 @@ class PortalBrowserE2E extends WebAuthFixture {
                 SELECT count(*) FROM iam_tenant t JOIN iam_account_tenant m USING(tenant_id)
                 JOIN iam_account a USING(account_id)
                 WHERE t.tenant_code='journey' AND m.removed_at IS NULL
-                AND ((a.username='journey_admin' AND NOT a.must_change_password AND m.iam_role='TENANT_ADMIN')
-                     OR (a.phone='13522223333' AND m.iam_role='MEMBER'))
-                """, Integer.class)).isEqualTo(2);
+                AND a.username='journey_admin' AND NOT a.must_change_password AND m.iam_role='TENANT_ADMIN'
+                """, Integer.class)).isOne();
+        assertThat(jdbc.queryForObject("""
+                SELECT count(*) FROM iam_tenant_invitation i JOIN iam_tenant t USING(tenant_id)
+                WHERE t.tenant_code='journey' AND i.status='PENDING'
+                  AND NOT EXISTS (SELECT FROM iam_account a WHERE a.phone=i.phone)
+                """, Integer.class)).isEqualTo(4);
     }
 
     @Test

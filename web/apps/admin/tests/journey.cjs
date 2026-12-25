@@ -61,20 +61,24 @@ module.exports = async ({page, input, click, label, text, assert}) => {
   await page.locator('.profile').getByText('联调租户').waitFor()
   assert.equal(await page.locator('nav a[href^="/platform"]').count(),0)
   await page.getByRole('navigation').getByText('成员管理').click()
-  await click('添加成员')
-  await label('手机号').fill('13522223333')
-  await submit('添加成员')
-  assert.equal(await label('登录账号').inputValue(),'13522223333')
+  const invite = async phone => {
+    await click('邀请成员')
+    await label('手机号').fill(phone)
+    await submit('生成邀请链接')
+    await label('邀请文案').waitFor()
+    assert.equal(await label('初始密码').count(),0)
+  }
+  await invite('13522223333')
   await click('关闭')
   await text('135****3333')
   assert.equal(await page.locator('table').getByText('13522223333').count(),0)
+  await click('企业成员')
+  await text('唯一管理员')
+  assert.equal(await page.locator('table').getByText('135****3333').count(),0)
 
   // 用受控响应区分退出结果未知与会话已失效，保留真实会话供下一个场景使用。
   for (const status of [503, 401]) {
-    await click('添加成员')
-    await label('手机号').fill(status === 503 ? '13522225555' : '13522226666')
-    await submit('添加成员')
-    await label('初始密码').waitFor()
+    await invite(status === 503 ? '13522225555' : '13522226666')
     const tab = await page.context().newPage()
     await tab.goto(admin + '/tenant/members')
     await tab.locator('table').waitFor()
@@ -92,25 +96,22 @@ module.exports = async ({page, input, click, label, text, assert}) => {
       await tab.getByText('登录已失效，请重新加载后登录。').waitFor()
       await text('登录已失效，请重新加载后登录。')
     }
-    assert.equal(await label('初始密码').count(),0)
-    assert.equal(await page.getByText('一键复制账号及密码').count(),0)
+    assert.equal(await label('邀请文案').count(),0)
+    assert.equal(await page.getByText('复制链接').count(),0)
     await tab.close()
     await click('重新加载')
     await page.locator('table').waitFor()
   }
 
-  // 保持凭证弹窗打开，从另一页退出。无需发起任何列表请求即应卸载凭证。
-  await click('添加成员')
-  await label('手机号').fill('13522224444')
-  await submit('添加成员')
-  await label('初始密码').waitFor()
+  // 邀请链接只能在当前管理会话内展示，跨页退出后立即卸载。
+  await invite('13522224444')
   const exitTab = await page.context().newPage()
   await exitTab.goto(admin + '/tenant')
   await exitTab.locator('.identity').click()
   await exitTab.getByRole('button', {name:'退出全部设备'}).click()
   await exitTab.getByText('已退出全部设备').waitFor()
   await text('登录已失效，请重新加载后登录。')
-  assert.equal(await label('初始密码').count(),0)
-  assert.equal(await page.getByText('一键复制账号及密码').count(),0)
+  assert.equal(await label('邀请文案').count(),0)
+  assert.equal(await page.getByText('复制链接').count(),0)
   await exitTab.close()
 }

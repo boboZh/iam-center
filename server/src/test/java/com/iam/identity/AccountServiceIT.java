@@ -227,9 +227,9 @@ class AccountServiceIT extends ContainerIntegrationTest {
     }
 
     @Test
-    void resetMemberReplacesPasswordRevokesAllSessionsAndKeepsWechat() {
+    void resetDedicatedAdminReplacesPasswordRevokesAllSessionsAndKeepsWechat() {
         var actor = platformOperator("13900000001");
-        UUID id = personal("13900000002", "普通成员");
+        UUID id = dedicatedAdmin();
         UUID business = session(id, tenant(id));
         UUID admin = session(id, null);
         UUID other = actor.sessionId();
@@ -243,9 +243,9 @@ class AccountServiceIT extends ContainerIntegrationTest {
                 """, id);
         var reset = access.resetPassword(actor, id);
         assertThat(reset.publication()).isEqualTo(AccountStatePublisher.Result.COMMITTED_PENDING_PUBLICATION);
-        assertThat(reset.mustChangePassword()).isFalse();
+        assertThat(reset.mustChangePassword()).isTrue();
         assertThat(reset.toString()).doesNotContain(reset.initialPassword());
-        assertThat(accounts.get(id).mustChangePassword()).isFalse();
+        assertThat(accounts.get(id).mustChangePassword()).isTrue();
         assertThat(accounts.identities(id)).hasSize(1);
         assertThat(version(id)).isEqualTo(2);
         String hash = jdbc.queryForObject("SELECT password_hash FROM iam_account WHERE account_id=?", String.class, id);
@@ -265,22 +265,21 @@ class AccountServiceIT extends ContainerIntegrationTest {
     }
 
     @Test
-    void resetIgnoresHistoricalPersonalRolesAndGeneratesFreshCredentials() {
+    void personalResetDeniedEvenWithHistoricalRoles() {
         var actor = platformOperator("13900000003");
         UUID id = personal("13900000004", "兼任管理员");
         tenant(id);
         jdbc.update("UPDATE iam_account_tenant SET iam_role='TENANT_ADMIN' WHERE account_id=?", id);
         jdbc.update("UPDATE iam_account SET platform_role='PLATFORM_ADMIN' WHERE account_id=?", id);
         UUID sid = session(id, null);
-        var first = access.resetPassword(actor, id);
-        assertThat(first.mustChangePassword()).isFalse();
-        assertThat(accounts.get(id).mustChangePassword()).isFalse();
-        assertRevoked(sid);
-        jdbc.update("UPDATE iam_account_tenant SET status='REMOVED', removed_at=now() WHERE account_id=?", id);
-        var second = access.resetPassword(actor, id);
-        assertThat(second.mustChangePassword()).isFalse();
-        assertThat(second.initialPassword()).isNotEqualTo(first.initialPassword());
-        assertThat(version(id)).isEqualTo(3);
+        assertThatThrownBy(() -> access.resetPassword(actor, id)).hasMessage("FORBIDDEN_ADMIN_SCOPE");
+        jdbc.update("UPDATE iam_account SET password_hash=NULL WHERE account_id=?", id);
+        assertThatThrownBy(() -> access.resetPassword(actor, id)).hasMessage("FORBIDDEN_ADMIN_SCOPE");
+        assertThat(jdbc.queryForObject("SELECT password_hash FROM iam_account WHERE account_id=?", String.class, id))
+                .isNull();
+        assertThat(version(id)).isOne();
+        assertThat(jdbc.queryForObject("SELECT status FROM iam_refresh_session WHERE session_id=?",
+                String.class, sid)).isEqualTo("ACTIVE");
     }
 
     @Test
@@ -312,8 +311,9 @@ class AccountServiceIT extends ContainerIntegrationTest {
         jdbc.update("UPDATE iam_account SET platform_role='PLATFORM_AUDITOR' WHERE account_id=?", id);
         assertThatThrownBy(() -> access.resetPassword(member, actor.accountId())).hasMessage("FORBIDDEN_ADMIN_SCOPE");
         assertThatThrownBy(() -> access.resetPassword(actor, UUID.randomUUID())).hasMessage("NOT_FOUND");
-        jdbc.update("UPDATE iam_account SET account_token_version=9007199254740991 WHERE account_id=?", id);
-        assertThatThrownBy(() -> access.resetPassword(actor, id)).hasMessage("RESOURCE_CONFLICT");
+        UUID exhausted = dedicatedAdmin();
+        jdbc.update("UPDATE iam_account SET account_token_version=9007199254740991 WHERE account_id=?", exhausted);
+        assertThatThrownBy(() -> access.resetPassword(actor, exhausted)).hasMessage("RESOURCE_CONFLICT");
         assertThat(version(actor.accountId())).isOne();
         assertThat(jdbc.queryForObject("SELECT count(*) FROM iam_auth_state_guard", Long.class)).isZero();
     }

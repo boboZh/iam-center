@@ -28,7 +28,7 @@ public final class BusinessException extends RuntimeException {
     }
 
     public static BusinessException unmatchedPhone() {
-        return new BusinessException(ErrorCode.ACCESS_DENIED, null, null, "未匹配到个人账号，请联系租户管理员添加成员");
+        return new BusinessException(ErrorCode.ACCESS_DENIED, null, null, "未匹配到个人账号，请联系租户管理员邀请您加入企业");
     }
 
     String displayMessage() {

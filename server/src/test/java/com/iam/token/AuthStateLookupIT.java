@@ -83,6 +83,22 @@ class AuthStateLookupIT extends SessionFixture {
     }
 
     @Test
+    void singleMissingKeyReturnsOneCompleteSnapshotOverMutualTls() throws Exception {
+        var initial = post(tls.service, body);
+        assertThat(initial.statusCode()).isEqualTo(200);
+        var expected = json.readTree(initial.body());
+        assertThat(expected.at("/entitlement/startsAt").isIntegralNumber()).isTrue();
+        for (var key : context.keys().entrySet()) {
+            assertThat(redis.delete(key.getValue())).isTrue();
+            assertThat(redis.countExistingKeys(context.keys().values())).isEqualTo(4);
+            var response = post(tls.service, body);
+            assertThat(response.statusCode()).isEqualTo(200);
+            assertThat(json.readTree(response.body())).isEqualTo(expected);
+            assertThat(json.readTree(redis.opsForValue().get(key.getValue()))).isEqualTo(expected.get(key.getKey()));
+        }
+    }
+
+    @Test
     void restoresAllFiveWithTtlAndOriginalTimeWindow() throws Exception {
         jdbc.update("UPDATE iam_tenant_subscription SET starts_at=now()+interval '1 day' WHERE tenant_id=?", tenant);
         var response = post(tls.service, body);

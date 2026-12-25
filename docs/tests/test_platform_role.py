@@ -18,7 +18,6 @@ class PlatformRole(unittest.TestCase):
         scope = tenants + "/{tenant_id}"
         requests = [
             (tenants, "post", {"tenant_name": "门店", "tenant_code": "shop"}),
-            (scope + "/members", "post", {"phone": "13800000000"}),
             (scope + "/members/{account_id}", "patch", {"member_name": "员工"}),
             (scope + "/invitations", "post", {"phone": "13800000000"}),
             ("/api/invitations/accept", "post", {"invitation_token": "example", "confirm": True}),

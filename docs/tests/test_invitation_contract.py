@@ -35,7 +35,14 @@ class InvitationContract(unittest.TestCase):
                     self.assertEqual(op["security"], [security])
                     self.assertTrue({"400", "401", "403", "429", "503"} <= op["responses"].keys())
         self.assertEqual(count, 10)
-        self.assertTrue(self.paths[self.admin.replace("invitations", "members")]["post"]["deprecated"])
+        self.assertEqual(set(self.paths[self.admin.replace("invitations", "members")]), {"get"})
+
+    def test_reset_only_issues_admin_credentials(self):
+        reset = self.paths["/api/admin/accounts/{account_id}/reset-password"]["post"]
+        response = reset["responses"]["200"]["content"]["application/json"]
+        validator = Draft202012Validator(response["schema"])
+        validator.validate(response["examples"]["administrator"]["value"])
+        self.assertFalse(validator.is_valid({"initial_password": "example", "must_change_password": False}))
 
     def test_preview_and_confirmation(self):
         schema = self.paths["/api/invitations/preview"]["post"]["responses"]["200"]["content"]["application/json"]["schema"]

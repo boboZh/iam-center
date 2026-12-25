@@ -153,10 +153,7 @@ class InternalMemberController {
     @PostMapping(value = "/batch", consumes = MediaType.APPLICATION_JSON_VALUE)
     List<Member> batch(@AuthenticationPrincipal Scope scope, @RequestHeader(HttpHeaders.CONTENT_TYPE) MediaType type,
                        InputStream body) {
-        if (!InternalJson.supportsUtf8(type)) {
-            throw invalid();
-        }
-        var ids = accountIds(body);
+        var ids = accountIds(type, body);
         // 保留本租户原成员关系的状态和称呼，不按当前账号可用性过滤历史责任人。
         return access.read(scope, () -> jdbc.query("""
                 SELECT account_id, coalesce(nullif(member_name,''),display_name) AS name, phone, m.status
@@ -165,8 +162,40 @@ class InternalMemberController {
                 """, InternalMemberController::member, scope.tenant(), new SqlArrayValue("uuid", ids.toArray())));
     }
 
+    record ActiveMember(UUID account_id, String display_name) {}
+    record ActiveMembers(List<ActiveMember> items) {}
+
+    @PostMapping(value = "/active-batch", consumes = MediaType.APPLICATION_JSON_VALUE)
+    ActiveMembers activeBatch(@AuthenticationPrincipal Scope scope, @RequestHeader(HttpHeaders.CONTENT_TYPE) MediaType type,
+                              InputStream body, HttpServletRequest request, HttpServletResponse response) {
+        if (request.getQueryString() != null) throw invalid();
+        var ids = accountIds(type, body);
+        response.setHeader(HttpHeaders.CACHE_CONTROL, "no-store");
+        String sql = """
+                SELECT a.account_id, coalesce(nullif(m.member_name,''),a.display_name) AS name,
+                       (a.status='ACTIVE' AND m.status='ACTIVE' AND m.removed_at IS NULL) AS active,
+                       EXISTS (SELECT FROM iam_auth_state_guard WHERE state_key IN (
+                           'iam:account:ver:' || a.account_id::text,
+                           'iam:membership:' || a.account_id::text || ':' || m.tenant_id::text)) AS guarded
+                FROM iam_account a JOIN iam_account_tenant m USING (account_id)
+                WHERE m.tenant_id=? AND m.account_id=ANY(?::uuid[]) AND a.account_type='PERSONAL'
+                """;
+        return access.readEligibility(scope, () -> {
+            var items = new ArrayList<ActiveMember>();
+            jdbc.query(sql, row -> {
+                // 先检查保护，再过滤无效成员，避免把变更中的账号当成已明确停用。
+                if (row.getBoolean("guarded")) throw new BusinessException(ErrorCode.AUTH_STATE_UNAVAILABLE);
+                if (row.getBoolean("active")) {
+                    items.add(new ActiveMember(row.getObject("account_id", UUID.class), row.getString("name")));
+                }
+            }, scope.tenant(), new SqlArrayValue("uuid", ids.toArray()));
+            return new ActiveMembers(items);
+        });
+    }
+
     // 流式读取唯一允许的字段，遇到第 201 个元素立即拒绝，不构造无界列表。
-    private static Set<UUID> accountIds(InputStream body) {
+    private static Set<UUID> accountIds(MediaType type, InputStream body) {
+        if (!InternalJson.supportsUtf8(type)) throw invalid();
         try (var input = JSON.createParser(InternalJson.utf8Body(body))) {
             if (input.nextToken() != JsonToken.START_OBJECT || !"account_ids".equals(input.nextFieldName())
                     || input.nextToken() != JsonToken.START_ARRAY) {

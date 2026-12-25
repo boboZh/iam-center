@@ -159,7 +159,7 @@ Redis 以 Cookie 摘要定位会话，AT 和 RT 加密保存，存活时间受 R
 
 管理站点只读展示预置的 `iam-admin-web`。管理 BFF 在转发前拒绝对它的配置替换和密钥轮换，返回 403 `FORBIDDEN_ADMIN_SCOPE` 并记录拒绝审计。该客户端的回调地址和密钥由部署运维人员维护，变更时需同步注册信息与各实例的部署配置。业务客户端仍可按权限通过管理站点维护。
 
-在 `web` 目录依次执行 `npm run build` 和 `npm run build:invitation` 构建 Portal、公共管理平台及邀请验收版本，配置好 Docker、Nginx、OpenSSL、Chrome 和 Node 可加载的 Playwright 后，在 `server` 目录执行 `mvn -Pintegration -Dit.test=AdminBffIT,PortalBrowserE2E verify`。管理页面用例在 Chrome 访问真实双域站点，通过同源 BFF 完成登录、业务操作和退出，数据写入隔离的 PostgreSQL 和 Redis。单独验证 BFF 的浏览器用例保留空白管理域文档以隔离页面逻辑。
+在 `web` 目录执行 `npm run build` 构建 Portal 和公共管理平台，配置好 Docker、Nginx、OpenSSL、Chrome 和 Node 可加载的 Playwright 后，在 `server` 目录执行 `mvn -Pintegration -Dit.test=AdminBffIT,PortalBrowserE2E verify`。管理页面用例在 Chrome 访问真实双域站点，通过同源 BFF 完成登录、业务操作和退出，数据写入隔离的 PostgreSQL 和 Redis。单独验证 BFF 的浏览器用例保留空白管理域文档以隔离页面逻辑。
 
 ## 公共管理端 API
 
@@ -211,7 +211,7 @@ V3 的 `must_change_password=true` 表示等待数据库换密。此时禁止签
 - 平台不提供独立建号接口。引导完成后，新增运维账号由数据库维护，使用独立用户名、独立密码哈希、`account_type=PLATFORM`、`platform_role=PLATFORM_SUPER_ADMIN`，手机号留空。超管须在数据库完成换密并清除强制改密标记后登录。账号列表按显示名、用户名、完整手机号或手机号后四位检索，手机号字段脱敏。微信绑定摘要不含 openid、unionid，解绑同时匹配账号和绑定 ID。
 - `AccountAccessService` 由管理端在完成会话鉴权后调用。全局停用前检查租户有效管理员，停用撤销所有刷新会话与 Web SSO，重新启用保留停用时的版本，不会恢复旧会话。
 - 平台核验目标身份后，管理端使用已认证操作者 ID 调用 `AccountAccessService.resetPassword`。服务在保护前和写入前复核操作者为有效的平台管理员或超级管理员。禁止重置超级管理员和本人账号。本人改密走阶段 3.3。
-- 重置按目标账号类型独立生成密码，提交后仅一次返回。对外只映射 `initial_password` 和 `must_change_password`，不得缓存或记录明文。允许平台重置的专用管理账号须在 Web 改密。个人账号清除待改密标记，历史角色不影响判定。重置递增账号版本，撤销全部刷新会话、刷新令牌及 Web SSO，保留微信绑定。
+- 重置按目标账号类型独立生成密码，提交后仅一次返回。对外只映射 `initial_password` 和 `must_change_password`，不得缓存或记录明文。允许平台重置的专用管理账号须在 Web 改密。个人账号一律拒绝平台重置，密码由本人设置或找回，历史角色不影响判定。重置递增账号版本，撤销全部刷新会话、刷新令牌及 Web SSO，保留微信绑定。
 - 密码重置和账号状态变更由 `GuardedAccountPublisher` 接入保护与补偿流程。返回 `COMMITTED_PENDING_PUBLICATION` 表示数据库已提交，等待 Outbox 补发，调用方不能重做业务写入。撤销单个会话时尝试即时发布。一次撤销多个会话时，账号版本和会话撤销在同一事务中提交，账号状态仍尝试即时发布，会话状态交由后台 Outbox 任务发布，返回上述待发布结果。
 
 ### 微信登录配置与手机号核验
@@ -314,7 +314,7 @@ mvn -Pintegration -Dtest=AliyunSmsGatewayTest,MockSmsGatewayTest \
 
 平台管理员通过 TenantService.rename 更正名称，编码和版本保持不变。setStatus 在启停变化时递增租户版本。启停和成员资格变更通过 AuthStateService 发布，返回 COMMITTED_PENDING_PUBLICATION 时业务已提交，等待 Outbox 补偿，不能重做变更。
 
-[MemberService](src/main/java/com/iam/tenant/MemberService.java) 的 Actor 只能来自已校验的租户管理会话，路径租户单独传入。阶段 8 前兼容的 add 仅在新建个人账号时返回初始密码。邀请流程在核验手机号后使用 AccountService.personalForMembership，与成员同事务创建无密码个人账号或复用原账号。映射响应时只输出 member、created 和新建时的 initial_password，禁止序列化内部发布结果。有效或停用关系重复添加返回 409，已移除关系按 MEMBER 恢复，保留原加入时间。新关系从版本 1 开始，旧关系恢复递增版本。
+[MemberService](src/main/java/com/iam/tenant/MemberService.java) 的 Actor 只能来自已校验的租户管理会话，路径租户单独传入。直接创建普通成员的 POST 已下线。邀请流程在核验手机号后使用 AccountService.personalForMembership，与成员同事务创建无密码个人账号或复用原账号。已移除关系只能重新邀请并确认后按 MEMBER 恢复，旧关系恢复递增版本。见[智能填报联调](../docs/store-copilot-integration.md)。
 
 update 用 Patch.namePresent 区分省略称呼和显式清除。单改称呼不撤权，启停或 remove 软删除仅递增目标租户下的成员版本。每个租户只有建租时创建的一名专用管理员。成员接口不能提升个人账号，个人账号的历史角色也不生效。成员和全局账号操作在租户锁内保护唯一管理员，禁止停用或移除。
 
@@ -370,7 +370,9 @@ iam:
 
 登记客户端叶证书 DER 的 64 位小写十六进制 SHA-256 指纹。每张证书只能登记一次，每个服务只对应一个产品。轮换期间允许同一服务同时登记新旧证书，切换后撤下旧登记。来源填写直连地址或 CIDR。未登记任何服务时，内部成员接口默认拒绝所有调用。
 
-成员检索与批量回填按服务 ID 和操作分别限流，所有租户共享该服务的操作额度。`iam.internal.members-per-minute` 默认 120，可按实际调用量调整为正整数。通过身份和来源验证后开始计数，Redis 原子计数窗口为 60 秒。超出额度返回 429 和 `Retry-After`，限流或授权依赖不可用时拒绝读取并返回 503。独立审计记录服务、产品、路径租户、操作、请求 ID 和结果，不记录关键词或批量 ID 列表。
+新增或恢复业务授权前可调用 [POST members/active-batch](../docs/store-copilot-integration.md#工单-20-有效成员核验) 核验目标账号。操作名为 `MEMBER_ACTIVE_BATCH`，沿用现有证书和来源登记。历史 `members/batch` 仅用于展示。
+
+成员检索、历史回填、有效成员核验和定向邀请依据按服务 ID 和操作分别限流，所有租户共享该服务的操作额度。`iam.internal.members-per-minute` 默认 120，可按实际调用量调整为正整数。通过身份和来源验证后开始计数，Redis 原子计数窗口为 60 秒。超出额度返回 429 和 `Retry-After`，限流或授权依赖不可用时拒绝读取并返回 503。独立审计记录服务、产品、路径租户、操作、请求 ID 和结果，不记录关键词或批量 ID 列表。
 
 ## 刷新会话
 

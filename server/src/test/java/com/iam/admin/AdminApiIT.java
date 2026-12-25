@@ -233,6 +233,13 @@ class AdminApiIT extends ContainerIntegrationTest {
 
     private static final String ACCOUNTS = "/api/admin/accounts";
 
+    private UUID dedicatedTarget() {
+        return jdbc.queryForObject("""
+                INSERT INTO iam_account(username,password_hash,display_name,account_type)
+                VALUES (gen_random_uuid()::text,'unchanged','target','TENANT_ADMIN') RETURNING account_id
+                """, UUID.class);
+    }
+
     private UUID personal() {
         return jdbc.queryForObject("""
                 INSERT INTO iam_account(phone,display_name,password_hash,account_type)
@@ -319,7 +326,7 @@ class AdminApiIT extends ContainerIntegrationTest {
     @ParameterizedTest
     @ValueSource(strings = {"status", "reset-password"})
     void revocationAfterProtectionRejectsMutationAndReleasesGuard(String operation) throws Exception {
-        UUID id = personal();
+        UUID id = dedicatedTarget();
         jdbc.update("UPDATE iam_account SET platform_role='PLATFORM_SUPER_ADMIN' WHERE account_id=?", actor);
         String key = "iam:account:ver:" + id;
         doAnswer(call -> {
@@ -490,6 +497,32 @@ class AdminApiIT extends ContainerIntegrationTest {
                 .containsExactly("FAILURE");
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = {"timeout", "disconnect"})
+    void unreadableResetTargetTypeIsAnAuthorizationFailure(String mode) throws Exception {
+        UUID id = dedicatedTarget();
+        var failure = mode.equals("timeout") ? new QueryTimeoutException("target type timeout")
+                : new DataAccessResourceFailureException("target type unavailable");
+        doThrow(failure).when(jdbc).query(eq("SELECT account_type FROM iam_account WHERE account_id=?"),
+                ArgumentMatchers.<RowMapper<Object>>any(), eq(id));
+
+        mvc.perform(post(ACCOUNTS + "/" + id + "/reset-password").header("Authorization", platform))
+                .andExpect(status().isServiceUnavailable())
+                .andExpect(jsonPath("$.code").value("AUTH_STATE_UNAVAILABLE"))
+                .andExpect(jsonPath("$.request_id").isString())
+                .andExpect(jsonPath("$.initial_password").doesNotExist())
+                .andExpect(header().string("Cache-Control", "no-store"));
+        assertThat(jdbc.queryForObject("""
+                SELECT password_hash='unchanged' AND account_token_version=1 AND NOT must_change_password
+                FROM iam_account WHERE account_id=?
+                """, Boolean.class, id)).isTrue();
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM iam_auth_state_guard WHERE state_key=?",
+                Integer.class, "iam:account:ver:" + id)).isZero();
+        assertThat(jdbc.queryForList("""
+                SELECT result FROM iam_audit_log WHERE actor_id=? AND action='ACCOUNT_RESET_PASSWORD' AND target=?
+                """, String.class, actor, id.toString())).containsExactly("FAILURE");
+    }
+
     @Test
     void ordinaryWriteTimeoutIsNotAnAuthorizationFailure() throws Exception {
         UUID id = personal();
@@ -556,7 +589,7 @@ class AdminApiIT extends ContainerIntegrationTest {
 
     @Test
     void passwordResetCountsAuthenticatedAttemptsAndAlertsOnDistinctSuccesses() throws Exception {
-        UUID first = personal();
+        UUID first = dedicatedTarget();
         String path = ACCOUNTS + "/" + first + "/reset-password";
         String actorKey = "iam:limit:reset:actor:" + actor;
         String alert = "iam:alert:ACCOUNT_RESET_PASSWORD:" + actor + ":SUCCESS_THRESHOLD:sent";
@@ -572,7 +605,7 @@ class AdminApiIT extends ContainerIntegrationTest {
         assertThat(redis.opsForValue().get(actorKey)).isEqualTo("4");
         for (int i = 0; i < 4; i++) {
             assertThat(redis.hasKey(alert)).isFalse();
-            mvc.perform(post(ACCOUNTS + "/" + personal() + "/reset-password").header("Authorization", platform))
+            mvc.perform(post(ACCOUNTS + "/" + dedicatedTarget() + "/reset-password").header("Authorization", platform))
                     .andExpect(status().isOk());
         }
         assertThat(redis.hasKey(alert)).isTrue();
@@ -580,7 +613,7 @@ class AdminApiIT extends ContainerIntegrationTest {
             mvc.perform(post(ACCOUNTS + "/" + actor + "/reset-password").header("Authorization", platform))
                     .andExpect(status().isForbidden());
         }
-        UUID fresh = personal();
+        UUID fresh = dedicatedTarget();
         assertLimited(post(ACCOUNTS + "/" + fresh + "/reset-password").header("Authorization", platform),
                 "ACCOUNT_RESET_PASSWORD", fresh, null, 900);
         assertThat(jdbc.queryForObject("SELECT password_hash FROM iam_account WHERE account_id=?",
@@ -737,13 +770,6 @@ class AdminApiIT extends ContainerIntegrationTest {
         assertThat(jdbc.queryForObject("""
                 SELECT summary FROM iam_audit_log WHERE actor_id=? AND action='TENANT_CREATE' AND result='FAILURE'
                 """, String.class, actor)).isEqualTo("RESOURCE_CONFLICT");
-        String body = "{\"phone\":\"13811114444\"}";
-        mvc.perform(post(members).header("Authorization", local)
-                .contentType("application/json").content(body)).andExpect(status().isOk());
-        assertThat(jdbc.queryForList("""
-                SELECT action FROM iam_audit_log l JOIN iam_account a ON l.target=a.account_id::text
-                WHERE actor_id=? AND phone='13811114444' AND result='SUCCESS'
-                """, String.class, localActor)).containsExactly("MEMBER_ADD");
     }
 
     @Test
@@ -827,8 +853,8 @@ class AdminApiIT extends ContainerIntegrationTest {
                 .andExpect(status().isNoContent());
         mvc.perform(post(path + "/reset-password").header("Authorization", local)).andExpect(status().isForbidden());
         mvc.perform(post(path + "/reset-password").header("Authorization", platform))
-                .andExpect(status().isOk()).andExpect(jsonPath("$.initial_password").isNotEmpty())
-                .andExpect(jsonPath("$.must_change_password").value(false)).andExpect(jsonPath("$.publication").doesNotExist());
+                .andExpect(status().isForbidden()).andExpect(jsonPath("$.code").value("FORBIDDEN_ADMIN_SCOPE"))
+                .andExpect(jsonPath("$.initial_password").doesNotExist());
         jdbc.update("UPDATE iam_account SET platform_role='PLATFORM_SUPER_ADMIN' WHERE account_id=?", actor);
         mvc.perform(post(base + "/" + actor + "/reset-password").header("Authorization", platform))
                 .andExpect(status().isForbidden());
@@ -838,7 +864,7 @@ class AdminApiIT extends ContainerIntegrationTest {
         mvc.perform(put(path + "/status").header("Authorization", platform).contentType("application/json")
                 .content("{\"status\":\"DISABLED\"}")).andExpect(status().isNoContent());
         assertThat(jdbc.queryForObject("SELECT account_token_version FROM iam_account WHERE account_id=?",
-                Long.class, target)).isEqualTo(3);
+                Long.class, target)).isEqualTo(2);
     }
 
     private String tenantAdmin(UUID account, UUID scope) throws Exception {
@@ -914,10 +940,14 @@ class AdminApiIT extends ContainerIntegrationTest {
     void memberLifecycle() throws Exception {
         String body = "{\"phone\":\"13812345678\",\"member_name\":\"本租户员工\"}";
         mvc.perform(post(members).header("Authorization", local).contentType("application/json").content(body))
-                .andExpect(status().isOk()).andExpect(jsonPath("$.created").value(true))
-                .andExpect(jsonPath("$.member.display_name").value("本租户员工"))
-                .andExpect(jsonPath("$.initial_password").isNotEmpty()).andExpect(jsonPath("$.publication").doesNotExist());
-        UUID target = jdbc.queryForObject("SELECT account_id FROM iam_account WHERE phone='13812345678'", UUID.class);
+                .andExpect(status().isMethodNotAllowed()).andExpect(jsonPath("$.initial_password").doesNotExist());
+        assertThat(jdbc.queryForList("SELECT account_id FROM iam_account WHERE phone='13812345678'")).isEmpty();
+        UUID target = jdbc.queryForObject("""
+                INSERT INTO iam_account(phone,display_name,account_type)
+                VALUES ('13812345678','138****5678','PERSONAL') RETURNING account_id
+                """, UUID.class);
+        jdbc.update("INSERT INTO iam_account_tenant(account_id,tenant_id,member_name) VALUES (?,?,'本租户员工')",
+                target, tenant);
         String path = members + "/" + target;
         mvc.perform(patch(path).header("Authorization", local).contentType("application/json")
                 .content("{\"iam_role\":\"TENANT_ADMIN\"}")).andExpect(status().isBadRequest());
@@ -938,12 +968,11 @@ class AdminApiIT extends ContainerIntegrationTest {
         mvc.perform(delete(path).header("Authorization", platform)).andExpect(status().isForbidden());
         mvc.perform(delete(path).header("Authorization", local)).andExpect(status().isNoContent());
         mvc.perform(post(members).header("Authorization", local).contentType("application/json").content(body))
-                .andExpect(status().isOk()).andExpect(jsonPath("$.created").value(false))
-                .andExpect(jsonPath("$.member.account_id").value(target.toString()))
-                .andExpect(jsonPath("$.initial_password").doesNotHaveJsonPath());
+                .andExpect(status().isMethodNotAllowed()).andExpect(jsonPath("$.initial_password").doesNotExist());
         assertThat(jdbc.queryForObject("""
-                SELECT membership_version FROM iam_account_tenant WHERE tenant_id=? AND account_id=? AND removed_at IS NULL
-                """, Long.class, tenant, target)).isEqualTo(4);
+                SELECT membership_version FROM iam_account_tenant WHERE tenant_id=? AND account_id=?
+                AND status='REMOVED' AND removed_at IS NOT NULL
+                """, Long.class, tenant, target)).isEqualTo(3);
         assertThat(jdbc.queryForList("""
                 SELECT account_id FROM iam_account_tenant WHERE tenant_id=? AND iam_role='TENANT_ADMIN'
                 """, UUID.class, tenant)).containsExactly(localActor);

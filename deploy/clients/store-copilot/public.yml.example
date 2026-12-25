@@ -1,0 +1,8 @@
+# 合并到处理邀请确认的 IAM 实例。将 FORM 键改为实际产品编码，保留大小写。
+iam:
+  issuer: ${IAM_ISSUER}
+  invitation:
+    entries:
+      FORM:
+        url: ${STORE_ENTRY_URL}
+        client-id: ${BFF_CLIENT_ID}

@@ -128,3 +128,18 @@ sh deploy/up.sh
 check_calls recreate,up
 sh deploy/up.sh
 check_calls up
+
+# 错误的附加产品不能触发部署或改写生效中的 ACL。
+for code in FORM IAM_ADMIN lower 'A*' 'X:Y' 1STORE ABCDEFGHIJKLMNOPQRSTUVWXYZ1234567; do
+    set_passwords 3
+    printf 'IAM_AUTH_READER_%s_PASSWORD=%064d\n' "$code" 4 >> .env
+    if sh deploy/up.sh 2>error; then exit 1; fi
+    grep -q '产品编码' error
+    cmp active.acl deploy/redis/users.acl
+    check_calls ''
+done
+set_passwords 3
+printf 'IAM_AUTH_READER_STORE_DEMO_PASSWORD=%064d\n' 3 >> .env
+if sh deploy/up.sh 2>error; then exit 1; fi
+grep -q '独立' error
+check_calls ''

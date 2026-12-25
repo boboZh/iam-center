@@ -2,12 +2,10 @@ package com.iam.admin;
 
 import java.util.UUID;
 
-import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.iam.audit.SecurityAudit;
 import com.iam.common.LogSanitizer;
 import com.iam.tenant.MemberService;
-import jakarta.servlet.http.HttpServletRequest;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -16,7 +14,6 @@ import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PatchMapping;
 import org.springframework.web.bind.annotation.PathVariable;
-import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
@@ -69,25 +66,6 @@ class MemberController {
                         row.getTimestamp("joined_at").toInstant().getEpochSecond());
             });
         }, user.tenant(), term, term, term, term, size, offset)));
-    }
-
-    record Added(MemberService.Member member, boolean created,
-                 @JsonInclude(JsonInclude.Include.NON_NULL) String initial_password) {
-        @Override
-        public String toString() {
-            return "Added[accountId=" + member.accountId() + "]";
-        }
-    }
-
-    @PostMapping(produces = AdminJson.TYPE)
-    ResponseEntity<Added> add(@AuthenticationPrincipal AdminAccess.Identity user, @PathVariable UUID tenant,
-            @RequestBody AdminInput input, HttpServletRequest request) {
-        JsonNode body = input.body();
-        AdminInput.fields(body, "phone", "member_name");
-        String name = body.has("member_name") ? AdminInput.text(body, "member_name") : null;
-        var result = members.add(actor(user), tenant, AdminInput.text(body, "phone"), name);
-        CreationAudit.record(audit, request, user.actor(), tenant, "MEMBER_ADD", result.member().accountId());
-        return AdminJson.ok(new Added(result.member(), result.created(), result.initialPassword()));
     }
 
     @PatchMapping("/{id}")

@@ -1,7 +1,6 @@
 <script setup lang="ts">
-import { defineAsyncComponent, ref } from 'vue'
+import { ref } from 'vue'
 import { api, Failure, user, type Status } from './api'
-import { invitationMode } from './memberMode'
 import Invitations from './Invitations.vue'
 import Records from './Records.vue'
 import Editor from './Editor.vue'
@@ -16,10 +15,8 @@ const list = ref<{refresh():void}>()
 const mode = ref<Action>()
 const item = ref<Member>()
 const name = ref('')
-const LegacyMemberAdd = invitationMode ? undefined : defineAsyncComponent(() => import('./LegacyMemberAdd.vue'))
 const inviting = ref(false)
 const openOnMount = ref(false)
-const notice = ref('')
 
 function showInvitations(create: boolean) {
   openOnMount.value = create
@@ -29,13 +26,7 @@ function showInvitations(create: boolean) {
 function open(action: Action, row: Member) {
   item.value = row
   mode.value = action
-  notice.value = ''
   name.value = row.member_name || ''
-}
-
-function refresh(message = '') {
-  notice.value = message
-  list.value?.refresh()
 }
 
 async function save() {
@@ -52,22 +43,20 @@ async function save() {
     throw error
   }
   mode.value = undefined
-  refresh()
+  list.value?.refresh()
 }
 </script>
 <template>
-  <div v-if="invitationMode" class="bar" role="group" aria-label="成员管理视图">
+  <div class="bar" role="group" aria-label="成员管理视图">
     <button :class="{primary: !inviting}" :aria-pressed="!inviting" @click="inviting = false">企业成员</button>
     <button :class="{primary: inviting}" :aria-pressed="inviting" @click="showInvitations(false)">邀请记录</button>
   </div>
-  <Invitations v-if="invitationMode && inviting" :open-on-mount="openOnMount" />
+  <Invitations v-if="inviting" :open-on-mount="openOnMount" />
   <template v-else>
-    <p v-if="notice" role="status" class="panel">{{ notice }}</p>
     <!-- @vue-generic {Member} -->
     <Records ref="list" :path="path" :title="user?.tenant_name + ' · 成员'" search="姓名、手机号或后四位">
       <template #tools>
-        <button v-if="invitationMode" class="primary" @click="showInvitations(true)">邀请成员</button>
-        <LegacyMemberAdd v-else :path="path" @saved="refresh" />
+        <button class="primary" @click="showInvitations(true)">邀请成员</button>
       </template>
       <template #head><th>成员</th><th>角色</th><th>加入日期</th><th>状态</th><th>操作</th></template>
       <template #default="{items}">
@@ -82,7 +71,7 @@ async function save() {
             <button @click="open(row.member_status==='ACTIVE'?'禁用成员':'恢复成员',row)">{{ row.member_status==='ACTIVE'?'禁用':'恢复' }}</button>
             <button @click="open('移除成员',row)">移除</button>
           </td>
-          <td v-else>{{ invitationMode ? '需重新邀请加入' : '按原手机号重新添加可恢复' }}</td>
+          <td v-else>需重新邀请加入</td>
         </tr>
       </template>
     </Records>

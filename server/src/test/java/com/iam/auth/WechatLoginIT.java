@@ -349,7 +349,7 @@ class WechatLoginIT extends WebAuthFixture {
         var ticket = ticket();
         var response = bind(ticket);
         error(response, 403, "ACCESS_DENIED");
-        assertThat(response.body()).contains("联系租户管理员添加成员");
+        assertThat(response.body()).contains("联系租户管理员邀请您加入企业");
         error(bind(ticket), 401, "INVALID_CREDENTIALS");
         assertThat(jdbc.queryForObject("SELECT count(*) FROM iam_account", Integer.class)).isEqualTo(before);
         assertThat(bindings()).isZero();

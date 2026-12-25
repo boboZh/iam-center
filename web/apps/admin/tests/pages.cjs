@@ -27,7 +27,7 @@ async function exercise(browser) {
     const { pathname: name, searchParams } = new URL(req.url())
     const json = data => route.fulfill({ json: data })
     if (!name.startsWith('/bff/')) {
-      return route.fulfill({ path: path.join(__dirname, '../dist-invitation', name.startsWith('/assets/') ? name : 'index.html') })
+      return route.fulfill({ path: path.join(__dirname, '../dist', name.startsWith('/assets/') ? name : 'index.html') })
     }
     if (name === '/bff/admin/session') return route.fulfill({
       json: { authenticated: true, entry: 'tenant', role: 'TENANT_ADMIN', tenant_id, tenant_name: '测试企业' },
@@ -100,7 +100,7 @@ async function exercise(browser) {
   await see('共 2 条')
   assert.equal(await page.locator('tbody button').count(), 0)
 
-  // 邀请验收构建中，个人账号自助找回，租户专用账号仍保留平台核验重置。
+  // 常规构建中，个人账号自助找回，租户专用账号仍保留平台核验重置。
   await page.route('**/bff/admin/session', route => route.fulfill({
     json: { authenticated: true, entry: 'platform', role: 'PLATFORM_ADMIN', tenant_id: null, tenant_name: null },
     headers: { 'X-CSRF-Token': 'test' },
@@ -118,7 +118,7 @@ async function exercise(browser) {
   await employee.waitFor()
   assert.equal(await employee.getByRole('button', { name: '重置密码' }).count(), 0)
   await administrator.getByRole('button', { name: '重置密码' }).waitFor()
-  console.log('PASS 邀请构建个人账号和租户专用账号的密码恢复入口')
+  console.log('PASS 常规构建个人账号和租户专用账号的密码恢复入口')
   assert.deepEqual(errors, [])
   console.log('PASS 创建、两种复制、重新生成、撤销、状态筛选')
 }

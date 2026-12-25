@@ -47,15 +47,15 @@ curl --cacert deploy/tls/fullchain.pem --resolve admin.iam.test:8443:127.0.0.1 h
 
 ## 配置边界
 
-[空模板](.env.example)列出基础服务和预留变量。启动脚本新建 `.env` 时还会生成 IAM 引导凭证并写入管理端回调地址。旧环境补填和密码编码要求见[首次引导](../server/README.md#首次引导)。Compose 按服务注入，Nginx 仅挂载证书、配置和静态产物。FORM 业务端只领取 `FORM_AUTH_READER_PASSWORD`，新增产品须单独分配账号、随机密码及对应订阅后缀，并同步扩展 ACL 渲染和测试。
+[空模板](.env.example)列出基础服务和预留变量。启动脚本新建 `.env` 时还会生成 IAM 引导凭证并写入管理端回调地址。旧环境补填和密码编码要求见[首次引导](../server/README.md#首次引导)。Compose 按服务注入，Nginx 仅挂载证书、配置和静态产物。FORM 业务端只领取 `FORM_AUTH_READER_PASSWORD`，其他产品在根目录 .env 设置 `IAM_AUTH_READER_<产品码>_PASSWORD`，值用 `openssl rand -hex 32` 独立生成。up.sh 为每个产品生成 `<小写产品码>_auth_reader`，只读该产品订阅后缀及其余四类键。ACL 变化会重建 Redis，请在部署窗口执行。详见[智能填报配置和联验步骤](../docs/store-copilot-integration.md)。
 
-以下变量为后续业务实现预留，当前模板不执行解密或认证。由部署环境单独注入 IAM 进程，不传给前端构建工具。
+以下配置单独注入 IAM 进程，不传给前端构建工具。
 
 | 变量 | 用途 |
 | --- | --- |
 | `IAM_JWK_KEK_FILE` | 仓库外只读密钥文件的绝对路径，限制为 IAM 进程可读 |
 | `IAM_WECHAT_KEK` | 微信 AppSecret 专用加密主密钥，所有实例一致，独立生成并安全备份。升级时须保留旧白名单和引用值直到 V8 成功，见[迁移及轮换](../server/README.md#微信登录配置与手机号核验) |
-| `IAM_INTERNAL_FORM_SECRET` | FORM 与 IAM 间的独立内部服务凭证，按产品隔离 |
+| `iam.internal.services` | 内网实例使用服务证书、产品和直连来源登记，见[内网配置示例](clients/store-copilot/internal.yml.example) |
 
 各端独立配置见 [clients](clients/)。禁止把真实凭证填入跟踪的示例文件。
 

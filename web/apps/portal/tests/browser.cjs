@@ -25,7 +25,7 @@ function gateway() {
       .replaceAll('8443', String(httpsPort)).replace('host.docker.internal:8080', '127.0.0.1:' + serverPort)
       .replaceAll('/etc/nginx/conf.d', tmp).replaceAll('/etc/nginx/tls', tmp)
       .replaceAll('/srv/portal', path.resolve(__dirname, '../dist'))
-      .replaceAll('/srv/admin', scenario.startsWith('admin-') ? path.resolve(__dirname, pipe ? '../../admin/dist-invitation' : '../../admin/dist') : path.join(tmp, 'admin'))
+      .replaceAll('/srv/admin', scenario.startsWith('admin-') ? path.resolve(__dirname, '../../admin/dist') : path.join(tmp, 'admin'))
       .replaceAll('listen 443', 'listen 127.0.0.1:' + httpsPort)
       .replace('/dev/stdout', 'access.log')
     fs.writeFileSync(path.join(tmp, name), config)

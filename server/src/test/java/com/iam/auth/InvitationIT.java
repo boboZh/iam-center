@@ -95,9 +95,12 @@ class InvitationIT extends WebAuthFixture {
         String original = createLink(base + "/invitations", admin, number);
         String unrelated = createLink(base + "/invitations", admin, Long.toString(PHONES.incrementAndGet()));
         String otherTenant = invite(subscribedTenant(), number, product);
-        var added = bearerPost(base + "/members", admin, json.writeValueAsString(Map.of("phone", number)));
-        assertThat(added.statusCode()).isEqualTo(200);
-        UUID person = UUID.fromString(json.readTree(added.body()).at("/member/account_id").asText());
+        // 升级前遗留的成员和待接受邀请。新版本不能再通过旧接口制造此状态。
+        UUID person = jdbc.queryForObject("""
+                INSERT INTO iam_account(phone,display_name,account_type)
+                VALUES (?,'Legacy','PERSONAL') RETURNING account_id
+                """, UUID.class, number);
+        jdbc.update("INSERT INTO iam_account_tenant(account_id,tenant_id) VALUES (?,?)", person, tenant);
         if (expired) {
             jdbc.update("""
                     UPDATE iam_tenant_invitation SET created_at=created_at-interval '7 days', expires_at=created_at
@@ -208,6 +211,10 @@ class InvitationIT extends WebAuthFixture {
         String url = "/api/admin/tenants/" + tenant + "/invitations";
         String number = Long.toString(PHONES.incrementAndGet());
         String first = createLink(url, admin, number);
+        String directory = "/api/admin/tenants/" + tenant + "/members?keyword=" + number;
+        var pending = get(directory, admin, null);
+        assertThat(pending.statusCode()).isEqualTo(200);
+        assertThat(json.readTree(pending.body()).get("total").asInt()).isZero();
         String browser = anonymous();
         assertThat(post(PREVIEW, browser, Map.of("invitation_token", first)).statusCode()).isEqualTo(200);
         var joined = post(ACCEPT, browser, Map.of("invitation_token", first, "confirm", true,
@@ -218,6 +225,10 @@ class InvitationIT extends WebAuthFixture {
         assertThat(existing.statusCode()).isEqualTo(409);
         UUID person = jdbc.queryForObject("SELECT account_id FROM iam_account WHERE phone=? AND password_hash IS NULL",
                 UUID.class, number);
+        var accepted = get(directory, admin, null);
+        assertThat(accepted.statusCode()).isEqualTo(200);
+        assertThat(json.readTree(accepted.body()).at("/items/0/account_id").asText()).isEqualTo(person.toString());
+        assertThat(accepted.body()).doesNotContain("initial_password", number);
         var delete = HttpRequest.newBuilder(URI.create("http://localhost:" + port +
                 "/api/admin/tenants/" + tenant + "/members/" + person)).header("Authorization", "Bearer " + admin);
         assertThat(http.send(delete.DELETE().build(), HttpResponse.BodyHandlers.ofString()).statusCode()).isEqualTo(204);

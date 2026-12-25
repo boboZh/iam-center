@@ -355,6 +355,17 @@ class AdminBffIT extends WebAuthFixture {
     }
 
     @Test
+    void tenantCannotCreateAnEmployeeThroughTheOldProxyRoute() throws Exception {
+        var tenant = tenantAdmin();
+        var browser = authenticated("tenant");
+        var response = bff("POST", TENANTS + "/" + tenant + "/members", browser, SITE,
+                "{\"phone\":\"13511223344\"}");
+        assertThat(response.statusCode()).isEqualTo(405);
+        assertThat(response.body()).doesNotContain("initial_password");
+        assertThat(jdbc.queryForList("SELECT account_id FROM iam_account WHERE phone='13511223344'")).isEmpty();
+    }
+
+    @Test
     void proxyRetainsLiveMembershipAndRouteChecks() throws Exception {
         var tenant = tenantAdmin();
         var browser = authenticated("tenant");

@@ -6,18 +6,14 @@ import java.time.Clock;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
-import java.util.concurrent.atomic.AtomicReference;
 
 import com.fasterxml.jackson.databind.PropertyNamingStrategies;
 import com.fasterxml.jackson.databind.annotation.JsonNaming;
 import com.iam.common.AuthorizationReadFailure;
 import com.iam.common.BusinessException;
 import com.iam.common.ErrorCode;
-import com.iam.common.InputNormalizer;
 import com.iam.common.LogSanitizer;
-import com.iam.identity.AccountService;
 import com.iam.infrastructure.AuthStateKey;
-import com.iam.infrastructure.AuthStateTransactions;
 import com.iam.token.AuthStateService;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
@@ -32,90 +28,17 @@ public class MemberService {
     public record Member(UUID accountId, String displayName, String phoneMasked, String memberStatus,
                          String memberName, String iamRole, long joinedAt) {}
 
-    public record Added(Member member, boolean created, String initialPassword, AuthStateService.Result publication) {
-        @Override
-        public String toString() {
-            return "Added[accountId=" + member.accountId() + ", created=" + created + "]";
-        }
-    }
-
     private final JdbcTemplate jdbc;
     private final TransactionTemplate transaction;
-    private final AccountService accounts;
     private final AuthStateService states;
     private final Clock clock;
 
-    public MemberService(JdbcTemplate jdbc, TransactionTemplate transaction, AccountService accounts,
+    public MemberService(JdbcTemplate jdbc, TransactionTemplate transaction,
                          AuthStateService states, Clock clock) {
         this.jdbc = jdbc;
         this.transaction = transaction;
-        this.accounts = accounts;
         this.states = states;
         this.clock = clock;
-    }
-
-    public Added add(Actor actor, UUID tenantId, String phone, String memberName) {
-        AuthStateTransactions.requireOutsideTransaction();
-        requireScope(actor, tenantId);
-        validateName(memberName);
-        String normalized = InputNormalizer.phone(phone);
-        AuthorizationReadFailure.check(() -> requireAdmin(actor, tenantId, false));
-        // 预读仅选择事务路径。恢复涉及旧版本，必须在保护协议内重新检查。
-        Optional<UUID> removed = jdbc.queryForList("""
-                SELECT account_id FROM iam_account JOIN iam_account_tenant m USING(account_id)
-                WHERE phone=? AND account_type='PERSONAL' AND tenant_id=? AND m.status='REMOVED'
-                """, UUID.class, normalized, tenantId).stream().findFirst();
-        if (removed.isPresent()) {
-            return restore(actor, tenantId, removed.get(), memberName);
-        }
-
-        return transaction.execute(status -> {
-            Optional<UUID> existing = personalId(normalized);
-            Optional<AccountService.Created> created = existing.isPresent()
-                    ? Optional.empty() : accounts.tryCreateForLegacyMembership(normalized);
-            UUID id = existing.or(() -> created.map(value -> value.account().accountId()))
-                    .or(() -> personalId(normalized))
-                    .orElseThrow(() -> new BusinessException(ErrorCode.RESOURCE_CONFLICT));
-            lockAndAuthorize(actor, tenantId, id);
-            int inserted = jdbc.update("""
-                    INSERT INTO iam_account_tenant(account_id, tenant_id, member_name)
-                    VALUES (?, ?, ?) ON CONFLICT (account_id, tenant_id) DO NOTHING
-                    """, id, tenantId, memberName);
-            if (inserted != 1) {
-                throw new BusinessException(ErrorCode.RESOURCE_CONFLICT);
-            }
-            return new Added(member(tenantId, id), created.isPresent(),
-                    created.map(AccountService.Created::initialPassword).orElse(null), null);
-        });
-    }
-
-    private Optional<UUID> personalId(String phone) {
-        return jdbc.queryForList("SELECT account_id FROM iam_account WHERE phone=? AND account_type='PERSONAL'",
-                UUID.class, phone).stream().findFirst();
-    }
-
-    private Added restore(Actor actor, UUID tenantId, UUID id, String name) {
-        var restored = new AtomicReference<Member>();
-        var result = states.change(List.of(key(id, tenantId)), () -> {
-            lockAndAuthorize(actor, tenantId, id);
-            if (jdbc.queryForList("""
-                    SELECT id FROM iam_account_tenant WHERE account_id=? AND tenant_id=?
-                    AND status='REMOVED' AND membership_version<9007199254740991 FOR UPDATE
-                    """, UUID.class, id, tenantId).isEmpty()) {
-                throw new BusinessException(ErrorCode.RESOURCE_CONFLICT);
-            }
-        }, () -> {
-            int updated = jdbc.update("""
-                    UPDATE iam_account_tenant SET status='ACTIVE', removed_at=NULL, iam_role='MEMBER',
-                        member_name=?, membership_version=membership_version+1
-                    WHERE account_id=? AND tenant_id=? AND status='REMOVED'
-                    """, name, id, tenantId);
-            if (updated != 1) {
-                throw new IllegalStateException("成员恢复失败");
-            }
-            restored.set(member(tenantId, id));
-        });
-        return new Added(restored.get(), false, null, result);
     }
 
     public enum Status { ACTIVE, DISABLED }
@@ -194,7 +117,7 @@ public class MemberService {
         });
     }
 
-    // 兼容添加成员时可能仍有旧邀请。持有租户锁期间一并终结，重新加入须使用新邀请。
+    // 迁移前直接加入的成员可能仍有旧邀请。持有租户锁期间一并终结，重新加入须使用新邀请。
     private void closePendingInvitation(UUID tenantId, UUID accountId) {
         var now = Timestamp.from(clock.instant());
         jdbc.update("""

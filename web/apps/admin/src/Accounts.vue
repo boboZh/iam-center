@@ -1,7 +1,6 @@
 <script setup lang="ts">
 import { ref, shallowRef } from 'vue'
 import { api, roles, explain, type Status } from './api'
-import { invitationMode } from './memberMode'
 import Records from './Records.vue'
 import Editor from './Editor.vue'
 
@@ -57,7 +56,7 @@ async function save() {
         <td>
           <button v-if="row.account_type!=='TENANT_ADMIN' || row.status==='DISABLED'"
             @click="open(row.status==='ACTIVE'?'禁用账号':'启用账号',row)">{{ row.status==='ACTIVE'?'禁用':'启用' }}</button>
-          <button v-if="!invitationMode || row.account_type !== 'PERSONAL'" @click="open('重置密码',row)">重置密码</button>
+          <button v-if="row.account_type !== 'PERSONAL'" @click="open('重置密码',row)">重置密码</button>
           <button v-if="row.account_type==='PERSONAL'" @click="open('微信绑定',row)">微信绑定</button>
         </td>
       </tr>
@@ -82,6 +81,6 @@ async function save() {
   </Editor>
   <Editor v-if="reset" title="密码已重置" @close="reset=undefined">
     <label>一次性展示的新密码<input readonly :value="reset.initial_password"></label>
-    <p>{{ reset.must_change_password ? '本人需在网页端登录并修改密码。' : '本人可以使用新密码直接登录。' }}</p>
+    <p>本人需在网页端登录并修改密码。</p>
   </Editor>
 </template>

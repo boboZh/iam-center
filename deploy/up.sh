@@ -69,6 +69,31 @@ form_hash=$(password_hash FORM_AUTH_READER_PASSWORD)
 acl=deploy/redis/users.acl
 applied="$acl.applied.sha256"
 rendered=$(sed -e "s/__IAM_HASH__/$iam_hash/" -e "s/__FORM_HASH__/$form_hash/" "$acl.template")
+# 可选的额外产品只读账号。先校验产品码，再把它用于变量名和 ACL 模式。
+products=$(LC_ALL=C awk -F= '
+    /^IAM_AUTH_READER_/ {
+        code=$1
+        sub(/^IAM_AUTH_READER_/, "", code)
+        if (!sub(/_PASSWORD$/, "", code) || code !~ /^[A-Z][A-Z0-9_]*$/ ||
+            length(code)>32 || code=="IAM_ADMIN" || code=="FORM" || seen[code]++) {
+            print "额外 Redis 只读账号的产品编码无效、保留或重复" > "/dev/stderr"
+            exit 1
+        }
+        print code
+    }
+' .env)
+for product in $products; do
+    reader_hash=$(password_hash "IAM_AUTH_READER_${product}_PASSWORD")
+    if printf '%s\n' "$rendered" | grep -Fq "#$reader_hash"; then
+        echo "请为 $product 使用独立的 Redis 只读密码。" >&2
+        exit 1
+    fi
+    reader=$(printf '%s' "$product" | LC_ALL=C tr 'A-Z' 'a-z')
+    line=$(sed -n "/^user form_auth_reader /{s/form_auth_reader/${reader}_auth_reader/;s/__FORM_HASH__/$reader_hash/;s/:FORM /:$product /;p;}" "$acl.template")
+    [ -n "$line" ] || { echo "缺少 Redis 只读 ACL 模板。" >&2; exit 1; }
+    rendered="$rendered
+$line"
+done
 target_hash=$(printf '%s\n' "$rendered" | sha256_hex)
 if [ ! -f "$applied" ] || [ "$(cat "$applied")" != "$target_hash" ] ||
    [ ! -f "$acl" ] || [ "$(sha256_hex < "$acl")" != "$target_hash" ]; then

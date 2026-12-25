@@ -1885,7 +1885,7 @@ paths:
   /api/admin/accounts/{account_id}/reset-password:
     post:
       operationId: resetPassword
-      summary: 平台核验后重置并撤销全部会话，目标为超级管理员时返回 403 FORBIDDEN_ADMIN_SCOPE
+      summary: 平台核验后重置专用管理账号并撤销全部会话，个人账号、本人或超级管理员返回 403 FORBIDDEN_ADMIN_SCOPE
       security:
       - AT: []
       responses:
@@ -1899,11 +1899,6 @@ paths:
                   value:
                     initial_password: '<仅示例，管理员的一次性展示值>'
                     must_change_password: true
-                member:
-                  summary: 普通成员无需强制改密
-                  value:
-                    initial_password: '<仅示例，普通成员的一次性展示值>'
-                    must_change_password: false
               schema:
                 type: object
                 additionalProperties: false
@@ -1917,7 +1912,8 @@ paths:
                     description: 仅在本次成功响应中展示的随机初始密码，不得缓存或写日志。
                   must_change_password:
                     type: boolean
-                    description: 是否须由本人在 Web 完成强制改密。管理员重置后为 true，普通成员重置后为 false。
+                    const: true
+                    description: 本人须在 Web 完成强制改密。
         '400':
           $ref: '#/components/responses/Error400'
         '401':
@@ -2102,92 +2098,6 @@ paths:
       tags:
       - 租户成员管理
       description: IAM_ADMIN，当前租户有效管理员，路径租户须与令牌一致。
-    post:
-      operationId: addMember
-      deprecated: true
-      summary: 仅迁移期保留，新建返回一次性密码。阶段 8 切换至邀请后停用此 POST
-      security:
-      - AT: []
-      responses:
-        '200':
-          description: 成功
-          content:
-            application/json:
-              schema:
-                oneOf:
-                - type: object
-                  additionalProperties: false
-                  required:
-                  - member
-                  - created
-                  - initial_password
-                  properties:
-                    member:
-                      $ref: '#/components/schemas/Membership'
-                    created:
-                      const: true
-                    initial_password:
-                      type: string
-                      minLength: 1
-                      description: 仅在本次成功响应中展示的随机初始密码，不得缓存或写日志。
-                - type: object
-                  additionalProperties: false
-                  required:
-                  - member
-                  - created
-                  properties:
-                    member:
-                      $ref: '#/components/schemas/Membership'
-                    created:
-                      const: false
-        '400':
-          $ref: '#/components/responses/Error400'
-        '401':
-          $ref: '#/components/responses/Error401'
-        '403':
-          $ref: '#/components/responses/Error403'
-        '404':
-          $ref: '#/components/responses/Error404'
-        '409':
-          $ref: '#/components/responses/Error409'
-        '429':
-          $ref: '#/components/responses/Error429'
-        '503':
-          $ref: '#/components/responses/Error503'
-      parameters:
-      - name: tenant_id
-        in: path
-        required: true
-        schema:
-          type: string
-          minLength: 1
-          format: uuid
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              type: object
-              additionalProperties: false
-              required:
-              - phone
-              properties:
-                phone:
-                  type: string
-                  minLength: 1
-                  pattern: '^\s*(?:\+86\s*)?(?:[0-9]\s*){11}$'
-                  description: 大陆手机号，允许空白和可选 +86 前缀，服务端标准化为 11 位数字后唯一匹配。
-                member_name:
-                  type: string
-                  minLength: 1
-                  pattern: '\S'
-                  description: 本租户内的称呼，未设置时使用全局展示名。
-      tags:
-      - 租户成员管理
-      description: |
-        IAM_ADMIN，当前租户有效管理员，路径租户须与令牌一致。按标准化手机号复用 PERSONAL，禁止重置原密码或覆盖全局资料。
-        新建 PERSONAL 时 username 留空，display_name 默认写入脱敏手机号。member_name 仅用于当前租户，展示时优先使用。
-        仅创建或恢复 MEMBER 关系。租户唯一的 TENANT_ADMIN 专用账号由建租事务创建，不能通过此接口添加或授予。
   /api/admin/tenants/{tenant_id}/members/{account_id}:
     patch:
       operationId: updateMember
@@ -2894,6 +2804,7 @@ paths:
     post:
       operationId: batchMembers
       summary: 同租户历史回填，含停用与软删除，忽略非本租户 ID
+      description: 仅用于展示。member_status 表示租户成员关系，账号全局停用时仍可能是 ACTIVE，不能作为新增或恢复业务授权的依据。
       security:
       - Service: []
       responses:
@@ -3526,7 +3437,7 @@ paths:
     get:
       operationId: invitationGrant
       summary: 查询当前入企对调用产品的基础访问授权依据
-      description: 产品证书及来源白名单。校验订阅和有效成员，按邀请 ID 在产品侧幂等落实。无匹配记录返回 null。禁止缓存。
+      description: 产品证书及来源白名单。校验订阅和有效成员，按邀请 ID 在产品侧幂等落实。无匹配记录返回对象且 invitation_id 为 null，不能据此判断成员有效性。禁止缓存。
       security:
       - Service: []
       parameters:
@@ -3552,6 +3463,79 @@ paths:
                     anyOf:
                     - {type: string, format: uuid}
                     - {type: 'null'}
+        '400':
+          $ref: '#/components/responses/Error400'
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+        '429':
+          $ref: '#/components/responses/Error429'
+        '503':
+          $ref: '#/components/responses/Error503'
+  /internal/iam/tenants/{tenant_id}/members/active-batch:
+    post:
+      operationId: batchActiveMembers
+      summary: 按账号精确核验当前租户的有效个人成员
+      description: |
+        仅限登记产品服务通过内网 mTLS 调用，校验直连来源、产品、租户和当前订阅。
+        无查询参数。只返回请求范围内账号和成员关系均启用且未移除的个人成员，按 account_id 关联，不保证顺序。
+        未命中不区分原因。不得缓存或单独据此授予业务权限。状态保护导致无法确认时整批返回 503。
+      tags:
+      - 内部协同
+      security:
+      - Service: []
+      parameters:
+      - name: tenant_id
+        in: path
+        required: true
+        schema:
+          type: string
+          format: uuid
+          pattern: '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [account_ids]
+              properties:
+                account_ids:
+                  type: array
+                  minItems: 1
+                  maxItems: 200
+                  uniqueItems: true
+                  items:
+                    type: string
+                    format: uuid
+                    pattern: '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+      responses:
+        '200':
+          description: 成功，无匹配时 items 为空数组
+          headers:
+            Cache-Control:
+              required: true
+              schema: {type: string, const: no-store}
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    maxItems: 200
+                    uniqueItems: true
+                    items:
+                      type: object
+                      additionalProperties: false
+                      required: [account_id, display_name]
+                      properties:
+                        account_id: {type: string, format: uuid}
+                        display_name: {type: string, minLength: 1}
         '400':
           $ref: '#/components/responses/Error400'
         '401':

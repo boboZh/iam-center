@@ -29,6 +29,7 @@ import static org.assertj.core.api.Assertions.*;
 class InternalMembersIT extends ContainerIntegrationTest {
     static final MemberTls tls = new MemberTls();
     static final String COUNTER = "iam:limit:members:form-api:MEMBER_SEARCH";
+    static final String ACTIVE_COUNTER = "iam:limit:members:form-api:MEMBER_ACTIVE_BATCH";
     @LocalServerPort int port;
     @Autowired MemberReadAccess access;
     @Autowired org.springframework.transaction.support.TransactionTemplate tx;
@@ -45,6 +46,7 @@ class InternalMembersIT extends ContainerIntegrationTest {
     @BeforeEach
     void subscribe() {
         redis.delete(COUNTER);
+        redis.delete(ACTIVE_COUNTER);
         tenant = jdbc.queryForObject("""
                 INSERT INTO iam_tenant(tenant_code,tenant_name) VALUES (?, 'Test') RETURNING tenant_id
                 """, UUID.class, "t" + UUID.randomUUID().toString().substring(0, 8));
@@ -218,6 +220,23 @@ class InternalMembersIT extends ContainerIntegrationTest {
     }
 
     @Test
+    void historicalStatusDoesNotEstablishCurrentEligibility() throws Exception {
+        UUID id = add(tenant, "13812349869", "Former", null, "ACTIVE");
+        String query = "?keyword=9869";
+        assertThat(search(query).at("/items/0/account_id").asText()).isEqualTo(id.toString());
+        jdbc.update("UPDATE iam_account SET status='DISABLED' WHERE account_id=?", id);
+        assertThat(search(query).get("total").asInt()).isZero();
+        var response = batch(tls.service, json.writeValueAsString(Map.of("account_ids", List.of(id))));
+        assertThat(response.statusCode()).isEqualTo(200);
+        assertThat(json.readTree(response.body()).get(0)).isEqualTo(json.readTree("""
+                {"account_id":"%s","display_name":"Former","phone_masked":"138****9869","member_status":"ACTIVE"}
+                """.formatted(id)));
+        var grant = get(tls.service, tenant.toString(), "/" + id + "/invitation-grant");
+        assertThat(grant.statusCode()).isEqualTo(200);
+        assertThat(grant.body()).isEqualTo("{\"invitation_id\":null}");
+    }
+
+    @Test
     void searchUsesOnlyActiveAccountsInPathTenantAndReturnsMinimalFields() throws Exception {
         var id = add(tenant, "13812349876", "Alice", "Shop A", "ACTIVE");
         add(tenant, null, "Admin", null, "ACTIVE");
@@ -276,9 +295,79 @@ class InternalMembersIT extends ContainerIntegrationTest {
     }
 
     private HttpResponse<String> batch(HttpClient client, String body) throws Exception {
-        var url = URI.create("https://127.0.0.1:" + port + "/internal/iam/tenants/" + tenant + "/members/batch");
+        return postMembers(client, "batch", body);
+    }
+
+    private HttpResponse<String> postMembers(HttpClient client, String operation, String body) throws Exception {
+        var url = URI.create("https://127.0.0.1:" + port + "/internal/iam/tenants/" + tenant + "/members/" + operation);
         return client.send(HttpRequest.newBuilder(url).header("Content-Type", "application/json")
                 .POST(HttpRequest.BodyPublishers.ofString(body)).build(), HttpResponse.BodyHandlers.ofString());
+    }
+
+    @Test
+    void activeBatchChecksExactPersonalAccountsInThisTenantWithoutRequiringAnInvitation() throws Exception {
+        UUID other = jdbc.queryForObject("""
+                INSERT INTO iam_tenant(tenant_code,tenant_name) VALUES ('elsewhere','Other') RETURNING tenant_id
+                """, UUID.class);
+        UUID active = add(tenant, "13670993101", "Global", "本企业姓名", "ACTIVE");
+        UUID globalDisabled = add(tenant, "13670993102", "Disabled", null, "ACTIVE");
+        jdbc.update("UPDATE iam_account SET status='DISABLED' WHERE account_id=?", globalDisabled);
+        UUID removed = add(tenant, "13670993103", "Former", null, "REMOVED");
+        jdbc.update("INSERT INTO iam_account_tenant(account_id,tenant_id) VALUES (?,?)", removed, other);
+        UUID disabled = add(tenant, "13670993104", "Disabled", null, "DISABLED");
+        UUID foreign = add(other, "13670993105", "Foreign", null, "ACTIVE");
+        jdbc.update("INSERT INTO iam_auth_state_guard(state_key,operation_id) VALUES (?,?)",
+                "iam:account:ver:" + foreign, UUID.randomUUID());
+        UUID admin = add(tenant, null, "Dedicated", null, "ACTIVE");
+        add(tenant, "13670993106", "Unrequested", null, "ACTIVE");
+        String body = json.writeValueAsString(Map.of("account_ids",
+                List.of(removed, foreign, active, disabled, globalDisabled, admin, UUID.randomUUID())));
+        var response = postMembers(tls.service, "active-batch", body);
+        assertThat(response.statusCode()).as(response.body()).isEqualTo(200);
+        assertThat(response.headers().firstValue("Cache-Control")).contains("no-store");
+        assertThat(json.readTree(response.body())).isEqualTo(json.readTree("""
+                {"items":[{"account_id":"%s","display_name":"本企业姓名"}]}
+                """.formatted(active)));
+        assertThat(jdbc.queryForMap("""
+                SELECT service_id,target,result FROM iam_audit_log WHERE tenant_id=? AND action='MEMBER_ACTIVE_BATCH'
+                """, tenant)).containsEntry("service_id", "form-api").containsEntry("result", "SUCCESS")
+                .containsEntry("target", "FORM");
+        String historical = json.writeValueAsString(Map.of("account_ids", List.of(globalDisabled)));
+        assertThat(json.readTree(batch(tls.service, historical).body()).get(0).get("member_status").asText())
+                .isEqualTo("ACTIVE");
+        assertThat(postMembers(tls.service, "active-batch", historical).body()).isEqualTo("{\"items\":[]}");
+        assertThat(postMembers(tls.anonymous, "active-batch", body).statusCode()).isEqualTo(401);
+        assertThat(postMembers(tls.service, "active-batch?product_code=FORM", body).statusCode()).isEqualTo(400);
+        jdbc.update("UPDATE iam_tenant_subscription SET status='DISABLED' WHERE tenant_id=?", tenant);
+        assertThat(postMembers(tls.service, "active-batch", body).statusCode()).isEqualTo(403);
+    }
+
+    @Test
+    void activeBatchFailsAsAWholeWhenGuardedAndHasItsOwnRateLimit() throws Exception {
+        UUID first = add(tenant, "13670993201", "First", null, "ACTIVE");
+        UUID second = add(tenant, "13670993202", "Second", null, "ACTIVE");
+        String body = json.writeValueAsString(Map.of("account_ids", List.of(first, second)));
+        for (String key : List.of("iam:tenant:" + tenant, "iam:entitlement:" + tenant + ":FORM",
+                "iam:account:ver:" + second, "iam:membership:" + second + ":" + tenant)) {
+            jdbc.update("INSERT INTO iam_auth_state_guard(state_key,operation_id) VALUES (?,?)", key, UUID.randomUUID());
+            var response = postMembers(tls.service, "active-batch", body);
+            assertThat(response.statusCode()).as(key).isEqualTo(503);
+            assertThat(json.readTree(response.body()).get("code").asText()).isEqualTo("AUTH_STATE_UNAVAILABLE");
+            assertThat(response.body()).doesNotContain("items", first.toString(), second.toString());
+            jdbc.update("DELETE FROM iam_auth_state_guard WHERE state_key=?", key);
+        }
+        var items = json.readTree(postMembers(tls.service, "active-batch", body).body()).get("items");
+        assertThat(items.findValuesAsText("display_name")).containsExactlyInAnyOrder("First", "Second");
+        jdbc.update("UPDATE iam_account_tenant SET status='DISABLED' WHERE account_id=?", second);
+        String key = "iam:membership:" + second + ":" + tenant;
+        jdbc.update("INSERT INTO iam_auth_state_guard(state_key,operation_id) VALUES (?,?)", key, UUID.randomUUID());
+        assertThat(postMembers(tls.service, "active-batch", body).statusCode()).isEqualTo(503);
+        jdbc.update("DELETE FROM iam_auth_state_guard WHERE state_key=?", key);
+        assertThat(json.readTree(postMembers(tls.service, "active-batch", body).body()).get("items")
+                .findValuesAsText("display_name")).containsExactly("First");
+        redis.opsForValue().set(ACTIVE_COUNTER, "120", java.time.Duration.ofSeconds(40));
+        assertThat(postMembers(tls.service, "active-batch", body).statusCode()).isEqualTo(429);
+        assertThat(batch(tls.service, body).statusCode()).isEqualTo(200);
     }
 
     @Test
@@ -378,6 +467,7 @@ class InternalMembersIT extends ContainerIntegrationTest {
         var response = batch(tls.service, valid);
         assertThat(response.statusCode()).isEqualTo(200);
         assertThat(response.body()).isEqualTo("[]");
+        assertThat(postMembers(tls.service, "active-batch", valid).body()).isEqualTo("{\"items\":[]}");
         ids.add(UUID.randomUUID());
         var single = json.writeValueAsString(List.of(ids.getFirst()));
         assertThat(batch(tls.service, "{\"account_ids\":" + single + "}").statusCode()).isEqualTo(200);
@@ -388,9 +478,11 @@ class InternalMembersIT extends ContainerIntegrationTest {
                 json.writeValueAsString(Map.of("account_ids", List.of("ABCDEF01-1111-1111-1111-111111111111"))),
                 json.writeValueAsString(Map.of("account_ids", List.of(ids.getFirst(), ids.getFirst()))),
                 json.writeValueAsString(Map.of("account_ids", ids)))) {
-            var rejected = batch(tls.service, invalid);
-            assertThat(rejected.statusCode()).as(rejected.body()).isEqualTo(400);
-            assertThat(json.readTree(rejected.body()).get("code").asText()).isEqualTo("INVALID_REQUEST");
+            for (String operation : List.of("batch", "active-batch")) {
+                var rejected = postMembers(tls.service, operation, invalid);
+                assertThat(rejected.statusCode()).as(rejected.body()).isEqualTo(400);
+                assertThat(json.readTree(rejected.body()).get("code").asText()).isEqualTo("INVALID_REQUEST");
+            }
         }
     }
 

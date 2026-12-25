@@ -1,0 +1,22 @@
+{
+  "login": {"client_id": "cli_22222222222242228222222222222222", "code": "wx-example"},
+  "unbound": {
+    "code": "UNBOUND_EXTERNAL_IDENTITY", "message": "请先绑定手机号",
+    "request_id": "11111111-1111-4111-8111-111111111111",
+    "binding_ticket": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "expires_in": 300
+  },
+  "bind": {"binding_ticket": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "phone_code": "phone-example"},
+  "refresh": {"client_id": "cli_22222222222242228222222222222222", "refresh_token": "rrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrr"},
+  "switch": {"target_tenant_id": "22222222-2222-4222-8222-222222222222"},
+  "tokens": {
+    "access_token": "example", "refresh_token": "sssssssssssssssssssssssssssssssssssssssssss",
+    "token_type": "Bearer", "expires_in": 1800,
+    "tenant_id": "22222222-2222-4222-8222-222222222222", "tenant_fallback": false
+  },
+  "member": {
+    "account_id": "33333333-3333-4333-8333-333333333333", "display_name": "联调员工",
+    "phone_masked": "138****0000", "member_status": "ACTIVE"
+  },
+  "grant": {"invitation_id": "44444444-4444-4444-8444-444444444444"},
+  "blocked": {"status": "BLOCKED", "operationId": "55555555-5555-4555-8555-555555555555"}
+}

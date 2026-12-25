@@ -1,6 +1,5 @@
 module.exports = async ({page,click,text,label,check,assert}) => {
   await page.getByRole('navigation').getByText('全局账号').click()
-  const submit = name => page.getByRole('dialog').getByRole('button',{name,exact:true}).click()
   const search = async name => {
     await label('姓名、用户名、手机号或后四位').fill(name)
     await click('查询')
@@ -16,11 +15,7 @@ module.exports = async ({page,click,text,label,check,assert}) => {
   await click('启用账号')
   await text('正常')
   assert.equal(await page.getByRole('button',{name:'平台角色'}).count(),0)
-  await click('重置密码')
-  await submit('重置密码')
-  await text('本人可以使用新密码直接登录。')
-  assert.ok(await label('一次性展示的新密码').evaluate(input => input.readOnly && input.value.trim().length > 0))
-  await click('关闭')
+  assert.equal(await page.getByRole('button',{name:'重置密码'}).count(),0)
   await search('解绑专测')
   await click('微信绑定')
   await click('解绑')

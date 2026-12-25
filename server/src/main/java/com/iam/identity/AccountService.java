@@ -35,25 +35,16 @@ public class AccountService {
     };
 
     private final JdbcTemplate jdbc;
-    private final AccountPasswordEncoder encoder;
     private final AccountAccessService access;
 
-    public AccountService(JdbcTemplate jdbc, AccountPasswordEncoder encoder, AccountAccessService access) {
+    public AccountService(JdbcTemplate jdbc, AccountAccessService access) {
         this.jdbc = jdbc;
-        this.encoder = encoder;
         this.access = access;
     }
 
     @JsonNaming(PropertyNamingStrategies.SnakeCaseStrategy.class)
     public record Account(UUID accountId, String username, String phoneMasked, String displayName,
                           String accountType, String platformRole, String status, boolean mustChangePassword) {}
-    @JsonNaming(PropertyNamingStrategies.SnakeCaseStrategy.class)
-    public record Created(Account account, String initialPassword) {
-        @Override
-        public String toString() {
-            return "Created[accountId=" + account.accountId() + "]";
-        }
-    }
     public record Page(List<Account> items, long page, int size, long total) {}
     @JsonNaming(PropertyNamingStrategies.SnakeCaseStrategy.class)
     public record Identity(UUID id, String provider, String appId, long createdAt) {}
@@ -64,22 +55,12 @@ public class AccountService {
         String normalized = InputNormalizer.phone(phone);
         lockPersonalPhone(normalized);
         // 复用时不更新账号。共享锁保证调用方完成成员写入前账号不会被并发停用。
-        Account account = insertPersonal(normalized, null).orElseGet(() -> jdbc.query(
+        Account account = insertPersonal(normalized).orElseGet(() -> jdbc.query(
                 "SELECT " + COLUMNS + " FROM iam_account WHERE phone=? AND account_type='PERSONAL' FOR SHARE",
                 ACCOUNT, normalized).stream().findFirst()
                 .orElseThrow(() -> new BusinessException(ErrorCode.RESOURCE_CONFLICT)));
         if (!"ACTIVE".equals(account.status())) throw new BusinessException(ErrorCode.ACCESS_DENIED);
         return account;
-    }
-
-    /** 仅供阶段 8 下线前的旧添加成员接口使用。并发未胜出时不返回初始凭证。 */
-    @Transactional(propagation = Propagation.MANDATORY)
-    public Optional<Created> tryCreateForLegacyMembership(String phone) {
-        String normalized = InputNormalizer.phone(phone);
-        String password = AccountPasswordPolicy.PERSONAL.generate();
-        String hash = encoder.encode(AccountPasswordPolicy.PERSONAL, password);
-        lockPersonalPhone(normalized);
-        return insertPersonal(normalized, hash).map(account -> new Created(account, password));
     }
 
     // 在取得账号行锁前按标准化手机号串行，事务结束自动释放。
@@ -88,11 +69,11 @@ public class AccountService {
                 row -> {}, normalized);
     }
 
-    private Optional<Account> insertPersonal(String phone, String hash) {
+    private Optional<Account> insertPersonal(String phone) {
         return jdbc.query("""
-                INSERT INTO iam_account(phone, display_name, password_hash, account_type)
-                VALUES (?, ?, ?, 'PERSONAL') ON CONFLICT (phone) DO NOTHING RETURNING
-                """ + COLUMNS, ACCOUNT, phone, LogSanitizer.maskPhone(phone), hash).stream().findFirst();
+                INSERT INTO iam_account(phone, display_name, account_type)
+                VALUES (?, ?, 'PERSONAL') ON CONFLICT (phone) DO NOTHING RETURNING
+                """ + COLUMNS, ACCOUNT, phone, LogSanitizer.maskPhone(phone)).stream().findFirst();
     }
 
     public Account get(UUID id) {

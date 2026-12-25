@@ -338,6 +338,23 @@ class AdminBffIT extends WebAuthFixture {
     }
 
     @Test
+    void invitationProductsFollowOnlyTheCurrentTenantSubscription() throws Exception {
+        var tenant = tenantAdmin();
+        var browser = authenticated("tenant");
+        String path = "invitation-products";
+        var result = bff("GET", path, browser, null, null);
+        assertThat(result.statusCode()).isEqualTo(200);
+        assertThat(result.headers().firstValue("Cache-Control")).contains("no-store");
+        var products = json.readTree(result.body());
+        assertThat(products.size()).isOne();
+        assertThat(products.get(0).path("product_id").asText()).isEqualTo(product.toString());
+        assertThat(bff("GET", path + "?tenant_id=" + tenant, browser, null, null).statusCode()).isEqualTo(400);
+        assertThat(bff("POST", path, browser, SITE, "{}").statusCode()).isBetween(400, 499);
+        jdbc.update("UPDATE iam_tenant_subscription SET status='DISABLED' WHERE tenant_id=?", tenant);
+        assertThat(bff("GET", path, browser, null, null).body()).isEqualTo("[]");
+    }
+
+    @Test
     void proxyRetainsLiveMembershipAndRouteChecks() throws Exception {
         var tenant = tenantAdmin();
         var browser = authenticated("tenant");
@@ -364,6 +381,7 @@ class AdminBffIT extends WebAuthFixture {
     void proxyRefusesCallerCredentialsAndNonAdminTargets() throws Exception {
         platform();
         var browser = authenticated("platform");
+        assertThat(bff("GET", "invitation-products", browser, null, null).statusCode()).isEqualTo(403);
         var mixed = HttpRequest.newBuilder(URI.create("http://localhost:" + port + PREFIX + TENANTS))
                 .header("Cookie", NAME + "=" + browser.cookie()).header("Authorization", "Bearer caller").GET().build();
         assertThat(http.send(mixed, HttpResponse.BodyHandlers.ofString()).statusCode()).isEqualTo(403);

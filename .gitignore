@@ -16,4 +16,5 @@ server/target/
 /web/node_modules/
 /web/**/node_modules/
 /web/apps/*/dist/
+/web/apps/admin/dist-invitation/
 !/web/apps/*/.env.example

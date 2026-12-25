@@ -17,6 +17,10 @@ module.exports = async ({page,click,label,text,check,assert}) => {
   assert.equal(await label('登录账号').inputValue(),'13500001111')
   await click('关闭')
   assert.equal(await page.getByRole('button',{name:/设为管理员|撤销管理员/}).count(),0)
+  await row.getByText('编辑',{exact:true}).click()
+  await label('企业内称呼').fill('成员专测新称呼')
+  await submit('保存')
+  await row.filter({hasText:'成员专测新称呼'}).waitFor()
   for (const [op,confirm,after] of [['禁用','禁用成员','已禁用'],['恢复','恢复成员','正常'],['移除','移除成员','已移除']]) {
     await row.getByText(op,{exact:true}).click()
     await submit(confirm)

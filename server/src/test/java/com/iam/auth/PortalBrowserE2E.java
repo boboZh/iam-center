@@ -14,6 +14,11 @@ import java.util.concurrent.TimeUnit;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.core.env.ConfigurableEnvironment;
+import org.springframework.test.context.ActiveProfiles;
+import org.springframework.test.context.TestPropertySource;
+import org.springframework.test.context.support.TestPropertySourceUtils;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 
@@ -21,7 +26,11 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.awaitility.Awaitility.await;
 
 /** 单独以 -Dit.test=PortalBrowserE2E 运行。浏览器和 Nginx 使用隔离的本地 HTTPS 端口。 */
+@ActiveProfiles("test")
+@TestPropertySource(properties = "iam.sms.resend-seconds=1")
 class PortalBrowserE2E extends WebAuthFixture {
+    @Autowired MockSmsGateway gateway;
+    @Autowired ConfigurableEnvironment environment;
     private static final int HTTPS_PORT = availablePort();
     @TempDir Path tempRoot;
 
@@ -59,7 +68,12 @@ class PortalBrowserE2E extends WebAuthFixture {
     }
 
     private void browser(String scenario, String entry) throws Exception {
+        browser(scenario, entry, java.util.Map.of());
+    }
+
+    private void browser(String scenario, String entry, java.util.Map<String, String> fixtures) throws Exception {
         var input = new LinkedHashMap<String, Object>();
+        input.put("fixtures", fixtures);
         input.put("scenario", scenario);
         input.put("params", parameters(entry));
         input.put("identifier", "business".equals(entry) ? phone : username);
@@ -202,6 +216,66 @@ class PortalBrowserE2E extends WebAuthFixture {
     }
 
     @Test
+    void adminInvitation() throws Exception {
+        var tenant = tenantAdmin();
+        var number = Long.toString(PHONES.incrementAndGet());
+        String prefix = "iam.invitation.entries." + jdbc.queryForObject(
+                "SELECT product_code FROM iam_product WHERE id=?", String.class, product) + ".";
+        TestPropertySourceUtils.addInlinedPropertiesToEnvironment(environment,
+                prefix + "url=https://app.test/start", prefix + "client-id=" + web.getClientId());
+        var input = new LinkedHashMap<String, Object>();
+        input.put("scenario", "admin-invitation");
+        input.put("params", parameters("tenant"));
+        input.put("business", parameters("business"));
+        input.put("identifier", username);
+        input.put("password", password);
+        input.put("number", number);
+        input.put("product", product);
+        input.put("tenant", tenant);
+        input.put("clientSecret", clientSecret);
+        input.put("replacement", com.iam.identity.AccountPasswordPolicy.PERSONAL.generate());
+        input.put("serverPort", port);
+        input.put("httpsPort", HTTPS_PORT);
+        System.out.println("Invitation test gateway port " + HTTPS_PORT);
+        var process = startNode("../web/apps/portal/tests/browser.cjs", "invitation");
+        try (var pipe = process.outputWriter(java.nio.charset.StandardCharsets.UTF_8)) {
+            // 仅用测试进程的标准输入交付模拟短信，不增加 HTTP 取码入口。
+            pipe.write(json.writeValueAsString(input));
+            pipe.newLine();
+            pipe.flush();
+            for (var purpose : java.util.List.of(SmsPurpose.ACCEPT_INVITATION, SmsPurpose.SET_PASSWORD,
+                    SmsPurpose.LOGIN, SmsPurpose.RESET_PASSWORD)) {
+                String code = await().atMost(25, TimeUnit.SECONDS).until(() -> {
+                    if (!process.isAlive()) throw new IllegalStateException("浏览器提前退出 " + purpose);
+                    return gateway.take(number, purpose);
+                }, java.util.Objects::nonNull);
+                if (purpose == SmsPurpose.ACCEPT_INVITATION) {
+                    assertThat(jdbc.queryForObject("SELECT count(*) FROM iam_account WHERE phone=?", Integer.class, number)).isZero();
+                }
+                if (purpose == SmsPurpose.SET_PASSWORD) {
+                    assertThat(jdbc.queryForObject("SELECT password_hash IS NULL FROM iam_account WHERE phone=?",
+                            Boolean.class, number)).isTrue();
+                }
+                pipe.write(code);
+                pipe.newLine();
+                pipe.flush();
+            }
+            assertThat(process.waitFor(20, TimeUnit.SECONDS)).isTrue();
+            assertThat(process.exitValue()).isZero();
+        } finally {
+            stopBrowser(process);
+        }
+        assertThat(jdbc.queryForObject("""
+                SELECT count(*) FROM iam_account a JOIN iam_account_tenant m USING(account_id)
+                JOIN iam_tenant_invitation i ON i.invitation_id=m.join_invitation_id
+                JOIN iam_recent_tenant r ON r.account_id=a.account_id AND r.tenant_id=m.tenant_id
+                WHERE m.tenant_id=? AND r.product_id=? AND a.phone=? AND a.account_type='PERSONAL'
+                AND a.password_hash IS NOT NULL AND a.account_token_version=3 AND NOT a.must_change_password
+                AND m.iam_role='MEMBER' AND m.status='ACTIVE' AND i.status='ACCEPTED' AND i.accepted_account_id=a.account_id
+                """, Integer.class, tenant, product, number)).isOne();
+    }
+
+    @Test
     void adminMembers() throws Exception {
         var tenant = tenantAdmin();
         browser("admin-members", "tenant");
@@ -256,7 +330,7 @@ class PortalBrowserE2E extends WebAuthFixture {
                 INSERT INTO iam_auth_state_guard(state_key,operation_id,created_at)
                 VALUES (?,?,now()-interval '10 minutes')
                 """, recover, java.util.UUID.randomUUID());
-        browser("admin-operations", "platform");
+        browser("admin-operations", "platform", java.util.Map.of("retry", retry, "recover", recover));
         assertThat(jdbc.queryForObject("SELECT count(*) FROM iam_auth_state_guard WHERE state_key=?", Integer.class, recover)).isZero();
         assertThat(jdbc.queryForObject("SELECT count(*) FROM iam_auth_state_outbox WHERE state_key=?", Integer.class, retry)).isZero();
         for (String key : java.util.List.of(retry,recover)) {

@@ -64,3 +64,15 @@ test('仅接受本站授权地址，改密和继续授权共用校验', () => {
   const authorize = '/oauth2/authorize?state=one%2Btwo'
   assert.equal(parseContext('flow', { next: 'CONTINUE', entry: 'TENANT', authorize }, 'token').authorize, authorize)
 })
+
+test('自助改密仅个人账号要求布尔密码状态', () => {
+  const personal = { next: 'SELF_PASSWORD', account_type: 'PERSONAL' }
+  for (const password_set of [undefined, null, 0, 'false']) {
+    assert.throws(() => parseContext('password', { ...personal, password_set }, 'token'))
+  }
+  for (const password_set of [true, false]) {
+    assert.equal(parseContext('password', { ...personal, password_set }, 'token').password_set, password_set)
+  }
+  const admin = { ...personal, account_type: 'TENANT_ADMIN' }
+  assert.deepEqual(parseContext('password', admin, 'token'), { ...admin, csrf: 'token' })
+})

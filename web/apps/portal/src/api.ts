@@ -1,16 +1,18 @@
 import type { Router } from 'vue-router'
 import { checkResponse, loadContext, PortalError, readCsrf } from './context'
 
-type PortalAction = 'login' | 'change-password' | 'confirm-tenant' | 'logout'
+type PortalAction = 'invitations/preview' | 'invitations/accept'
+  | 'login' | 'sms/send' | 'login/sms' | 'password/set' | 'password/reset-by-sms' | 'change-password' | 'confirm-tenant' | 'logout'
 
-export async function post(path: PortalAction, csrf: string, body?: Record<string, string>) {
-  const response = await fetch('/api/auth/' + path, {
+export async function post(path: PortalAction, csrf: string, body?: Record<string, string | boolean>) {
+  const invitation = path.startsWith('invitations/')
+  const response = await fetch((invitation ? '/api/' : '/api/auth/') + path, {
     method: 'POST', mode: 'same-origin', credentials: 'same-origin', redirect: 'error',
     cache: 'no-store', referrerPolicy: 'strict-origin',
     headers: { 'X-CSRF-Token': csrf, 'Content-Type': 'application/json', Accept: 'application/json' },
     body: JSON.stringify(body),
   })
-  await checkResponse(response, path === 'login' ? 200 : 204)
+  await checkResponse(response, invitation || path === 'login' || path === 'login/sms' ? 200 : 204)
   return response
 }
 

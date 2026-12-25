@@ -1,5 +1,10 @@
 # 开发问题与结论
 
+## 2026-12-25 · 企业邀请与双方式登录阶段 6
+
+- **Q8 已处理 · 本人密码状态**　接受无目标产品的邀请后可能仅有有效 SSO。[本人查询](../server/src/main/java/com/iam/auth/CurrentIdentityController.java) 虽有 `password_set`，使用 Cookie 时还要求处于确认租户或继续授权步骤。经确认，阶段 6.3 已在个人账号的 [SELF_PASSWORD 页面上下文](../server/src/main/java/com/iam/auth/PortalContextController.java) 中补充本人 `password_set`，供页面区分首次设置和凭旧密码修改。保持管理账号、强制改密及本人查询接口不变。
+- **Q9 已处理 · 邀请可选产品**　需求 §4.2.1 要求从本企业有效订阅的启用产品中选择。[管理 BFF](../server/src/main/java/com/iam/admin/bff/BffProxyController.java) 原先仅代理 `/api/admin/**`，其中产品、订阅查询限平台管理员。已有 `GET /api/iam/tenants/{tenant_id}/products` 提供所需数据。经确认，阶段 6.5 已新增无参数的 `GET /bff/admin/invitation-products`，仅当前租户专用管理员可用。服务端按会话租户调用该接口，保持原有平台权限和浏览器凭证边界。
+
 ## 2026-12-25 · 企业邀请阶段 5
 
 - **Q6 已确认**　指定产品的入企邀请同时赋予该产品基础访问资格，无需二次审批。产品按企业和账号幂等建档、落实基础角色及预分配，门店、业务角色和数据权限归产品。未指定产品仅建立企业成员关系。其他产品可从通讯录独立授权。

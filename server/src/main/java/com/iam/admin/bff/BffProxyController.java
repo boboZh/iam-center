@@ -18,6 +18,7 @@ import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.HttpMediaTypeNotAcceptableException;
 import org.springframework.web.accept.ContentNegotiationManager;
+import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestMethod;
 import org.springframework.web.bind.annotation.RestController;
@@ -36,6 +37,26 @@ final class BffProxyController {
         this.browser = browser;
         this.transport = transport;
         this.negotiation = negotiation;
+    }
+
+    // 只允许会话所属企业的有效产品，浏览器不提供租户或上游路径。
+    @GetMapping("/bff/admin/invitation-products")
+    ResponseEntity<byte[]> invitationProducts(HttpServletRequest request, HttpServletResponse response)
+            throws IOException, HttpMediaTypeNotAcceptableException {
+        browser.requireConfiguration();
+        if (request.getHeader(HttpHeaders.AUTHORIZATION) != null) throw BffBrowser.denied();
+        if (request.getQueryString() != null || request.getInputStream().read() != -1) throw invalid();
+        InternalJson.prepareResponse(negotiation, new ServletWebRequest(request), response);
+        String cookie = BffBrowser.cookie(request);
+        var view = authorized.view(cookie, response);
+        if (!"tenant".equals(view.entry()) || !"TENANT_ADMIN".equals(view.role()) || view.tenant_id() == null) {
+            throw new BusinessException(ErrorCode.FORBIDDEN_ADMIN_SCOPE);
+        }
+        String path = "/api/iam/tenants/" + view.tenant_id() + "/products";
+        var result = authorized.send(cookie, response, access -> transport.send(path, HttpRequest.newBuilder()
+                .header(HttpHeaders.ACCEPT, MediaType.APPLICATION_JSON_VALUE)
+                .header(HttpHeaders.AUTHORIZATION, "Bearer " + access).GET()));
+        return BffFailureAudit.forwarded(request, reply(result));
     }
 
     @RequestMapping(value = "/bff/admin/api/admin/**", method = {RequestMethod.GET, RequestMethod.POST,

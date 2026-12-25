@@ -7,6 +7,7 @@
     "dev:portal": "npm run dev -w @iam/portal",
     "dev:admin": "npm run dev -w @iam/admin",
     "build:portal": "npm run build -w @iam/portal",
+    "build:invitation": "npm run build -w @iam/admin -- --mode invitation --outDir dist-invitation",
     "build:admin": "npm run build -w @iam/admin",
     "build": "npm run build --workspaces --if-present",
     "typecheck": "npm run typecheck --workspaces --if-present"

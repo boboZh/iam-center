@@ -46,3 +46,13 @@ button:disabled { color: #5c6d68; background: #e5ebe9; cursor: default; }
   h1 { font-size: 24px; line-height: 34px; }
   form { gap: 16px; margin-top: 20px; }
 }
+.methods, .code-row { display: flex; gap: 8px; }
+.methods { margin: 24px 0 0; padding: 4px; background: #f0f5f3; border-radius: 12px; }
+.methods button, .code-row button { margin: 0; font-size: 15px; padding: 8px; }
+.methods button { min-height: 40px; color: #526b67; background: transparent; }
+.methods [aria-pressed=true] { background: white; color: #006e61; box-shadow: 0 1px 4px #103d3720; }
+.sms { display: grid; gap: 8px; min-width: 0; }
+.code-row button { width: auto; min-width: 108px; flex: none; }
+.code-row button:enabled { color: #006e61; background: #def5ee; }
+.code-row button:enabled:hover { background: #caeee4; }
+.text-action, .text-action:hover { background: transparent; color: #006e61; margin: 0; min-height: 32px; padding: 0; width: fit-content; justify-self: end; }

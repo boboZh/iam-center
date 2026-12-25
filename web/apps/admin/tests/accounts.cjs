@@ -19,6 +19,7 @@ module.exports = async ({page,click,text,label,check,assert}) => {
   await click('重置密码')
   await submit('重置密码')
   await text('本人可以使用新密码直接登录。')
+  assert.ok(await label('一次性展示的新密码').evaluate(input => input.readOnly && input.value.trim().length > 0))
   await click('关闭')
   await search('解绑专测')
   await click('微信绑定')

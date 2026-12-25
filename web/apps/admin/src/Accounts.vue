@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { ref, shallowRef } from 'vue'
 import { api, roles, explain, type Status } from './api'
+import { invitationMode } from './memberMode'
 import Records from './Records.vue'
 import Editor from './Editor.vue'
 
@@ -56,7 +57,7 @@ async function save() {
         <td>
           <button v-if="row.account_type!=='TENANT_ADMIN' || row.status==='DISABLED'"
             @click="open(row.status==='ACTIVE'?'禁用账号':'启用账号',row)">{{ row.status==='ACTIVE'?'禁用':'启用' }}</button>
-          <button @click="open('重置密码',row)">重置密码</button>
+          <button v-if="!invitationMode || row.account_type !== 'PERSONAL'" @click="open('重置密码',row)">重置密码</button>
           <button v-if="row.account_type==='PERSONAL'" @click="open('微信绑定',row)">微信绑定</button>
         </td>
       </tr>

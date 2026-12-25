@@ -24,7 +24,8 @@ public class AdminBffSecurity {
                 .addFilterBefore(new BffFailureAudit(audit, mappings), SecurityContextHolderFilter.class)
                 .csrf(c -> c.disable())
                 .authorizeHttpRequests(a -> a
-                        .requestMatchers(HttpMethod.GET, "/bff/admin/session", "/bff/admin/callback").permitAll()
+                        .requestMatchers(HttpMethod.GET, "/bff/admin/session", "/bff/admin/callback",
+                                "/bff/admin/invitation-products").permitAll()
                         .requestMatchers(HttpMethod.POST, "/bff/admin/login", "/bff/admin/logout", "/bff/admin/logout-all").permitAll()
                         .requestMatchers("/bff/admin/api/admin/**").permitAll()
                         .anyRequest().denyAll())

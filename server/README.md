@@ -146,6 +146,7 @@ SELECT redirect_uris FROM oauth2_registered_client WHERE client_id = 'iam-admin-
 | `GET /bff/admin/session` | 通过同源 fetch 读取。响应头返回 CSRF 值。未登录返回 `{"authenticated":false}`，已登录另含 `entry`、`role`、`display_name`、`tenant_id` 和 `tenant_name`，平台入口的租户字段为空。 |
 | `POST /bff/admin/login` | 仅提交 JSON `{"entry":"platform"}` 或 `{"entry":"tenant"}`。将当前窗口导航到响应的 `authorize`。同一预会话仅最新的授权事务有效，5 分钟过期。 |
 | `GET /bff/admin/callback` | 由授权端点回跳。原子消费 state，兑换授权码并校验 nonce。成功后轮换 Cookie，302 至 `/platform` 或 `/tenant`。管理页需重新查询 session 取得新 CSRF 值。 |
+| `GET /bff/admin/invitation-products` | 仅当前租户专用管理员可读，无参数。BFF 以会话租户调用 `GET /api/iam/tenants/{tenant_id}/products`，返回有效订阅的启用产品。 |
 | `/bff/admin/api/admin/**` | 在原管理路径前加 `/bff/admin`，保留方法、查询参数和 JSON 请求体。服务端附加管理 AT，原管理接口继续校验角色和数据范围。一次性密码等敏感结果只展示一次。 |
 | `POST /bff/admin/logout` | 空请求体。成功后将当前窗口导航到返回的 `redirect`，固定为 Portal 的 `/logout`。用户确认后由 Portal 同源 POST 清当前 SSO，停留在退出完成页。 |
 | `POST /bff/admin/logout-all` | 空请求体。成功返回 204，服务端撤销账号全部会话并清理当前管理 Cookie。其他浏览器下次请求发现会话失效时清理本站会话。 |
@@ -158,7 +159,7 @@ Redis 以 Cookie 摘要定位会话，AT 和 RT 加密保存，存活时间受 R
 
 管理站点只读展示预置的 `iam-admin-web`。管理 BFF 在转发前拒绝对它的配置替换和密钥轮换，返回 403 `FORBIDDEN_ADMIN_SCOPE` 并记录拒绝审计。该客户端的回调地址和密钥由部署运维人员维护，变更时需同步注册信息与各实例的部署配置。业务客户端仍可按权限通过管理站点维护。
 
-在 `web` 目录执行 `npm run build` 构建 Portal 和公共管理平台，配置好 Docker、Nginx、OpenSSL、Chrome 和 Node 可加载的 Playwright 后，在 `server` 目录执行 `mvn -Pintegration -Dit.test=AdminBffIT,PortalBrowserE2E verify`。管理页面用例在 Chrome 访问真实双域站点，通过同源 BFF 完成登录、业务操作和退出，数据写入隔离的 PostgreSQL 和 Redis。单独验证 BFF 的浏览器用例保留空白管理域文档以隔离页面逻辑。
+在 `web` 目录依次执行 `npm run build` 和 `npm run build:invitation` 构建 Portal、公共管理平台及邀请验收版本，配置好 Docker、Nginx、OpenSSL、Chrome 和 Node 可加载的 Playwright 后，在 `server` 目录执行 `mvn -Pintegration -Dit.test=AdminBffIT,PortalBrowserE2E verify`。管理页面用例在 Chrome 访问真实双域站点，通过同源 BFF 完成登录、业务操作和退出，数据写入隔离的 PostgreSQL 和 Redis。单独验证 BFF 的浏览器用例保留空白管理域文档以隔离页面逻辑。
 
 ## 公共管理端 API
 
@@ -372,7 +373,7 @@ SSO 已接入服务端密码和短信登录、改密门禁和 SAS 授权。管�
 静态 Portal 无法读取上一跳的 302 响应头。同源页面通过 `GET /api/auth/portal-context` 临时读取当前 Cookie 绑定的 `X-CSRF-Token` 响应头和页面状态。请求不带查询参数和 Authorization。接口不创建或续期会话，响应禁止缓存。按 `X-Portal-Page` 请求头区分用途。
 
 - `flow` 从预会话重新校验客户端、回调及入口，返回 `entry` 和 `next`。仅在 CONTINUE 时提供原站授权路径 `authorize`。
-- `password` 区分 CHANGE_PASSWORD 和 SELF_PASSWORD，返回密码规则所需的 `account_type`。只有强制改密提供重新登录的原授权路径。超级管理员禁止应用改密。
+- `password` 区分 CHANGE_PASSWORD 和 SELF_PASSWORD，返回密码规则所需的 `account_type`。个人账号的 SELF_PASSWORD 另返回布尔值 password_set，区分首次设密与旧密码修改。只有强制改密提供重新登录的原授权路径。超级管理员禁止应用改密。
 - `logout` 仅检查当前 SSO，不需要正在进行的授权事务。写操作仍由原接口校验 Origin 和 CSRF。
 
 登录及确认成功后页面重新读取状态，核对轮换后的 CSRF 再续接。详见[页面和真实浏览器联测](../web/README.md#auth-portal)。

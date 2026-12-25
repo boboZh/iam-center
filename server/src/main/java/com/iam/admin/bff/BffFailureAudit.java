@@ -38,6 +38,7 @@ final class BffFailureAudit extends OncePerRequestFilter {
                 new Route(mvc.pattern("/bff/admin/callback"), "BFF_CALLBACK"),
                 new Route(mvc.pattern("/bff/admin/logout"), "BFF_LOGOUT"),
                 new Route(mvc.pattern("/bff/admin/logout-all"), "BFF_LOGOUT_ALL"),
+                new Route(mvc.pattern("/bff/admin/invitation-products"), "BFF_PROXY_READ"),
                 new Route(mvc.pattern(HttpMethod.GET, "/bff/admin/api/admin/**"), "BFF_PROXY_READ"),
                 new Route(mvc.pattern(HttpMethod.HEAD, "/bff/admin/api/admin/**"), "BFF_PROXY_READ"),
                 new Route(mvc.pattern("/bff/admin/api/admin/**"), "BFF_PROXY_WRITE"));

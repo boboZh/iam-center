@@ -6,9 +6,9 @@ const path = require('node:path')
 const os = require('node:os')
 const assert = require('node:assert/strict')
 const { setTimeout: wait } = require('node:timers/promises')
-const input = JSON.parse(fs.readFileSync(0, 'utf8'))
-const { scenario, params, httpsPort, serverPort, password, replacement } = input
-const origin = 'https://auth.iam.test:' + httpsPort
+const pipe = process.argv[2] === 'invitation'
+  ? require('node:readline').createInterface({ input: process.stdin })[Symbol.asyncIterator]() : null
+let input, scenario, params, httpsPort, serverPort, password, replacement, origin
 // Node 被强制终止时，JUnit 仍会清理本次测试的证书和网关配置。
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'iam-portal-'))
 
@@ -25,7 +25,7 @@ function gateway() {
       .replaceAll('8443', String(httpsPort)).replace('host.docker.internal:8080', '127.0.0.1:' + serverPort)
       .replaceAll('/etc/nginx/conf.d', tmp).replaceAll('/etc/nginx/tls', tmp)
       .replaceAll('/srv/portal', path.resolve(__dirname, '../dist'))
-      .replaceAll('/srv/admin', scenario.startsWith('admin-') ? path.resolve(__dirname, '../../admin/dist') : path.join(tmp, 'admin'))
+      .replaceAll('/srv/admin', scenario.startsWith('admin-') ? path.resolve(__dirname, pipe ? '../../admin/dist-invitation' : '../../admin/dist') : path.join(tmp, 'admin'))
       .replaceAll('listen 443', 'listen 127.0.0.1:' + httpsPort)
       .replace('/dev/stdout', 'access.log')
     fs.writeFileSync(path.join(tmp, name), config)
@@ -33,6 +33,16 @@ function gateway() {
   fs.writeFileSync(path.join(tmp, 'test.conf'), `daemon off; pid nginx.pid; events {} http {
     types { text/html html; text/css css; application/javascript js; image/png png; image/svg+xml svg; }
     access_log off; include iam.conf;
+    ${pipe ? `server {
+      listen 127.0.0.1:${httpsPort} ssl;
+      server_name app.test;
+      ssl_certificate fullchain.pem;
+      ssl_certificate_key privkey.pem;
+      default_type text/html;
+      location = /callback { return 200 '<title>产品回调</title>'; }
+      location = /start { return 200 '<title>产品入口</title>'; }
+      location / { return 404; }
+    }` : ''}
   }`)
   return spawn('nginx', ['-p', tmp + '/', '-c', 'test.conf', '-e', 'stderr'], { stdio: 'inherit' })
 }
@@ -131,6 +141,7 @@ async function exercise(browser) {
   context.on('weberror', e => errors.push(e.error().name))
   context.setDefaultTimeout(6500)
   if (scenario.startsWith('admin-')) {
+    if (pipe) input.readSms = async () => (await pipe.next()).value
     await require('../../admin/tests/browser.cjs')(page, input, origin, checkLayout)
     assert.deepEqual(errors, [])
     return
@@ -155,6 +166,7 @@ async function exercise(browser) {
   const identifier = page.getByLabel(params.scope === 'openid' ? '手机号' : '用户名')
   await identifier.waitFor()
   if (scenario === 'login') await checkLayout(page, 'login')
+  if (params.scope === 'openid') await page.getByRole('button', { name: '密码登录' }).click()
   const cookie = async () => (await context.cookies(origin)).find(c => c.name === '__Host-iam')
   const before = await cookie()
   assert.ok(before.secure && before.httpOnly && before.sameSite === 'Lax' && before.path === '/')
@@ -267,7 +279,8 @@ async function main() {
     browser = await chromium.launch({
       channel: 'chrome', headless: true,
       // 保持测试库已登记的完整回调地址，仅在 Chrome 内将连接转给临时 Nginx。
-      args: ['--no-proxy-server', '--host-resolver-rules=MAP auth.iam.test 127.0.0.1, MAP admin.iam.test:8443 127.0.0.1:' + httpsPort + ', MAP * ~NOTFOUND'],
+      args: ['--no-proxy-server', '--host-resolver-rules=MAP auth.iam.test 127.0.0.1, MAP admin.iam.test:8443 127.0.0.1:' + httpsPort +
+        (pipe ? ', MAP app.test:443 127.0.0.1:' + httpsPort : '') + ', MAP * ~NOTFOUND'],
     })
     await exercise(browser)
   } finally {
@@ -283,7 +296,13 @@ async function main() {
   }
 }
 
-main().catch(error => {
+async function start() {
+  input = JSON.parse(pipe ? (await pipe.next()).value : fs.readFileSync(0, 'utf8'))
+  ;({ scenario, params, httpsPort, serverPort, password, replacement } = input)
+  origin = 'https://auth.iam.test:' + httpsPort
+  try { await main() } finally { if (pipe) process.stdin.destroy() }
+}
+start().catch(error => {
   // 浏览器异常可能包含授权查询串和表单值。
   console.error(scenario, error.name, error.stack.split('\n').filter(line => /\.cjs:\d+/.test(line)).join('\n'))
   process.exitCode = 1

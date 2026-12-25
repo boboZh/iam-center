@@ -21,8 +21,9 @@
 
 | 页面 | 行为 |
 | --- | --- |
-| `/login` | 业务入口使用手机号，平台和租户管理入口支持用户名或手机号。登录后按 `next` 继续。 |
-| `/change-password` | 支持管理员强制改密和已建立 SSO 后的自助改密。成功后全部会话失效，强制改密可继续原授权请求重新登录，自助改密从原应用重新进入。 |
+| `/login` | 业务入口默认手机号和短信验证码，可切换密码登录或找回已有密码。平台和租户管理仅使用专用用户名和密码。登录后按 `next` 继续。 |
+| `/invite` | 打开邀请后清除地址片段，预览后明确确认。支持本人免码或短信核验，按接续结果进入受邀产品或显示加入结果。 |
+| `/change-password` | 支持管理员强制改密和已建立 SSO 后的自助改密。无密码个人账号核验本人手机号后可首次设密。成功后全部会话失效，强制改密可继续原授权请求重新登录，自助改密从原应用重新进入。 |
 | `/select-tenant` | 仅在租户管理确认阶段从 `/api/iam/me` 读取候选，提交所选 `tenant_id`。 |
 | `/oauth/callback` | 授权续接过渡页。仅向本站 SAS 恢复原请求，由 SAS 向已登记的客户端回调发送授权码。 |
 | `/forbidden`、`/denied` | 分别提示没有可用租户、授权导航被拒绝。Nginx 为顶层浏览器导航展示 403 页面，接口请求仍返回 JSON。 |
@@ -35,13 +36,17 @@ npm run build:portal
 node --experimental-strip-types --test apps/portal/tests/*.test.mjs
 ```
 
-真实联测另需 Docker、Java 21、Maven、Nginx、OpenSSL、Chrome 和 Node.js 可解析的 `playwright` 模块。模块可通过 `NODE_PATH` 指向本地测试工具目录。确保 Maven 子进程的 PATH 使用 Node.js 22.12+。先在 `web` 目录执行 `npm run build` 构建两站，再在 `server` 目录运行以下命令。
+真实联测另需 Docker、Java 21、Maven、Nginx、OpenSSL、Chrome 和 Node.js 可解析的 `playwright` 模块。模块可通过 `NODE_PATH` 指向本地测试工具目录。确保 Maven 子进程的 PATH 使用 Node.js 22.12+。先在 `web` 目录依次运行 `npm run build` 和 `npm run build:invitation`。用 `node apps/portal/tests/pages.cjs` 和 `node apps/admin/tests/pages.cjs` 检查模拟响应下的页面行为。再在 `server` 目录运行以下命令。
 
 ```sh
 mvn -Pintegration -Dit.test=PortalContextIT,AdminBffIT,PortalBrowserE2E verify
 ```
 
-`PortalBrowserE2E` 单独指定时才运行。测试使用临时 HTTPS 证书、仓库网关配置、真实 Spring Boot 和隔离的 PostgreSQL、Redis。Chrome 将认证和管理域名指向临时网关。业务授权回跳验证到 SAS 的 302 和原 state，管理端则由真实 BFF 接收回调。可将 `PORTAL_SCREENSHOTS` 和 `ADMIN_SCREENSHOTS` 分别指向已有的空目录保存页面截图。
+`PortalBrowserE2E` 单独指定时才运行。测试使用临时 HTTPS 证书、仓库网关配置、真实 Spring Boot 和隔离的 PostgreSQL、Redis。Chrome 将认证和管理域名指向临时网关。业务授权回跳验证到 SAS 的 302 和原 state，管理端则由真实 BFF 接收回调。
+
+专项用例 `PortalBrowserE2E#adminInvitation` 使用独立的管理站邀请构建和两个 Chrome 会话。测试通过进程管道投递模拟短信，重发窗口在测试中缩短至 1 秒。产品入口和 BFF 由测试替身模拟，IAM 实际签发并兑换授权码。断言确认前无新账号、首次设密前无密码、定向进入受邀企业以及凭证版本递增。测试不访问公司短信或实际业务产品。
+
+可将 `PORTAL_SCREENSHOTS` 和 `ADMIN_SCREENSHOTS` 分别指向已有的空目录保存页面截图。
 
 ## 公共管理平台
 
@@ -50,6 +55,7 @@ mvn -Pintegration -Dit.test=PortalContextIT,AdminBffIT,PortalBrowserE2E verify
 - `/platform` 按角色显示租户与订阅、产品、全局账号、OAuth 客户端、签名密钥、审计和授权状态运维。审计员仅能查看首页及审计。Outbox 重试和 Guard 恢复只向平台管理员及超级管理员开放，逐条二次确认。
 - 编辑租户订阅时保留打开表单时的版本，开通新订阅使用版本 0。提交前重新读取列表，写入时由服务端复核版本。冲突后关闭旧表单并刷新订阅，请核对状态和有效期后重新操作。页面不会自动重试写入。
 - `iam-admin-web` 在平台只读，回调地址和密钥由部署运维人员维护。业务客户端的注册与管理见[服务端说明](../server/README.md)。
-- `/tenant` 仅管理当前租户成员。新建账号一次性显示初始凭证，复用已有账号时沿用原密码。
+- `/tenant` 仅管理当前企业成员和邀请。支持企业内称呼编辑、禁用、恢复和移除。开发环境使用邀请流程，在成员管理页签生成链接，复制后手动发送。仅建租时向平台管理员展示租户专用账号初始凭证。
+- 按专项计划阶段 8 的切换顺序，常规生产构建暂保留原添加入口、凭证展示及平台核验后重置个人账号密码的操作。开发环境与邀请验收构建中，个人账号通过短信自助找回密码，平台仍可核验重置租户专用账号密码。阶段 6 在 web 目录执行 `npm run build:invitation` 生成独立的 `apps/admin/dist-invitation`，用于邀请流程验收。两种构建不共用输出目录。
 
 在 `web` 目录执行 `node --experimental-strip-types --test apps/admin/tests/*.test.mjs` 验证[租户编码校验和账号预览](apps/admin/src/tenantCode.ts)。上述真实联测包含管理站点的 Chrome 场景，包括预查后编码冲突、创建租户、退出、专用管理员首次改密和添加成员。

@@ -2,7 +2,8 @@ import { onScopeDispose, ref } from 'vue'
 
 export type Entry = 'BUSINESS' | 'PLATFORM' | 'TENANT'
 export type AccountType = 'PERSONAL' | 'PLATFORM' | 'TENANT_ADMIN'
-type Page = 'flow' | 'password' | 'logout'
+export type InvitationContext = { csrf: string; next: 'ANONYMOUS' | 'SIGNED_IN' }
+type Page = 'invitation' | 'flow' | 'password' | 'logout'
 
 export type Flow = { csrf: string; entry: Entry } & (
   | { next: 'LOGIN' | 'CHANGE_PASSWORD' | 'CONFIRM_TENANT' }
@@ -10,7 +11,8 @@ export type Flow = { csrf: string; entry: Entry } & (
 )
 export type PasswordContext = { csrf: string; account_type: AccountType } & (
   | { next: 'CHANGE_PASSWORD'; authorize: string }
-  | { next: 'SELF_PASSWORD' }
+  | { next: 'SELF_PASSWORD'; account_type: 'PERSONAL'; password_set: boolean }
+  | { next: 'SELF_PASSWORD'; account_type: 'PLATFORM' | 'TENANT_ADMIN' }
 )
 type LogoutContext = { csrf: string; next: 'LOGOUT' }
 
@@ -49,19 +51,23 @@ export function useRetryAfter() {
 
   function backOff(error: unknown) {
     if (disposed || !(error instanceof PortalError) || !error.retryAfter) return false
-    const seconds = error.retryAfter
-    const start = Date.now()
+    start(error.retryAfter)
+    return true
+  }
+
+  function start(seconds: number) {
+    if (disposed) return
+    const startedAt = Date.now()
     remaining.value = seconds
     clearInterval(timer)
     // 按实际经过的秒数更新，避免后台标签页计时漂移和超长延时溢出。
     timer = setInterval(() => {
-      const elapsed = Math.max(0, Math.floor((Date.now() - start) / 1000))
+      const elapsed = Math.max(0, Math.floor((Date.now() - startedAt) / 1000))
       remaining.value = Math.max(0, seconds - elapsed)
       if (!remaining.value) clearInterval(timer)
     }, 1000)
-    return true
   }
-  return { remaining, backOff }
+  return { remaining, backOff, start }
 }
 
 export function readCsrf(headers: Headers) {
@@ -70,9 +76,9 @@ export function readCsrf(headers: Headers) {
   return token
 }
 
-export function parseContext(page: Page, data: unknown, csrf: string): Flow | PasswordContext | LogoutContext {
+export function parseContext(page: Page, data: unknown, csrf: string): Flow | PasswordContext | LogoutContext | InvitationContext {
   if (!data || typeof data !== 'object') throw new PortalError()
-  const { entry, next, account_type, authorize } = data as Record<string, unknown>
+  const { entry, next, account_type, authorize, password_set } = data as Record<string, unknown>
   // 续接地址只能是服务端重建的本站授权路径。绝不从页面 URL 取回跳地址。
   const resume = () => {
     if (typeof authorize !== 'string' || !/^\/oauth2\/authorize\?[^#\s]+$/.test(authorize)) throw new PortalError()
@@ -84,15 +90,21 @@ export function parseContext(page: Page, data: unknown, csrf: string): Flow | Pa
         || (next === 'CONFIRM_TENANT' && entry === 'TENANT')) return { csrf, entry, next }
   }
   if (page === 'password' && (account_type === 'PERSONAL' || account_type === 'PLATFORM' || account_type === 'TENANT_ADMIN')) {
-    if (next === 'SELF_PASSWORD') return { csrf, next, account_type }
+    if (next === 'SELF_PASSWORD') {
+      if (account_type !== 'PERSONAL') return { csrf, next, account_type }
+      if (typeof password_set !== 'boolean') throw new PortalError()
+      return { csrf, next, account_type, password_set }
+    }
     if (next === 'CHANGE_PASSWORD') return { csrf, next, account_type, authorize: resume() }
   }
+  if (page === 'invitation' && (next === 'ANONYMOUS' || next === 'SIGNED_IN')) return { csrf, next }
   if (page === 'logout' && next === 'LOGOUT') return { csrf, next }
   throw new PortalError()
 }
 
 export function loadContext(page: 'flow'): Promise<Flow>
 export function loadContext(page: 'password'): Promise<PasswordContext>
+export function loadContext(page: 'invitation'): Promise<InvitationContext>
 export function loadContext(page: 'logout'): Promise<LogoutContext>
 export async function loadContext(page: Page) {
   const response = await fetch('/api/auth/portal-context', {

@@ -152,3 +152,8 @@ export async function allPages<T>(path:string) {
 export function phoneNumber(value:string) {
   return value.replace(/\s/g,'').replace(/^\+86/,'')
 }
+
+export async function invitationProducts(): Promise<Product[]> {
+  if (user.value?.role !== 'TENANT_ADMIN') throw new Error()
+  return (await request('invitation-products')).json()
+}

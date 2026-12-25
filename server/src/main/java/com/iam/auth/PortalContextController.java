@@ -110,7 +110,7 @@ final class PortalContextController {
         throw new BusinessException(ErrorCode.INVALID_CREDENTIALS);
     }
 
-    private Map<String, String> passwordContext(HttpServletRequest request, String cookie, AuditIdentity verified) {
+    private Map<String, Object> passwordContext(HttpServletRequest request, String cookie, AuditIdentity verified) {
         PortalFlowStore.Pending pending = null;
         try {
             pending = flows.read(request, false, portal).pending();
@@ -121,22 +121,31 @@ final class PortalContextController {
         if (pending != null && "CHANGE_PASSWORD".equals(pending.next())) {
             requireIdentity(pending, cookie, verified);
             flows.requireAdminEntry(pending);
-            return Map.of("next", "CHANGE_PASSWORD", "account_type", passwordType(pending.account()),
+            return Map.of("next", "CHANGE_PASSWORD", "account_type", passwordState(pending.account()).type(),
                     "authorize", authorize(pending));
         }
         var identity = portal.readIdentity(cookie);
         portal.requireLive(identity);
         verified.actor = identity.account();
-        return Map.of("next", "SELF_PASSWORD", "account_type", passwordType(identity.account()));
+        var state = passwordState(identity.account());
+        if ("PERSONAL".equals(state.type())) {
+            return Map.of("next", "SELF_PASSWORD", "account_type", state.type(), "password_set", state.hasPassword());
+        }
+        return Map.of("next", "SELF_PASSWORD", "account_type", state.type());
     }
 
-    private String passwordType(UUID account) {
-        String type = jdbc.queryForObject("""
-                SELECT CASE WHEN platform_role='PLATFORM_SUPER_ADMIN' THEN NULL ELSE account_type END
+    private record PasswordState(String type, boolean hasPassword) {}
+
+    private PasswordState passwordState(UUID account) {
+        return jdbc.queryForObject("""
+                SELECT account_type, password_hash IS NOT NULL AS password_set, platform_role
                 FROM iam_account WHERE account_id=?
-                """, String.class, account);
-        if (type == null) throw new BusinessException(ErrorCode.FORBIDDEN_ADMIN_SCOPE);
-        return type;
+                """, (row, index) -> {
+            if ("PLATFORM_SUPER_ADMIN".equals(row.getString("platform_role"))) {
+                throw new BusinessException(ErrorCode.FORBIDDEN_ADMIN_SCOPE);
+            }
+            return new PasswordState(row.getString("account_type"), row.getBoolean("password_set"));
+        }, account);
     }
 
     private void requireIdentity(PortalFlowStore.Pending pending, String cookie, AuditIdentity verified) {

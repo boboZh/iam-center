@@ -123,15 +123,24 @@ class PortalContextIT extends WebAuthFixture {
     }
 
     @Test
+    void standalonePasswordPageReportsOnlyOwnPasswordState() throws Exception {
+        jdbc.update("UPDATE iam_account SET password_hash=NULL WHERE account_id=?", account);
+        var session = portal.create(account, 1);
+        var result = context(session.cookie(), "password", "same-origin");
+        assertThat(json.readTree(result.body())).isEqualTo(json.valueToTree(
+                Map.of("next", "SELF_PASSWORD", "account_type", "PERSONAL", "password_set", false)));
+    }
+
+    @Test
     void passwordPageDistinguishesPreSessionFromStandaloneSso() throws Exception {
         var session = portal.create(account, 1);
         assertThat(context(session.cookie(), "password", "same-origin").body())
-                .contains("SELF_PASSWORD", "PERSONAL").doesNotContain("authorize", account.toString());
+                .contains("SELF_PASSWORD", "PERSONAL", "\"password_set\":true").doesNotContain("authorize", account.toString());
         tenantAdmin();
         jdbc.update("UPDATE iam_account SET must_change_password=true WHERE account_id=?", account);
         String pending = cookie(login("tenant", username, password));
         assertThat(context(pending, "password", "same-origin").body())
-                .contains("CHANGE_PASSWORD", "TENANT_ADMIN", "/oauth2/authorize?").doesNotContain(account.toString());
+                .contains("CHANGE_PASSWORD", "TENANT_ADMIN", "/oauth2/authorize?").doesNotContain(account.toString(), "password_set");
         jdbc.update("UPDATE iam_account SET account_token_version=2 WHERE account_id=?", account);
         assertThat(context(pending, "password", "same-origin").statusCode()).isEqualTo(401);
     }

@@ -359,3 +359,6 @@ CREATE TABLE iam_tenant_invitation (
 -- 读写均按 expires_at 判过期。在同一事务先将到期行改为 EXPIRED 再创建新行。
 CREATE UNIQUE INDEX invitation_pending_phone ON iam_tenant_invitation(tenant_id,phone) WHERE status='PENDING';
 CREATE INDEX invitation_history ON iam_tenant_invitation(tenant_id,created_at DESC,invitation_id);
+
+-- V10 仅标识本次入企，移除时清空，历史邀请不可再次授予基础访问。
+ALTER TABLE iam_account_tenant ADD COLUMN join_invitation_id uuid UNIQUE REFERENCES iam_tenant_invitation(invitation_id);

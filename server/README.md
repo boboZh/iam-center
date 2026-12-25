@@ -235,7 +235,7 @@ V8 完成后，运行时从 `iam_client_metadata` 读取 AppID、AppSecret 密�
 
 ## 短信验证码（企业邀请专项阶段 3）
 
-`SmsVerificationService.send` 发码，`SmsPhoneVerifyProvider` 通过 `SMS_CODE` 核验并返回标准化手机号。调用方先校验 Portal 流程，再以服务端预会话或本人会话摘要构造 `SmsContext`。LOGIN 仅限业务入口，SET_PASSWORD 从本人账号取号，RESET_PASSWORD 用于普通员工找回。ACCEPT_INVITATION 从有效邀请取号并绑定内部邀请 UUID。服务本身不查账号、不建号、不写成员或 SSO。邀请 HTTP 流程在阶段 5 接入。
+`SmsVerificationService.send` 发码，`SmsPhoneVerifyProvider` 通过 `SMS_CODE` 核验并返回标准化手机号。调用方先校验 Portal 流程，再以服务端预会话或本人会话摘要构造 `SmsContext`。LOGIN 仅限业务入口，SET_PASSWORD 从本人账号取号，RESET_PASSWORD 用于普通员工找回。ACCEPT_INVITATION 从有效邀请取号并绑定内部邀请 UUID。服务本身不查账号、不建号、不写成员或 SSO。邀请发码和确认共用独立邀请预会话。
 
 仅显式激活的 Spring profiles 全部属于 `local`、`dev`、`test` 时才注册模拟网关。默认、生产或混入其他 profile 的环境均不启用。生产部署不得设置为纯开发或测试环境。真实服务在阶段 7 接入。没有网关时，发码和验码均返回 AUTH_STATE_UNAVAILABLE，密码登录独立可用。联调时在同一进程内调用 `MockSmsGateway.take(标准化手机号, 用途)` 读取最后一条模拟短信，仅读一次。到期后不可读，每 30 秒清理，最多保留总量小时上限条。无明文日志、取码 HTTP 接口或固定万能码。
 
@@ -277,7 +277,7 @@ V8 完成后，运行时从 `iam_client_metadata` 读取 AppID、AppSecret 密�
 
 平台管理员通过 TenantService.rename 更正名称，编码和版本保持不变。setStatus 在启停变化时递增租户版本。启停和成员资格变更通过 AuthStateService 发布，返回 COMMITTED_PENDING_PUBLICATION 时业务已提交，等待 Outbox 补偿，不能重做变更。
 
-[MemberService](src/main/java/com/iam/tenant/MemberService.java) 的 Actor 只能来自已校验的租户管理会话，路径租户单独传入。阶段 8 前兼容的 add 仅在新建个人账号时返回初始密码。后续邀请流程在核验手机号后使用 AccountService.personalForMembership，与成员同事务创建无密码个人账号或复用原账号。映射响应时只输出 member、created 和新建时的 initial_password，禁止序列化内部发布结果。有效或停用关系重复添加返回 409，已移除关系按 MEMBER 恢复，保留原加入时间。新关系从版本 1 开始，旧关系恢复递增版本。
+[MemberService](src/main/java/com/iam/tenant/MemberService.java) 的 Actor 只能来自已校验的租户管理会话，路径租户单独传入。阶段 8 前兼容的 add 仅在新建个人账号时返回初始密码。邀请流程在核验手机号后使用 AccountService.personalForMembership，与成员同事务创建无密码个人账号或复用原账号。映射响应时只输出 member、created 和新建时的 initial_password，禁止序列化内部发布结果。有效或停用关系重复添加返回 409，已移除关系按 MEMBER 恢复，保留原加入时间。新关系从版本 1 开始，旧关系恢复递增版本。
 
 update 用 Patch.namePresent 区分省略称呼和显式清除。单改称呼不撤权，启停或 remove 软删除仅递增目标租户下的成员版本。每个租户只有建租时创建的一名专用管理员。成员接口不能提升个人账号，个人账号的历史角色也不生效。成员和全局账号操作在租户锁内保护唯一管理员，禁止停用或移除。
 
@@ -432,3 +432,14 @@ Portal 从业务或管理授权跳转进入。Cookie 查询只接受仍有效且
 业务 Web 由 BFF 携当前 Bearer AT 调用 `POST /api/auth/switch-tenant`，请求体只含 `target_tenant_id`。账号、客户端、产品和授权范围均从已验证的业务会话取得。管理会话不能调用，Portal Cookie 不能代替 AT。
 
 IAM 对来源和目标按统一顺序加锁，复查来源会话及版本。目标按租户、成员和当前产品订阅重新授权，签发时读取目标版本。新 sid、RT 摘要、状态补偿记录和当前产品的最近租户偏好一起提交。绝对截止时间沿用来源会话，空闲截止时间受其限制。原会话保持独立刷新和退出能力。成功响应含新 AT、RT、有效秒数、Bearer 类型、目标租户及固定为 false 的 tenant_fallback。来源失效返回 401，目标失权返回 403，失败保留原偏好。
+
+## 企业邀请与默认 Web 入口
+
+V10 为成员增加可空的本次邀请关联。先应用迁移，再开放邀请写入。生产各实例使用相同的外部 Spring 配置。以 FORM 为例，将两项替换为该产品的真实入口及已登记的 WEB 客户端标识。
+
+```properties
+iam.invitation.entries.FORM.url=https://form.example.com/start
+iam.invitation.entries.FORM.client-id=<已登记的业务客户端标识>
+```
+
+入口须与一个回调同源，不含用户信息、查询串或片段，不能直接指向回调。无需为每个租户单独配置。入口缺失时仍可入企，响应为 UNAVAILABLE。Portal 路由为 /invite，管理端与 Portal 页面在专项阶段 6 交付。邀请链接由管理员手动分享。管理写入每位管理员每分钟 30 次，确认每分钟每个会话 20 次、每 IP 120 次。邀请预会话和产品接续各有效 5 分钟。接入细节见[定向邀请接续](../docs/iam-cross-language-integration-guide.md#定向邀请接续)。

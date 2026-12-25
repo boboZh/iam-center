@@ -46,8 +46,9 @@ public class InternalMemberSecurity {
             @Qualifier("handlerExceptionResolver") HandlerExceptionResolver errors) throws Exception {
         var search = new MvcRequestMatcher(mappings, PATH);
         var batch = new MvcRequestMatcher(mappings, PATH + "/batch");
+        var grant = new MvcRequestMatcher(mappings, PATH + "/{account}/invitation-grant");
         var state = new MvcRequestMatcher(mappings, AuthStateLookup.PATH);
-        return http.securityMatcher(new OrRequestMatcher(search, batch, state))
+        return http.securityMatcher(new OrRequestMatcher(search, batch, grant, state))
                 .sessionManagement(session -> session.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
                 .csrf(csrf -> csrf.disable())
                 .authorizeHttpRequests(auth -> auth.anyRequest().authenticated())
@@ -58,7 +59,15 @@ public class InternalMemberSecurity {
                         request.setAttribute(ApiError.class.getName(), MediaType.APPLICATION_JSON);
                         var match = batch.matcher(request);
                         boolean recovery = state.matches(request);
-                        String action = recovery ? "AUTH_STATE" : match.isMatch() ? "MEMBER_BATCH" : "MEMBER_SEARCH";
+                        String action;
+                        if (recovery) {
+                            action = "AUTH_STATE";
+                        } else if (match.isMatch()) {
+                            action = "MEMBER_BATCH";
+                        } else {
+                            match = grant.matcher(request);
+                            action = match.isMatch() ? "INVITATION_GRANT" : "MEMBER_SEARCH";
+                        }
                         String pathId = (match.isMatch() ? match : search.matcher(request)).getVariables().get("tenant");
                         UUID tenant = parseId(pathId);
                         MemberServiceIdentity.Caller caller = null;

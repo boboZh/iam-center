@@ -46,6 +46,7 @@ public class AdminSecurity {
         var outboxRoute = new MvcRequestMatcher(mappings, "/api/admin/auth-state/outbox/**");
         var guardRoute = new MvcRequestMatcher(mappings, "/api/admin/auth-state/guards/**");
         var members = new MvcRequestMatcher(mappings, "/api/admin/tenants/{tenant}/members/**");
+        var invitations = new MvcRequestMatcher(mappings, "/api/admin/tenants/{tenant}/invitations/**");
         var logs = new MvcRequestMatcher(mappings, "/api/admin/audit-logs");
         var auditRoute = new AdminAuditRoute(mappings);
         return http.securityMatcher("/api/admin/**")
@@ -65,6 +66,7 @@ public class AdminSecurity {
                             try {
                                 session = access.verifyToken(request.getHeader("Authorization"));
                                 var memberRoute = members.matcher(request);
+                                if (!memberRoute.isMatch()) memberRoute = invitations.matcher(request);
                                 Scope scope = Scope.PLATFORM;
                                 if (memberRoute.isMatch()) {
                                     scope = Scope.MEMBERS;

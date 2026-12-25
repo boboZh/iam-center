@@ -29,7 +29,7 @@ import org.springframework.web.context.request.ServletWebRequest;
 import org.springframework.web.servlet.HandlerMapping;
 
 @Order(0)
-@RestControllerAdvice(assignableTypes = {AccountController.class, TenantController.class, MemberController.class,
+@RestControllerAdvice(assignableTypes = {AccountController.class, TenantController.class, MemberController.class, InvitationController.class,
         ProductController.class, ClientController.class, AuditController.class, KeyController.class})
 class AdminJson {
     static final String TYPE = MediaType.APPLICATION_JSON_VALUE;

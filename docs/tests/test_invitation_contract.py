@@ -47,6 +47,28 @@ class InvitationContract(unittest.TestCase):
         for bad in ({"confirm": False}, {"code": "12345"}, {"phone": "13800000000"}):
             self.assertFalse(accept.is_valid({**body, **bad}))
 
+    def test_product_handoff_and_grant(self):
+        schema = self.paths["/api/invitations/accept"]["post"]["responses"]["200"]["content"]["application/json"]["schema"]
+        result = Draft202012Validator(schema)
+        tenant = "550e8400-e29b-41d4-a716-446655440000"
+        base = {"tenant_id": tenant, "target_product_id": tenant}
+        result.validate({"tenant_id": tenant, "next": "JOINED"})
+        handoff = dict(base, next="OPEN_PRODUCT", entry_url="https://form.example.com", invitation_context="A"*43)
+        result.validate(handoff)
+        for change in ({"entry_url": "http://bad"}, {"invitation_context": "bad"}, {"next": "JOINED"}):
+            self.assertFalse(result.is_valid({**handoff, **change}))
+        result.validate(dict(base, next="UNAVAILABLE", reason="PRODUCT_NOT_SUBSCRIBED"))
+        self.assertFalse(result.is_valid(dict(base, next="UNAVAILABLE", reason="LOCAL_USER_NOT_AUTHORIZED")))
+        params = self.paths["/oauth2/authorize"]["get"]["parameters"]
+        self.assertEqual(next(p for p in params if p["name"] == "invitation_context")["schema"],
+                         schema["oneOf"][1]["properties"]["invitation_context"])
+        grant = self.paths["/internal/iam/tenants/{tenant_id}/members/{account_id}/invitation-grant"]["get"]
+        self.assertEqual(grant["security"], [{"Service": []}])
+        body = Draft202012Validator(grant["responses"]["200"]["content"]["application/json"]["schema"])
+        body.validate({"invitation_id": tenant})
+        body.validate({"invitation_id": None})
+        self.assertFalse(body.is_valid({"invitation_id": tenant, "role": "ADMIN"}))
+
     def test_self_only_and_local_refs(self):
         me = self.paths["/api/iam/me"]["get"]["responses"]["200"]["content"]["application/json"]["schema"]
         self.assertIn("password_set", me["required"])

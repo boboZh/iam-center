@@ -24,6 +24,7 @@ import org.springframework.web.util.UriUtils;
 @RestController
 final class PortalContextController {
     static final String PATH = "/api/auth/portal-context";
+    private final InvitationFlow invitations;
     private final PortalFlowStore flows;
     private final PortalSession portal;
     private final TenantAuthorizationFlow authorization;
@@ -36,7 +37,8 @@ final class PortalContextController {
     }
 
     PortalContextController(PortalFlowStore flows, PortalSession portal, TenantAuthorizationFlow authorization,
-                            JdbcTemplate jdbc, SecurityAudit audit) {
+                            JdbcTemplate jdbc, SecurityAudit audit, InvitationFlow invitations) {
+        this.invitations = invitations;
         this.flows = flows;
         this.portal = portal;
         this.authorization = authorization;
@@ -71,6 +73,7 @@ final class PortalContextController {
             throw new BusinessException(ErrorCode.ACCESS_DENIED);
         }
         if (request.getQueryString() != null) throw new BusinessException(ErrorCode.INVALID_REQUEST);
+        if ("invitation".equals(request.getHeader("X-Portal-Page"))) return invitations.context(request);
         String cookie = PortalSession.cookie(request);
         var body = switch (String.valueOf(request.getHeader("X-Portal-Page"))) {
             case "flow" -> flowContext(request, cookie, identity);

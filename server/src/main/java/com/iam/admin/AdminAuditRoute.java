@@ -40,6 +40,7 @@ final class AdminAuditRoute {
     private final List<Route> routes;
     private final MvcRequestMatcher passwordReset;
     private final MvcRequestMatcher memberRemoval;
+    private final List<MvcRequestMatcher> invitationWrites;
 
     AdminAuditRoute(HandlerMappingIntrospector mappings) {
         var mvc = new MvcRequestMatcher.Builder(mappings);
@@ -51,7 +52,16 @@ final class AdminAuditRoute {
         String clients = "/api/admin/clients";
         passwordReset = mvc.pattern(POST, accounts + "/{id}/reset-password");
         memberRemoval = mvc.pattern(DELETE, members + "/{id}");
+        String invitations = tenants + "/{tenant}/invitations";
+        var create = mvc.pattern(POST, invitations);
+        var revoke = mvc.pattern(POST, invitations + "/{id}/revoke");
+        var resend = mvc.pattern(POST, invitations + "/{id}/resend");
+        invitationWrites = List.of(create, revoke, resend);
         routes = List.of(
+                new Route(create, "INVITATION_CREATE", "iam_tenant_invitation"),
+                new Route(mvc.pattern(GET, invitations), "INVITATION_LIST", "iam_tenant_invitation"),
+                new Route(revoke, "INVITATION_REVOKE", "iam_tenant_invitation", "id"),
+                new Route(resend, "INVITATION_RESEND", "iam_tenant_invitation", "id"),
                 new Route(mvc.pattern(GET, accounts), "ACCOUNT_LIST", "iam_account"),
                 new Route(mvc.pattern(PATCH, accounts + "/{id}"), "ACCOUNT_RENAME", "iam_account", "id"),
                 new Route(mvc.pattern(PUT, accounts + "/{id}/status"), "ACCOUNT_STATUS", "iam_account", "id"),
@@ -94,6 +104,8 @@ final class AdminAuditRoute {
             sensitive.checkPasswordReset(identity.actor(), canonicalId(reset.getVariables().get("id")));
         } else if (memberRemoval.matches(request)) {
             sensitive.checkMemberRemoval(identity.tenant(), identity.actor());
+        } else if (invitationWrites.stream().anyMatch(route -> route.matches(request))) {
+            sensitive.checkInvitation(identity.actor());
         }
     }
 

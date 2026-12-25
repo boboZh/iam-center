@@ -30,7 +30,7 @@ import org.springframework.web.context.request.ServletRequestAttributes;
 final class SasAuthorizationStore implements OAuth2AuthorizationService {
     static final String CONTEXT = SasAuthorizationStore.class.getName();
     record Context(PortalSession.Identity identity, TenantAuthorizationFlow.Client client,
-                   TenantAuthorizationFlow.Selection selection, UUID sid) {}
+                   TenantAuthorizationFlow.Selection selection, UUID sid, UUID invitation) {}
     private volatile JdbcOAuth2AuthorizationService delegate;
     private final JdbcRegisteredClientRepository clients;
     private final AuthStateTransactions transactions;
@@ -99,6 +99,12 @@ final class SasAuthorizationStore implements OAuth2AuthorizationService {
                 .attribute("sid", context.sid().toString()).attribute("account_id", context.identity().account().toString())
                 .attribute("account_version", Long.toString(context.identity().version())).attribute("sso_hash", context.identity().hash())
                 .attribute("device_info", device).attribute("tenant_fallback", context.selection().fallback());
+        if (context.invitation() != null) {
+            if (!flow.invitedTenant(context.identity().account(), current.product(), context.invitation()).equals(selection.tenant())) {
+                throw new BusinessException(ErrorCode.ACCESS_DENIED);
+            }
+            builder.attribute("join_invitation_id", context.invitation().toString());
+        }
         if (selection.tenant() != null) builder.attribute("tenant_id", selection.tenant().toString());
         delegate().save(withoutRefresh(builder.build()));
     }

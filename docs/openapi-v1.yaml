@@ -65,6 +65,12 @@ paths:
                 minLength: 1
                 format: uri
       parameters:
+      - name: invitation_context
+        in: query
+        description: 仅定向邀请接续使用，五分钟一次性关联号，须匹配本人 SSO、企业、产品和 WEB 客户端，失败不回退。
+        schema:
+          type: string
+          pattern: '^[A-Za-z0-9_-]{43}$'
       - name: client_id
         in: query
         required: true
@@ -3412,7 +3418,7 @@ paths:
     post:
       operationId: acceptInvitation
       summary: 本人确认加入企业
-      description: 匹配的已登录个人身份免码，否则匿名预会话须核验本邀请验证码。已登录不匹配须切换身份。禁用返回 403，重复接受返回 409。仅创建或恢复 MEMBER 关系，不授予租户管理权限。仅一次成功，产品不可用时保留成员，禁止回退其他租户。
+      description: 匹配的已登录个人身份免码，否则匿名预会话须核验本邀请验证码。已登录不匹配须切换身份。禁用返回 403，重复接受返回 409。仅创建或恢复 MEMBER 关系，不授予租户管理权限。仅一次成功，指定产品自动取得基础访问资格，由产品幂等落实。产品或订阅不可用返回 PRODUCT_NOT_SUBSCRIBED，无法接续返回 ACCESS_DENIED。保留成员，禁止回退其他租户。
       tags:
       - 认证与会话
       security:
@@ -3461,7 +3467,16 @@ paths:
                   - tenant_id
                   - next
                   - target_product_id
+                  - entry_url
+                  - invitation_context
                   properties:
+                    entry_url:
+                      type: string
+                      format: uri
+                      pattern: '^https://[^?#@]+$'
+                    invitation_context:
+                      type: string
+                      pattern: '^[A-Za-z0-9_-]{43}$'
                     tenant_id:
                       type: string
                       format: uuid
@@ -3494,7 +3509,6 @@ paths:
                       type: string
                       enum:
                       - PRODUCT_NOT_SUBSCRIBED
-                      - LOCAL_USER_NOT_AUTHORIZED
                       - ACCESS_DENIED
         '400':
           $ref: '#/components/responses/Error400'
@@ -3504,6 +3518,46 @@ paths:
           $ref: '#/components/responses/Error403'
         '409':
           $ref: '#/components/responses/Error409'
+        '429':
+          $ref: '#/components/responses/Error429'
+        '503':
+          $ref: '#/components/responses/Error503'
+  /internal/iam/tenants/{tenant_id}/members/{account_id}/invitation-grant:
+    get:
+      operationId: invitationGrant
+      summary: 查询当前入企对调用产品的基础访问授权依据
+      description: 产品证书及来源白名单。校验订阅和有效成员，按邀请 ID 在产品侧幂等落实。无匹配记录返回 null。禁止缓存。
+      security:
+      - Service: []
+      parameters:
+      - name: tenant_id
+        in: path
+        required: true
+        schema: {type: string, format: uuid}
+      - name: account_id
+        in: path
+        required: true
+        schema: {type: string, format: uuid}
+      responses:
+        '200':
+          description: 成功，no-store
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [invitation_id]
+                properties:
+                  invitation_id:
+                    anyOf:
+                    - {type: string, format: uuid}
+                    - {type: 'null'}
+        '400':
+          $ref: '#/components/responses/Error400'
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
         '429':
           $ref: '#/components/responses/Error429'
         '503':

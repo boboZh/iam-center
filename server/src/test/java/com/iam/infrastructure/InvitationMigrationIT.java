@@ -61,6 +61,11 @@ class InvitationMigrationIT extends ContainerIntegrationTest {
         assertThat(jdbc.queryForObject("SELECT authentication_method FROM inv_upgrade.iam_sso_session", String.class))
                 .isEqualTo("UNKNOWN");
         assertThat(upgrade.migrate().migrationsExecuted).isZero();
+        assertThat(config.target("10").load().migrate().migrationsExecuted).isOne();
+        assertThat(jdbc.queryForObject("SELECT join_invitation_id IS NULL FROM inv_upgrade.iam_account_tenant",
+                Boolean.class)).isTrue();
+        assertThat(jdbc.queryForMap(snapshot.replace("to_jsonb(m)", "(to_jsonb(m)-'join_invitation_id')")))
+                .isEqualTo(before);
     }
 
     @Test

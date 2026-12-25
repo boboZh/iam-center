@@ -31,6 +31,7 @@ import org.springframework.web.HttpMediaTypeNotAcceptableException;
 import org.springframework.web.accept.ContentNegotiationManager;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.ModelAttribute;
+import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestMapping;
@@ -121,6 +122,32 @@ class InternalMemberController {
             } while (rows.next());
             return new Page(items, page, size, total);
         }, args.toArray()));
+    }
+
+    record InvitationGrant(UUID invitation_id) {}
+
+    // 只暴露当前这次入企的依据。服务端证书确定产品，重复读取不触发产品侧重新授权。
+    @GetMapping("/{account}/invitation-grant")
+    InvitationGrant grant(@AuthenticationPrincipal Scope scope, @PathVariable String account,
+                          HttpServletRequest request, HttpServletResponse response) {
+        UUID id = InternalMemberSecurity.parseId(account);
+        if (id == null || request.getQueryString() != null) throw invalid();
+        response.setHeader(HttpHeaders.CACHE_CONTROL, "no-store");
+        return access.read(scope, () -> {
+            var ids = jdbc.queryForList("""
+                    SELECT i.invitation_id FROM iam_account_tenant m
+                    JOIN iam_account a USING(account_id)
+                    JOIN iam_tenant_invitation i ON i.invitation_id=m.join_invitation_id
+                        AND i.accepted_account_id=m.account_id AND i.tenant_id=m.tenant_id
+                    JOIN iam_product p ON p.id=i.target_product_id
+                    WHERE m.tenant_id=? AND m.account_id=? AND p.product_code=? AND i.status='ACCEPTED'
+                      AND a.account_type='PERSONAL' AND a.status='ACTIVE'
+                      AND m.status='ACTIVE' AND m.removed_at IS NULL
+                      AND NOT EXISTS (SELECT FROM iam_auth_state_guard WHERE state_key IN (?,?))
+                    """, UUID.class, scope.tenant(), id, scope.product(), "iam:account:ver:" + id,
+                    "iam:membership:" + id + ":" + scope.tenant());
+            return new InvitationGrant(ids.isEmpty() ? null : ids.getFirst());
+        });
     }
 
     @PostMapping(value = "/batch", consumes = MediaType.APPLICATION_JSON_VALUE)

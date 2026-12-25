@@ -18,6 +18,7 @@ import jakarta.servlet.ServletException;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletRequestWrapper;
 import jakarta.servlet.http.HttpServletResponse;
+import org.apache.catalina.Globals;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.actuate.autoconfigure.security.servlet.ManagementWebSecurityAutoConfiguration;
@@ -73,6 +74,7 @@ public class WebSasSecurity {
     SecurityFilterChain webSas(HttpSecurity http, JdbcTemplate jdbc, SasAuthorizationStore authorizations,
             SasCodeProvider codeProvider, RefreshTokenRotationAuthenticationProvider refreshProvider,
             PortalSession portal, PortalFlowStore pending, TenantAuthorizationFlow flow, Clock clock, ObjectMapper json,
+            InvitationHandoff invitations,
             @Value("${iam.issuer:}") String issuer,
             @Qualifier("handlerExceptionResolver") HandlerExceptionResolver errors) throws Exception {
         var sas = OAuth2AuthorizationServerConfigurer.authorizationServer();
@@ -141,9 +143,14 @@ public class WebSasSecurity {
                                     if (values.length != 1) throw new BusinessException(ErrorCode.INVALID_REQUEST);
                                     parameters.put(key, values[0]);
                                 });
+                                // Tomcat 可能跳过解码失败的邀请参数，不能因此按普通登录选择租户。
+                                if (Boolean.TRUE.equals(request.getAttribute(Globals.PARAMETER_PARSE_FAILED_ATTR))) {
+                                    throw new BusinessException(ErrorCode.INVALID_REQUEST);
+                                }
+                                String handoff = parameters.remove("invitation_context");
                                 var client = flow.request(parameters);
                                 PortalFlowStore.Pending saved = null;
-                                if (portal.hasCookie(request)) {
+                                if (handoff == null && portal.hasCookie(request)) {
                                     try {
                                         var found = pending.read(request, false, portal).pending();
                                         if (found.parameters().equals(parameters)) saved = found;
@@ -163,6 +170,7 @@ public class WebSasSecurity {
                                     }
                                 }
                                 if (identity == null) {
+                                    if (handoff != null) throw new BusinessException(ErrorCode.ACCESS_DENIED);
                                     var created = pending.start(parameters);
                                     response.addHeader("Set-Cookie", created.setCookie());
                                     response.setHeader("X-CSRF-Token", created.csrfToken());
@@ -171,6 +179,11 @@ public class WebSasSecurity {
                                 }
                                 actor = identity.account();
                                 UUID selected = client.entry() == TenantAuthorizationFlow.Entry.TENANT && saved != null ? saved.tenant() : null;
+                                UUID invitation = null;
+                                if (handoff != null) {
+                                    invitation = invitations.consume(handoff, identity, client);
+                                    selected = flow.invitedTenant(identity.account(), client.product(), invitation);
+                                }
                                 var selection = flow.select(identity.account(), identity.version(), client, selected);
                                 tenant = selection.tenant();
                                 boolean change = client.entry() != TenantAuthorizationFlow.Entry.BUSINESS && Boolean.TRUE.equals(
@@ -187,7 +200,8 @@ public class WebSasSecurity {
                                 }
                                 String principal = jdbc.queryForObject("SELECT coalesce(username,phone) FROM iam_account WHERE account_id=?", String.class, identity.account());
                                 SecurityContextHolder.getContext().setAuthentication(UsernamePasswordAuthenticationToken.authenticated(principal, null, java.util.List.of()));
-                                request.setAttribute(SasAuthorizationStore.CONTEXT, new SasAuthorizationStore.Context(identity, client, selection, UUID.randomUUID()));
+                                request.setAttribute(SasAuthorizationStore.CONTEXT, new SasAuthorizationStore.Context(
+                                        identity, client, selection, UUID.randomUUID(), invitation));
                                 request = authorizationRequest(request, parameters);
                             }
                             chain.doFilter(request, response);

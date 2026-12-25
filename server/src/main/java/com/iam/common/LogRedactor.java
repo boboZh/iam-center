@@ -20,7 +20,7 @@ final class LogRedactor {
             "(?i)(\\b(?:[\\w.-]{0,64}?(?:password(?:[_-]?hash)?|passwd|secret|ciphertext|token|ticket|"
                     + "kek(?:_v\\d+)?|private[_-]?key|session[_-]?key|api[_-]?key|credentials?|csrf|"
                     + "session[_-]?id|open[_-]?id|union[_-]?id|code[_-]?verifier)|pwd|rt|jwt|wechat|"
-                    + "cookie|set-cookie|authorization|js[_-]?code|phone[_-]?code|sms[_-]?code|"
+                    + "invitation[_-]?(?:context|url)|cookie|set-cookie|authorization|js[_-]?code|phone[_-]?code|sms[_-]?code|"
                     + "auth(?:orization)?[_-]?code|code|__Host-[\\w-]+|JSESSIONID|state|nonce|"
                     + "密码|密钥|授权码|验证码)[\"']?\\h*[:=]\\s*)"
                     + "(\"(?:[^\"\\\\]++|\\\\.)*+(?:\"|\\z)|'(?:[^'\\\\]++|\\\\.)*+(?:'|\\z)|"

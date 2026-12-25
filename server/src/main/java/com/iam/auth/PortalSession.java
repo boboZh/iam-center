@@ -58,7 +58,8 @@ final class PortalSession {
     }
 
     Created create(UUID account, long version, Instant pendingExpiresAt, PortalFlowStore.Source source) {
-        if (source != PortalFlowStore.Source.PASSWORD && source != PortalFlowStore.Source.SMS_CODE) {
+        if (source != PortalFlowStore.Source.PASSWORD && source != PortalFlowStore.Source.SMS_CODE
+                && source != PortalFlowStore.Source.INVITATION) {
             throw new BusinessException(ErrorCode.INVALID_CREDENTIALS);
         }
         if (origin == null) {

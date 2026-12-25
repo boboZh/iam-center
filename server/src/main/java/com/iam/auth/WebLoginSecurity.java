@@ -22,6 +22,8 @@ public class WebLoginSecurity {
     SecurityFilterChain webLogin(HttpSecurity http, SecurityAudit audit, HandlerMappingIntrospector mappings) throws Exception {
         // Portal 写操作核对 Origin 和会话绑定 CSRF，切换租户只接受 Bearer AT。
         var actions = Map.ofEntries(
+                Map.entry("/api/invitations/accept", "INVITATION_ACCEPT"),
+                Map.entry("/api/invitations/preview", "INVITATION_PREVIEW"),
                 Map.entry("/api/auth/login", "LOGIN"),
                 Map.entry("/api/auth/confirm-tenant", "CONFIRM_TENANT"),
                 Map.entry("/api/auth/change-password", "CHANGE_PASSWORD"),

@@ -1,10 +1,32 @@
 package com.iam.common;
 
+import java.util.UUID;
+
+import ch.qos.logback.classic.spi.LoggingEvent;
+import ch.qos.logback.classic.spi.ThrowableProxy;
 import org.junit.jupiter.api.Test;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
 class LogRedactorTest {
+    @Test
+    void preservesTypedAlertRequestIdWhileRedactingExceptionsAndPlainMessages() {
+        UUID requestId = UUID.fromString("28051de4-33dd-42d1-831d-a46070809469");
+        var alert = new LogSanitizer.SensitiveAlert(LogSanitizer.SensitiveAction.INVITATION_WRITE,
+                LogSanitizer.AlertRule.REPEATED_429, 3, 300, requestId);
+        var event = new LoggingEvent();
+        event.setArgumentArray(new Object[]{alert});
+        event.setThrowableProxy(new ThrowableProxy(new IllegalStateException("phone=13812345678 invitation_url=hidden")));
+        var sanitizer = new LogSanitizer();
+        assertThat(sanitizer.convert(event))
+                .startsWith("action=INVITATION_WRITE rule=REPEATED_429 threshold=3 windowSeconds=300 request_id=" + requestId)
+                .contains("IllegalStateException", "138****5678").doesNotContain("13812345678", "hidden");
+
+        var ordinary = new LoggingEvent();
+        ordinary.setMessage("request_id=13812345678");
+        assertThat(sanitizer.convert(ordinary)).isEqualTo("request_id=138****5678");
+    }
+
     @Test
     void preservesDiagnostics() {
         String message = "Successfully applied migration V8 in 122 ms code=200 code=INVALID_TOKEN\n"
@@ -19,6 +41,8 @@ class LogRedactorTest {
                 {"newPassword":"hidden with \\"quotes\\"","wechat_app_secret":"hidden","count":2}
                 wechat_app_secret_ciphertext=hidden IAM_WECHAT_KEK_V2=hidden refreshToken=hidden
                 jdbc:postgresql://user:hidden@localhost/db?password=hidden&ssl=true
+                {"invitation_url":"https://hidden/invite#invitation_token=hidden"}
+                /oauth2/authorize?invitation_context=hidden&client_id=abc
                 /login?code=hidden&binding_ticket=hidden&client_id=abc
                 {"Cookie":"id=hidden; other=hidden","Authorization":"hidden"}
                 Cookie: id=hidden; other=hidden

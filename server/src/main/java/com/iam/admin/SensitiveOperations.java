@@ -117,6 +117,10 @@ class SensitiveOperations {
         success(SensitiveAction.ACCOUNT_RESET_PASSWORD, actor, target, policy.alertTargets(), policy.windowSeconds());
     }
 
+    void checkInvitation(UUID actor) {
+        check(SensitiveAction.INVITATION_WRITE, actor, 60, new Limit("invitation:write:" + actor, 30));
+    }
+
     void checkMemberRemoval(UUID tenant, UUID actor) {
         var policy = settings.memberRemoval();
         check(SensitiveAction.MEMBER_REMOVE, actor, policy.windowSeconds(),

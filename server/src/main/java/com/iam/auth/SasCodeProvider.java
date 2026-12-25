@@ -101,6 +101,11 @@ final class SasCodeProvider implements AuthenticationProvider {
                         if (!registered.registration().getRedirectUris().contains(request.getRedirectUri())) {
                             throw new BusinessException(ErrorCode.INVALID_REDIRECT_URI);
                         }
+                        String invitation = current.getAttribute("join_invitation_id");
+                        if (invitation != null && !flow.invitedTenant(account, registered.product(),
+                                UUID.fromString(invitation)).equals(tenant)) {
+                            throw new BusinessException(ErrorCode.ACCESS_DENIED);
+                        }
                         flow.select(account, version, context, tenant);
                         authorizations.requirePasswordReady(account, context);
                         portal.requireCurrent(new PortalSession.Identity(account, version, saved.getAttribute("sso_hash")));

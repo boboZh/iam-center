@@ -86,6 +86,17 @@ final class TenantAuthorizationFlow {
         return new Client(registered, (UUID) product[0], product[1] == null ? "IAM_ADMIN" : (String) product[1], entry, scopes);
     }
 
+    UUID invitedTenant(UUID account, UUID product, UUID invitation) {
+        return jdbc.queryForList("""
+                SELECT m.tenant_id FROM iam_account_tenant m JOIN iam_tenant_invitation i
+                    ON i.invitation_id=m.join_invitation_id AND i.tenant_id=m.tenant_id
+                    AND i.accepted_account_id=m.account_id
+                WHERE m.account_id=? AND i.target_product_id=? AND i.invitation_id=?
+                  AND i.status='ACCEPTED' AND m.status='ACTIVE' AND m.removed_at IS NULL
+                """, UUID.class, account, product, invitation).stream().findFirst()
+                .orElseThrow(() -> new BusinessException(ErrorCode.ACCESS_DENIED));
+    }
+
     Selection select(UUID account, long version, Client client, UUID selected) {
         var accounts = jdbc.query("""
                 SELECT account_type,platform_role FROM iam_account

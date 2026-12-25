@@ -41,7 +41,7 @@ final class PortalFlowStore {
     }
 
     // 原 SSO 上附带的步骤不构成新的密码认证。
-    enum Source { ANONYMOUS, PASSWORD, SMS_CODE, SSO }
+    enum Source { ANONYMOUS, PASSWORD, SMS_CODE, SSO, INVITATION }
 
     record Pending(Map<String, String> parameters, UUID account, Long version, String next, UUID tenant, boolean fallback,
                    java.time.Instant expiresAt, Source source) {

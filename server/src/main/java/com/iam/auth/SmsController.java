@@ -18,13 +18,15 @@ import org.springframework.web.bind.annotation.RestController;
 @RestController
 final class SmsController {
     private final AccountAccessService accounts;
+    private final InvitationFlow invitations;
     private final AuthJson json;
     private final PortalSession portal;
     private final PortalFlowStore flows;
     private final SmsVerificationService sms;
 
     SmsController(AuthJson json, PortalSession portal, PortalFlowStore flows, SmsVerificationService sms,
-                  AccountAccessService accounts) {
+                  AccountAccessService accounts, InvitationFlow invitations) {
+        this.invitations = invitations;
         this.accounts = accounts;
         this.json = json;
         this.portal = portal;
@@ -44,6 +46,12 @@ final class SmsController {
                     var purpose = SmsPurpose.valueOf(body.get("purpose").textValue());
                     sms.send(new SmsContext(purpose, body.get("phone").textValue(),
                             SessionDigest.hash(snapshot.cookie()), null));
+                }
+                case "ACCEPT_INVITATION" -> {
+                    AuthJson.fields(body, Set.of("purpose", "invitation_token"));
+                    var visitor = invitations.visitor(request);
+                    var invitation = invitations.lookup(body.get("invitation_token").textValue(), false);
+                    sms.send(invitations.sms(visitor, invitation));
                 }
                 case "SET_PASSWORD" -> {
                     AuthJson.fields(body, Set.of("purpose"));

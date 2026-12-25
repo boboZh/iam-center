@@ -64,15 +64,20 @@ with tempfile.TemporaryDirectory() as directory, http.server.HTTPServer(("127.0.
                 break
             time.sleep(0.05)
         check(auth, "/login", "portal 200")
+        check(auth, "/invite", "portal 200")
         check(admin, "/accounts", "admin 200")
-        for path in ("/oauth2/authorize", "/.well-known/jwks.json", "/api/auth/login", "/api/iam/me"):
+        for path in ("/oauth2/authorize", "/.well-known/jwks.json", "/api/auth/login", "/api/iam/me",
+                     "/api/invitations/preview", "/api/invitations/accept"):
             check(auth, path, f"{auth}:8443 https {path} 200")
             check(admin, path, "404")
+        continuation = "/oauth2/authorize?invitation_context=test-context"
+        check(auth, continuation, f"{auth}:8443 https {continuation} 200")
         callback = "/bff/admin/callback?code=test-code"
         check(admin, callback, f"{admin}:8443 https {callback} 200")
         check(auth, callback, "404")
         for host in (auth, admin):
-            for path in ("/internal/iam/auth-state", "/api/admin/keys", "/actuator/metrics"):
+            for path in ("/internal/iam/auth-state", "/api/admin/keys", "/actuator/metrics",
+                         "/internal/iam/tenants/test/members/test/invitation-grant"):
                 check(host, path, "404")
     finally:
         nginx.terminate()
@@ -81,3 +86,9 @@ with tempfile.TemporaryDirectory() as directory, http.server.HTTPServer(("127.0.
     logs = (tmp / "access.log").read_text()
     assert "/bff/admin/callback" in logs and "test-code" not in logs
     assert "test-code" not in (tmp / "default.log").read_text()
+    assert "test-context" not in logs and "test-context" not in (tmp / "default.log").read_text()
+
+for released in (port, backend.server_port):
+    with socket.socket() as probe:
+        probe.settimeout(1)
+        assert probe.connect_ex(("127.0.0.1", released)) != 0, f"Port {released} still in use"

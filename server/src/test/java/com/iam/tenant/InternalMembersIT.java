@@ -31,6 +31,7 @@ class InternalMembersIT extends ContainerIntegrationTest {
     static final String COUNTER = "iam:limit:members:form-api:MEMBER_SEARCH";
     @LocalServerPort int port;
     @Autowired MemberReadAccess access;
+    @Autowired org.springframework.transaction.support.TransactionTemplate tx;
     @Autowired JdbcTemplate jdbc;
     @Autowired StringRedisTemplate redis;
     @Autowired ObjectMapper json;
@@ -59,6 +60,73 @@ class InternalMembersIT extends ContainerIntegrationTest {
         return client.send(HttpRequest.newBuilder(url).header("Authorization", "Bearer fake")
                 .header("X-Product-Code", "OTHER").header("X-Client-Cert", tls.fingerprint).build(),
                 HttpResponse.BodyHandlers.ofString());
+    }
+
+    @Test
+    void onlyCurrentAcceptedTargetCanSupplyBasicAccess() throws Exception {
+        UUID person = add(tenant, "13670993000", "Employee", null, "ACTIVE");
+        String path = "/" + person + "/invitation-grant";
+        assertThat(get(tls.anonymous, tenant.toString(), path).statusCode()).isEqualTo(401);
+        assertThat(get(tls.service, tenant.toString(), path + "?product_code=FORM").statusCode()).isEqualTo(400);
+        assertThat(get(tls.service, tenant.toString(), path).body()).isEqualTo("{\"invitation_id\":null}");
+        // 无定向邀请的已有成员也能通过通讯录分配本地权限。
+        assertThat(get(tls.service, tenant.toString(), "?keyword=Employee").body()).contains(person.toString());
+        UUID invitation = jdbc.queryForObject("""
+                INSERT INTO iam_tenant_invitation(tenant_id,phone,inviter_account_id,token_hash,target_product_id,
+                    status,accepted_account_id,accepted_at)
+                SELECT ?,'13670993000',?,repeat('a',64),id,'ACCEPTED',?,now() FROM iam_product
+                WHERE product_code='FORM' RETURNING invitation_id
+                """, UUID.class, tenant, person, person);
+        jdbc.update("UPDATE iam_account_tenant SET join_invitation_id=? WHERE account_id=?", invitation, person);
+        // 隔离测试库模拟产品自己的档案与已处理事件，两个表不属于 IAM 迁移。
+        jdbc.execute("CREATE TABLE test_applied_invitation(id uuid PRIMARY KEY)");
+        jdbc.execute("""
+                CREATE TABLE test_product_profile(tenant_id uuid,account_id uuid,basic_access boolean,
+                    PRIMARY KEY(tenant_id,account_id))
+                """);
+        for (int attempt=0; attempt<3; attempt++) {
+            var response = get(tls.service, tenant.toString(), path);
+            assertThat(response.statusCode()).isEqualTo(200);
+            assertThat(response.headers().firstValue("Cache-Control")).contains("no-store");
+            var result = json.readTree(response.body());
+            assertThat(result.size()).isOne();
+            UUID event = UUID.fromString(result.get("invitation_id").asText());
+            assertThat(event).isEqualTo(invitation);
+            boolean fail = attempt == 0;
+            tx.executeWithoutResult(status -> {
+                if (jdbc.update("INSERT INTO test_applied_invitation VALUES (?) ON CONFLICT DO NOTHING", event) == 1) {
+                    jdbc.update("""
+                            INSERT INTO test_product_profile VALUES (?,?,true)
+                            ON CONFLICT (tenant_id,account_id) DO UPDATE SET basic_access=true
+                            """, tenant, person);
+                }
+                if (fail) status.setRollbackOnly();
+            });
+            if (fail) {
+                assertThat(jdbc.queryForList("SELECT * FROM test_product_profile")).isEmpty();
+            } else {
+                // 首次成功后产品管理员撤权，再次收到同一邀请不能重新开通。
+                assertThat(jdbc.queryForList("SELECT basic_access FROM test_product_profile", Boolean.class))
+                        .containsExactly(attempt == 1);
+                jdbc.update("UPDATE test_product_profile SET basic_access=false");
+            }
+        }
+        assertThat(jdbc.queryForList("""
+                SELECT target FROM iam_audit_log WHERE action='INVITATION_GRANT' AND tenant_id=? AND result='SUCCESS'
+                """, String.class, tenant)).containsOnly("FORM");
+        jdbc.update("UPDATE iam_account_tenant SET status='DISABLED' WHERE account_id=?", person);
+        assertThat(json.readTree(get(tls.service, tenant.toString(), path).body()).get("invitation_id").isNull()).isTrue();
+        jdbc.update("UPDATE iam_account_tenant SET status='ACTIVE' WHERE account_id=?", person);
+        jdbc.update("INSERT INTO iam_product(product_code, product_name) VALUES ('OTHERINV','Other')");
+        jdbc.update("""
+                UPDATE iam_tenant_invitation SET target_product_id=(SELECT id FROM iam_product WHERE product_code='OTHERINV')
+                WHERE invitation_id=?
+                """, invitation);
+        assertThat(json.readTree(get(tls.service, tenant.toString(), path).body()).get("invitation_id").isNull()).isTrue();
+        jdbc.update("UPDATE iam_tenant_invitation SET target_product_id=NULL WHERE invitation_id=?", invitation);
+        assertThat(json.readTree(get(tls.service, tenant.toString(), path).body()).get("invitation_id").isNull()).isTrue();
+        jdbc.update("UPDATE iam_tenant_subscription SET status='DISABLED' WHERE tenant_id=?", tenant);
+        assertThat(get(tls.service, tenant.toString(), path).statusCode()).isEqualTo(403);
     }
 
     @Test

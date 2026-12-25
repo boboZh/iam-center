@@ -1,6 +1,8 @@
 package com.iam.tenant;
 
 import java.nio.charset.StandardCharsets;
+import java.sql.Timestamp;
+import java.time.Clock;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
@@ -41,13 +43,15 @@ public class MemberService {
     private final TransactionTemplate transaction;
     private final AccountService accounts;
     private final AuthStateService states;
+    private final Clock clock;
 
     public MemberService(JdbcTemplate jdbc, TransactionTemplate transaction, AccountService accounts,
-                         AuthStateService states) {
+                         AuthStateService states, Clock clock) {
         this.jdbc = jdbc;
         this.transaction = transaction;
         this.accounts = accounts;
         this.states = states;
+        this.clock = clock;
     }
 
     public Added add(Actor actor, UUID tenantId, String phone, String memberName) {
@@ -175,15 +179,32 @@ public class MemberService {
             int updated = jdbc.update("""
                     UPDATE iam_account_tenant SET member_name=CASE WHEN ? THEN ? ELSE member_name END,
                         removed_at=CASE WHEN ? THEN now() ELSE removed_at END,
+                        join_invitation_id=CASE WHEN ? THEN NULL ELSE join_invitation_id END,
                         status=?,
                         membership_version=membership_version + CASE
                             WHEN status<>? THEN 1 ELSE 0 END
                     WHERE account_id=? AND tenant_id=? AND status<>'REMOVED'
-                    """, patch.namePresent(), patch.memberName(), remove, status, status, id, tenantId);
+                    """, patch.namePresent(), patch.memberName(), remove, remove, status, status, id, tenantId);
             if (updated != 1) {
                 throw new IllegalStateException("成员变更失败");
             }
+            if (remove) {
+                closePendingInvitation(tenantId, id);
+            }
         });
+    }
+
+    // 兼容添加成员时可能仍有旧邀请。持有租户锁期间一并终结，重新加入须使用新邀请。
+    private void closePendingInvitation(UUID tenantId, UUID accountId) {
+        var now = Timestamp.from(clock.instant());
+        jdbc.update("""
+                UPDATE iam_tenant_invitation i
+                SET status=CASE WHEN i.expires_at<=? THEN 'EXPIRED' ELSE 'REVOKED' END,
+                    revoked_at=CASE WHEN i.expires_at>? THEN GREATEST(i.created_at, ?) END,
+                    updated_at=GREATEST(i.created_at, ?)
+                FROM iam_account a
+                WHERE a.account_id=? AND i.phone=a.phone AND i.tenant_id=? AND i.status='PENDING'
+                """, now, now, now, now, accountId, tenantId);
     }
 
     private Target lockTarget(UUID tenantId, UUID id) {
@@ -224,11 +245,16 @@ public class MemberService {
         }
     }
 
-    private static void validateName(String name) {
+    static void validateName(String name) {
         if (name != null && (name.matches("(?U)\\s*") || name.indexOf(0) >= 0
                 || !StandardCharsets.UTF_8.newEncoder().canEncode(name))) {
             throw new BusinessException(ErrorCode.INVALID_REQUEST);
         }
+    }
+
+    void lockInvitationAdmin(Actor actor, UUID tenantId) {
+        requireScope(actor, tenantId);
+        lockAndAuthorize(actor, tenantId, actor.accountId());
     }
 
     private void lockAndAuthorize(Actor actor, UUID tenantId, UUID target) {

@@ -122,6 +122,79 @@ class AdminApiIT extends ContainerIntegrationTest {
                 .andExpect(status().isForbidden()).andExpect(jsonPath("$.code").value("FORBIDDEN_ADMIN_SCOPE"));
     }
 
+    private final String invites = "/api/admin/tenants/" + tenant + "/invitations";
+
+    private MockHttpServletRequestBuilder invite(String phone) {
+        return post(invites).header("Authorization", local).contentType("application/json")
+                .content("{\"phone\":\"" + phone + "\"}");
+    }
+
+    @Test
+    void invitationLifecycle() throws Exception {
+        mvc.perform(get(invites).header("Authorization", platform)).andExpect(status().isForbidden());
+        mvc.perform(get(invites.replace(tenant.toString(), actor.toString())).header("Authorization", local))
+                .andExpect(status().isForbidden());
+        mvc.perform(invite("").content("{\"phone\":\"13800001234\",\"iam_role\":\"TENANT_ADMIN\"}"))
+                .andExpect(status().isBadRequest());
+        var mapper = new com.fasterxml.jackson.databind.ObjectMapper();
+        var body = mapper.readTree(mvc.perform(invite("+86 138 0000 1234"))
+                .andExpect(status().isOk()).andExpect(header().string("Cache-Control", org.hamcrest.Matchers.containsString("no-store")))
+                .andExpect(jsonPath("$.invitation.phone_masked").value("138****1234"))
+                .andReturn().getResponse().getContentAsByteArray());
+        var record = body.get("invitation");
+        assertThat(record.size()).isEqualTo(11);
+        assertThat(record.get("expires_at").asLong()-record.get("created_at").asLong()).isEqualTo(604800);
+        String url = body.get("invitation_url").asText();
+        assertThat(url).startsWith("https://iam.test/invite#invitation_token=");
+        String digest = com.iam.common.SessionDigest.hash(url.substring(url.indexOf('=') + 1));
+        assertThat(jdbc.queryForObject("SELECT token_hash FROM iam_tenant_invitation WHERE tenant_id=?",
+                String.class, tenant)).isEqualTo(digest);
+        String path = invites + "/" + record.get("invitation_id").asText();
+        var replacement = mapper.readTree(mvc.perform(post(path + "/resend").header("Authorization", local))
+                .andExpect(status().isOk()).andReturn().getResponse().getContentAsByteArray());
+        assertThat(replacement.get("invitation_url").asText()).isNotEqualTo(url);
+        mvc.perform(post(path + "/resend").header("Authorization", local)).andExpect(status().isConflict());
+        var listing = mvc.perform(get(invites).param("status","REVOKED").header("Authorization", local))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.total").value(1))
+                .andExpect(jsonPath("$.items[0].revoked_at").isNumber()).andReturn().getResponse().getContentAsString();
+        assertThat(listing).doesNotContain("13800001234", "token", "invitation_url", digest);
+        String revoke = invites + "/" + replacement.at("/invitation/invitation_id").asText() + "/revoke";
+        mvc.perform(post(revoke).header("Authorization", local)).andExpect(status().isNoContent());
+        mvc.perform(post(revoke).header("Authorization", local)).andExpect(status().isConflict());
+        mvc.perform(get(invites).param("page","3").param("size","1").header("Authorization", local))
+                .andExpect(jsonPath("$.total").value(2)).andExpect(jsonPath("$.items").isEmpty());
+        assertThat(jdbc.queryForList("SELECT account_id FROM iam_account WHERE phone='13800001234'")).isEmpty();
+    }
+
+    @Test
+    void invitationUniquenessAndAudit() throws Exception {
+        var parallel = CompletableFuture.supplyAsync(() -> {
+            try {
+                return mvc.perform(invite("+86 138 0000 1245")).andReturn().getResponse().getStatus();
+            } catch (Exception err) {
+                throw new AssertionError(err);
+            }
+        });
+        int other = mvc.perform(invite("13800001245")).andReturn().getResponse().getStatus();
+        assertThat(List.of(other, parallel.get(10, TimeUnit.SECONDS))).containsExactlyInAnyOrder(200,409);
+        var id = jdbc.queryForObject("""
+                UPDATE iam_tenant_invitation SET created_at=now()-interval '8 days', expires_at=now()-interval '1 day'
+                WHERE tenant_id=? RETURNING invitation_id
+                """, UUID.class, tenant);
+        mvc.perform(get(invites).header("Authorization", local).param("status","EXPIRED"))
+                .andExpect(jsonPath("$.items[0].status").value("EXPIRED")).andExpect(jsonPath("$.total").value(1));
+        mvc.perform(post(invites + "/" + id + "/revoke").header("Authorization", local)).andExpect(status().isConflict());
+        mvc.perform(invite("13800001245")).andExpect(status().isOk());
+        assertThat(jdbc.queryForList("SELECT status FROM iam_tenant_invitation WHERE tenant_id=?", String.class, tenant))
+                .containsExactlyInAnyOrder("PENDING","EXPIRED");
+        assertThat(jdbc.queryForList("SELECT result FROM iam_audit_log WHERE actor_id=? AND action='INVITATION_CREATE'",
+                String.class, localActor)).containsExactlyInAnyOrder("SUCCESS","FAILURE","SUCCESS");
+        assertThat(jdbc.queryForList("SELECT target,summary FROM iam_audit_log WHERE actor_id=?", localActor).toString())
+                .doesNotContain("13800001245","invitation_token");
+        for (int i=0; i<26; i++) mvc.perform(invite("13800001245")).andExpect(status().isConflict());
+        mvc.perform(invite("13800001245")).andExpect(status().isTooManyRequests());
+    }
+
     @Test
     void scopeAndLiveState() throws Exception {
         mvc.perform(get(members).header("Authorization", platform)).andExpect(status().isForbidden());

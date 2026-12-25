@@ -12,18 +12,23 @@ public final class LogSanitizer extends ClassicConverter {
 
     public record OutboxAlert(long backlog, long deadLetters, long oldestSeconds) {}
 
-    public enum SensitiveAction { ACCOUNT_RESET_PASSWORD, MEMBER_REMOVE, SUBSCRIPTION_DISABLE, LOGIN, CHANGE_PASSWORD, WECHAT_BIND, SMS_SEND }
+    public enum SensitiveAction { ACCOUNT_RESET_PASSWORD, MEMBER_REMOVE, INVITATION_WRITE, SUBSCRIPTION_DISABLE, LOGIN, CHANGE_PASSWORD, WECHAT_BIND, SMS_SEND }
     public enum AlertRule { REPEATED_429, SUCCESS_THRESHOLD, IDENTITY_CONFLICT }
     public record SensitiveAlert(SensitiveAction action, AlertRule rule, int threshold, int windowSeconds,
                                  UUID requestId) {}
 
     @Override
     public String convert(ILoggingEvent event) {
-        String message = formatMessage(event);
-        if (event.getThrowableProxy() != null) {
-            message += System.lineSeparator() + ThrowableProxyUtil.asString(event.getThrowableProxy()).stripTrailing();
+        String trace = event.getThrowableProxy() == null ? ""
+                : System.lineSeparator() + ThrowableProxyUtil.asString(event.getThrowableProxy()).stripTrailing();
+        Object[] args = event.getArgumentArray();
+        if (args != null && args.length == 1 && args[0] instanceof SensitiveAlert alert) {
+            // 固定告警只含枚举、整数和服务端 UUID。UUID 中连续的数字仍须原样关联审计。
+            return "action=" + alert.action() + " rule=" + alert.rule() + " threshold=" + alert.threshold()
+                    + " windowSeconds=" + alert.windowSeconds() + " request_id=" + alert.requestId()
+                    + LogRedactor.redact(trace);
         }
-        return LogRedactor.redact(message);
+        return LogRedactor.redact(formatMessage(event) + trace);
     }
 
     private String formatMessage(ILoggingEvent event) {
@@ -35,10 +40,6 @@ public final class LogSanitizer extends ClassicConverter {
             if (args[0] instanceof OutboxAlert alert) {
                 return "outboxBacklog=" + alert.backlog() + " deadLetters=" + alert.deadLetters()
                         + " oldestSeconds=" + alert.oldestSeconds();
-            }
-            if (args[0] instanceof SensitiveAlert alert) {
-                return "action=" + alert.action() + " rule=" + alert.rule() + " threshold=" + alert.threshold()
-                        + " windowSeconds=" + alert.windowSeconds() + " request_id=" + alert.requestId();
             }
         }
         return event.getFormattedMessage();

@@ -277,7 +277,7 @@ return UserContext(c.sub, c.tenant_id, configuredProduct, c.client_id, c.client_
 
 本人身份、候选租户、切换和退出按第 2 节各自的会话与授权规则处理，无需当前租户的本地业务权限。这些入口不得返回业务数据，Web 写操作仍须校验 CSRF。
 
-成员接口共用 `/internal/iam/tenants/{tenant_id}/members`。业务后端先校验本人本地权限，路径只取已验证当前租户。即使两租户都订阅 FORM，也要在调用 IAM 前拒绝跨租户请求。IAM 复核服务身份、产品、租户和订阅窗口，失败拒绝，记录脱敏审计并限流。
+成员接口共用 `/internal/iam/tenants/{tenant_id}/members`。业务后端在检索和批量查询前先校验本人本地权限，路径只取已验证当前租户。定向邀请授权依据仅供业务后端为已验证的当前账号落实基础访问时查询，见[定向邀请接续](#定向邀请接续)。即使两租户都订阅 FORM，也要在调用 IAM 前拒绝跨租户请求。IAM 复核服务身份、产品、租户和订阅窗口，失败拒绝，记录脱敏审计并限流。
 
 - GET 支持 keyword、page（从 1 开始）、size（默认 20，上限 100）。仅有效账号与有效成员，姓名可匹配 member_name 或 display_name，手机号仅全号或后四位，不做任意子串匹配。
 - POST 追加 `/batch`，正文 `{"account_ids":["11111111-1111-4111-8111-111111111111"]}`。1–200 个不同 UUID，返回数组，按 account_id 关联，不依赖顺序。含停用与软删除历史成员，忽略非本租户成员。两接口成员字段仅 account_id、display_name（优先非空 member_name）、phone_masked、member_status。
@@ -331,3 +331,10 @@ return UserContext(c.sub, c.tenant_id, configuredProduct, c.client_id, c.client_
 | 回源与保护态 | 分别改变四层版本，旧 AT、RT 均失败。逐一删键、破坏 JSON、断 Redis，验证同组并发只回源一次。伪造 sid 归属拒绝，BLOCKED 不放行，双故障 503，恢复后撤销态不被覆盖 |
 | 建号与展示 | 通过成员流程新建 PERSONAL，未设置全局姓名时展示脱敏手机号。用带 +86 和空白的同一号码在另一租户加成员，复用原账号及密码。租户称呼仅在本租户生效，清除后回退到全局展示名 |
 | 写入边界 | 验证名称全空白、管理受众保留字、长度上限及超长一位、回调序列化总长、时间越界与截止不晚于开始。非法值返回约定的 400，业务表和 guard 不变。账号、产品均无删除入口 |
+
+## 定向邀请接续
+
+1. IAM 按产品编码配置一个默认 HTTPS Web 入口及已登记的同产品 WEB 客户端。接受后复用本人 SSO 或由本次验码建立 INVITATION 会话。一次性上下文绑定该会话、账号、企业、产品、客户端和本次入企记录，5 分钟有效。业务 BFF 发起标准 OIDC 授权，仅该次请求覆盖最近租户，失败不自动换企业。沿用授权码兑换成功时更新最近租户的规则。配置项为 `iam.invitation.entries.<产品编码>.url` 与 `client-id`，入口不含凭证、查询串或片段，须与该客户端某条回调同源，不能用回调本身作入口。无入口、登记不匹配或服务不可用，保留成员并返回 UNAVAILABLE / ACCESS_DENIED。订阅或产品失效返回 UNAVAILABLE / PRODUCT_NOT_SUBSCRIBED。
+2. 邀请链接为 IAM 的 `/invite#invitation_token=…`。Portal 清除片段，使用同源 GET /api/auth/portal-context 与 X-Portal-Page: invitation 获取 CSRF 及身份状态（ANONYMOUS 或 SIGNED_IN）。没有有效身份时建立五分钟邀请预会话。已登录身份不匹配先退出切换。无目标接受响应 JOINED。OPEN_PRODUCT 返回 entry_url 与 invitation_context，Portal 将后者放入入口 URL 片段 `#invitation_context=…`，产品页面立即清除片段，同源交给 BFF。上下文是随机关联号，不包含邀请凭证，不能单独登录，禁止记录。
+3. BFF 为该次请求独立生成 state、nonce 和 PKCE，向 /oauth2/authorize 附加 invitation_context，禁止丢弃或失败后以普通登录重试。IAM 原子消费 Redis 上下文并复核本人、当前入企记录、客户端、产品和订阅，失败结束本次流程。普通登录和其他标签页不受影响。授权码兑换后更新偏好，产品落实失败不会回滚入企或已完成的兑换。
+4. 指定产品的入企邀请同时赋予该产品基础访问资格，无需二次审批。产品按企业和账号幂等建档、落实基础角色及预分配，门店、业务角色和数据权限归产品。未指定产品仅建立企业成员关系。其他产品可从通讯录独立授权。产品从已验证身份取租户和账号，按既有 mTLS 和来源白名单调用 GET /internal/iam/tenants/{tenant_id}/members/{account_id}/invitation-grant。返回 invitation_id 为 UUID 时，在产品本地事务中以 (tenant_id, account_id) 建档，按 invitation_id 去重并落实基础资格与预分配。失败回滚本地事务，可重新查询重试。已经处理过的邀请不得重新覆盖后续主动撤权。null 表示没有当前定向授权依据，继续使用产品本地策略。该查询不消费记录，不能替代实时鉴权。禁止缓存为永久访问权。业务数据权限不足仍由产品返回 LOCAL_USER_NOT_AUTHORIZED。

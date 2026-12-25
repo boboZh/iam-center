@@ -235,7 +235,7 @@ V8 完成后，运行时从 `iam_client_metadata` 读取 AppID、AppSecret 密�
 
 ## 短信验证码（企业邀请专项阶段 3）
 
-`SmsVerificationService.send` 发码，`SmsPhoneVerifyProvider` 通过 `SMS_CODE` 核验并返回标准化手机号。调用方先校验 Portal 流程，再以服务端预会话或本人会话摘要构造 `SmsContext`。LOGIN 仅限业务入口，SET_PASSWORD 从本人账号取号，RESET_PASSWORD 用于普通员工找回。ACCEPT_INVITATION 从有效邀请取号并绑定内部邀请 UUID。服务本身不查账号、不建号、不写成员或 SSO。阶段 4、5 再接入 Portal 和邀请 HTTP 流程。
+`SmsVerificationService.send` 发码，`SmsPhoneVerifyProvider` 通过 `SMS_CODE` 核验并返回标准化手机号。调用方先校验 Portal 流程，再以服务端预会话或本人会话摘要构造 `SmsContext`。LOGIN 仅限业务入口，SET_PASSWORD 从本人账号取号，RESET_PASSWORD 用于普通员工找回。ACCEPT_INVITATION 从有效邀请取号并绑定内部邀请 UUID。服务本身不查账号、不建号、不写成员或 SSO。邀请 HTTP 流程在阶段 5 接入。
 
 仅显式激活的 Spring profiles 全部属于 `local`、`dev`、`test` 时才注册模拟网关。默认、生产或混入其他 profile 的环境均不启用。生产部署不得设置为纯开发或测试环境。真实服务在阶段 7 接入。没有网关时，发码和验码均返回 AUTH_STATE_UNAVAILABLE，密码登录独立可用。联调时在同一进程内调用 `MockSmsGateway.take(标准化手机号, 用途)` 读取最后一条模拟短信，仅读一次。到期后不可读，每 30 秒清理，最多保留总量小时上限条。无明文日志、取码 HTTP 接口或固定万能码。
 
@@ -361,11 +361,11 @@ Portal 的可信来源取固定 `IAM_ISSUER` 的 HTTPS Origin，按浏览器格�
 
 ## Web SSO 会话基础（3.3 第 1 项）
 
-`PortalSession.create` 仅接收服务端完成认证后的账号 ID 和版本。创建独立的 32 字节随机 Cookie，数据库只保存摘要和账号版本，空闲期限 8 小时、绝对期限 24 小时。返回的 Cookie 设置 `__Host-iam`、`HttpOnly`、`Secure`、`SameSite=Lax`、`Path=/`，无 Domain。CSRF 值不写入日志。
+`PortalSession.create` 接收服务端核验后的账号 ID、版本、预会话期限及认证方式。创建独立的 32 字节随机 Cookie，数据库保存摘要、账号版本及认证方式，空闲期限 8 小时、绝对期限 24 小时。返回的 Cookie 设置 `__Host-iam`、`HttpOnly`、`Secure`、`SameSite=Lax`、`Path=/`，无 Domain。CSRF 值不写入日志。
 
 `reuse` 供授权页读取 SSO。创建和复用均按既有账号状态键取事务锁，检查实时账号状态、版本及 guard。复用还锁定 SSO 行，再检查撤销和双期限，续期不超过原绝对截止时间。并发全局退出或改密更新版本后，旧上下文不能创建或复用 SSO。Cookie 写操作继续通过 `authenticate` 校验同源和 CSRF，退出及全局撤销沿用原实现。
 
-SSO 已接入服务端密码登录、改密门禁和 SAS 授权。`WebSasIT` 用 HTTP 客户端保存初始授权请求，读取 302 响应的 Cookie 和 CSRF 头，验证登录后继续原授权、单租户管理授权和改密后重新登录。测试还覆盖授权码兑换、本人查询、业务切换、退出和下一次 SSO 登录。
+SSO 已接入服务端密码和短信登录、改密门禁和 SAS 授权。管理入口只复用对应专用账号的 PASSWORD 会话，SMS_CODE、INVITATION 和 UNKNOWN 均须重新验密。授权时重新检查角色、强制改密及租户范围。`WebSasIT` 用 HTTP 客户端保存初始授权请求，读取 302 响应的 Cookie 和 CSRF 头，验证登录后继续原授权、单租户管理授权和改密后重新登录。测试还覆盖授权码兑换、本人查询、业务切换、退出和下一次 SSO 登录。
 
 ## Portal 页面初始化（3.5）
 
@@ -377,7 +377,9 @@ SSO 已接入服务端密码登录、改密门禁和 SAS 授权。`WebSasIT` 用
 
 登录及确认成功后页面重新读取状态，核对轮换后的 CSRF 再续接。详见[页面和真实浏览器联测](../web/README.md#auth-portal)。
 
-## Web 密码登录
+## Web 登录
+
+业务 Portal 在同一登录预会话内向 `POST /api/auth/sms/send` 提交 `purpose=LOGIN` 和 `phone`，再向 `POST /api/auth/login/sms` 提交 `phone` 和六位字符串 `code`。发码返回 204，不查询手机号是否注册。核验成功后无账号返回 403 ACCESS_DENIED，无可用租户返回 403 NO_AVAILABLE_TENANT，不注册或接受邀请。验证码错误按标准化手机号及来源 IP 计入失败窗口。短信通道不可用返回 503，仍可向 `POST /api/auth/login` 提交 `identifier` 和 `password`。两种业务登录成功均返回 CONTINUE，沿用原授权回跳。
 
 业务密码登录使用个人手机号，管理入口仅使用对应专用账号的用户名和密码。租户专用管理员直接进入唯一所属租户，不依赖业务订阅。多租户关联拒绝授权。确认接口仅兼容原预会话，仍须复核唯一租户及专用账号。请求必须携带服务端建立的短时授权预会话、同源 Origin 和会话绑定 CSRF。登录成功轮换 Cookie，并用响应头 `X-CSRF-Token` 提供新值。强制改密和待确认状态仅保存预会话，不创建 SSO。业务默认租户只作本次授权选择，最近租户在兑换成功时写入。
 
@@ -386,6 +388,10 @@ SSO 已接入服务端密码登录、改密门禁和 SAS 授权。`WebSasIT` 用
 登录限流默认使用连接对端。单层 Nginx 部署按[来源 IP 配置与核验步骤](../deploy/README.md#单层-nginx-的登录限流)设置 `iam.login.trusted-proxies`，白名单默认为空。登录、确认、改密与切换只接受单份 UTF-8 JSON 对象，拒绝重复字段或尾随正文。登录在轮换 Cookie 前检查是否能返回 UTF-8 JSON。
 
 ## 本人改密与全局退出
+
+- 首次设置密码时，无密码个人账号通过有效 SSO 向 `POST /api/auth/sms/send` 仅提交 `purpose=SET_PASSWORD`，再向 `POST /api/auth/password/set` 提交 `code` 和 `new_password`。服务端根据会话取号。已设密本人再次设置返回 409，已撤销的旧会话返回 401。
+- 找回密码时，从业务登录预会话提交 `purpose=RESET_PASSWORD` 和 `phone` 发码。向 `POST /api/auth/password/reset-by-sms` 提交 `phone`、`code` 和 `new_password`。核验后仅允许已设密且有效的个人账号重设密码，重复消费返回 401。
+- 两个流程均校验同源和 CSRF，沿用个人账号密码策略、本人改密限额及全账号撤销流程。成功后返回 204 并清除 Portal Cookie，需要重新登录。管理账号不使用上述短信流程。
 
 `POST /api/auth/change-password` 接受 AT，或 Portal SSO / 强制改密预会话与同源 CSRF。旧密码保留空白并按历史规则核验，新密码按实际账号类型校验。成功同事务更新密码、清除待改密标记、递增版本及撤销全部刷新会话、RT 和 SSO，保留微信绑定；返回 204，清理所携 Portal Cookie，要求重新登录。超级管理员禁止应用改密。默认按已认证账号限制每分钟 10 次请求。
 

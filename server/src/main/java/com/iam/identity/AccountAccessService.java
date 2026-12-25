@@ -119,21 +119,76 @@ public class AccountAccessService {
         }
     }
 
-    /** 本人凭旧密码改密；来源验证在写保护前和提交前各执行一次。 */
-    public void changePassword(UUID id, long version, String oldPassword, String newPassword, Runnable verifySource) {
-        record Credential(String hash, AccountPasswordPolicy policy, String role, boolean mustChangePassword) {}
+    private record Credential(String hash, AccountPasswordPolicy policy, String role, boolean mustChangePassword,
+                              String phone) {
+        @Override public String toString() { return "Credential[REDACTED]"; }
+    }
+
+    private Credential credential(UUID id, long version) {
         Credential original = jdbc.query("""
-                SELECT password_hash,account_type,platform_role,must_change_password FROM iam_account
+                SELECT password_hash,account_type,platform_role,must_change_password,phone FROM iam_account
                 WHERE account_id=? AND status='ACTIVE' AND account_token_version=?
                 """, (row, i) -> new Credential(row.getString("password_hash"),
                         AccountPasswordPolicy.valueOf(row.getString("account_type")),
-                        row.getString("platform_role"), row.getBoolean("must_change_password")), id, version)
+                        row.getString("platform_role"), row.getBoolean("must_change_password"), row.getString("phone")), id, version)
                 .stream().findFirst().orElseThrow(() -> new BusinessException(ErrorCode.SESSION_REVOKED));
         requireEditable(original.role());
+        return original;
+    }
+
+    /** 来自已认证的本人会话。发码接口不接受客户端指定手机号。 */
+    public String firstPasswordPhone(UUID id, long version) {
+        var original = credential(id, version);
+        if (original.policy() != AccountPasswordPolicy.PERSONAL) throw new BusinessException(ErrorCode.ACCESS_DENIED);
+        if (original.hash() != null) throw new BusinessException(ErrorCode.RESOURCE_CONFLICT);
+        return original.phone();
+    }
+
+    public record PasswordOwner(UUID id, long version) {}
+
+    /** 仅在找回验证码消费成功后，按已核验的号码定位已有密码的个人账号。 */
+    public PasswordOwner passwordOwner(String verifiedPhone) {
+        return jdbc.query("""
+                SELECT account_id,account_token_version FROM iam_account
+                WHERE phone=? AND account_type='PERSONAL' AND status='ACTIVE' AND password_hash IS NOT NULL
+                """, (row, i) -> new PasswordOwner(row.getObject(1, UUID.class), row.getLong(2)), verifiedPhone)
+                .stream().findFirst().orElseThrow(() -> new BusinessException(ErrorCode.INVALID_CREDENTIALS));
+    }
+
+    public void setFirstPassword(UUID id, long version, String verifiedPhone, String newPassword, Runnable verifySession) {
+        var original = credential(id, version);
+        if (original.policy() != AccountPasswordPolicy.PERSONAL || !verifiedPhone.equals(original.phone())) {
+            throw new BusinessException(ErrorCode.ACCESS_DENIED);
+        }
+        if (original.hash() != null) throw new BusinessException(ErrorCode.RESOURCE_CONFLICT);
+        writePassword(id, version, original, newPassword, verifySession, Revocation.PASSWORD_CHANGED);
+    }
+
+    public void resetPersonalPassword(PasswordOwner owner, String verifiedPhone, String newPassword, Runnable verifyFlow) {
+        var original = credential(owner.id(), owner.version());
+        if (original.policy() != AccountPasswordPolicy.PERSONAL || original.hash() == null
+                || !verifiedPhone.equals(original.phone())) {
+            throw new BusinessException(ErrorCode.INVALID_CREDENTIALS);
+        }
+        // 短信找回成功后原密码必须失效，普通自助改密仍沿用原策略。
+        if (encoder.matches(newPassword, original.hash())) {
+            throw new BusinessException(ErrorCode.INVALID_REQUEST);
+        }
+        writePassword(owner.id(), owner.version(), original, newPassword, verifyFlow, Revocation.PASSWORD_RESET);
+    }
+
+    /** 本人凭旧密码改密；来源验证在写保护前和提交前各执行一次。 */
+    public void changePassword(UUID id, long version, String oldPassword, String newPassword, Runnable verifySource) {
+        Credential original = credential(id, version);
         if (!encoder.matches(oldPassword, original.hash())) throw new BusinessException(ErrorCode.INVALID_CREDENTIALS);
         if (original.mustChangePassword() && encoder.matches(newPassword, original.hash())) {
             throw new BusinessException(ErrorCode.INVALID_REQUEST);
         }
+        writePassword(id, version, original, newPassword, verifySource, Revocation.PASSWORD_CHANGED);
+    }
+
+    private void writePassword(UUID id, long version, Credential original, String newPassword, Runnable verifySource,
+                               Revocation reason) {
         String hash;
         try { hash = encoder.encode(original.policy(), newPassword); }
         catch (IllegalArgumentException invalid) { throw new BusinessException(ErrorCode.INVALID_REQUEST); }
@@ -145,8 +200,9 @@ public class AccountAccessService {
                     throw new BusinessException(ErrorCode.SESSION_REVOKED);
                 }
                 boolean unchanged = jdbc.queryForObject("""
-                        SELECT password_hash=? AND must_change_password=? FROM iam_account WHERE account_id=?
-                        """, Boolean.class, original.hash(), original.mustChangePassword(), id);
+                        SELECT password_hash IS NOT DISTINCT FROM ? AND must_change_password=?
+                            AND phone IS NOT DISTINCT FROM ? FROM iam_account WHERE account_id=?
+                        """, Boolean.class, original.hash(), original.mustChangePassword(), original.phone(), id);
                 if (current.policy() != original.policy() || version == 9_007_199_254_740_991L || !unchanged) {
                     throw new BusinessException(ErrorCode.RESOURCE_CONFLICT);
                 }
@@ -156,7 +212,7 @@ public class AccountAccessService {
                         UPDATE iam_account SET password_hash=?,must_change_password=false,
                             account_token_version=account_token_version+1,updated_at=now() WHERE account_id=?
                         """, hash, id);
-                return revokeSessions(id, Revocation.PASSWORD_CHANGED);
+                return revokeSessions(id, reason);
             });
         } catch (BusinessException rejected) {
             if (rejected.code() == ErrorCode.RESOURCE_CONFLICT) throw new BusinessException(ErrorCode.AUTH_STATE_UNAVAILABLE);

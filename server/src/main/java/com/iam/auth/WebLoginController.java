@@ -48,7 +48,18 @@ final class WebLoginController {
         return execute(web, "LOGIN", (body, identity) -> {
             var snapshot = flows.read(request, true, portal);
             AuthJson.fields(body, Set.of("identifier", "password"));
-            return login.login(snapshot, body.get("identifier").textValue(), body.get("password").textValue(),
+            return login.loginByPassword(snapshot, body.get("identifier").textValue(), body.get("password").textValue(),
+                    sourceIp.resolve(request), identity);
+        }, false);
+    }
+
+    @PostMapping(path = "/api/auth/login/sms", consumes = MediaType.APPLICATION_JSON_VALUE)
+    ResponseEntity<?> loginBySms(ServletWebRequest web) throws HttpMediaTypeNotAcceptableException {
+        var request = web.getRequest();
+        return execute(web, "LOGIN", (body, identity) -> {
+            var snapshot = flows.read(request, true, portal);
+            AuthJson.fields(body, Set.of("phone", "code"));
+            return login.loginBySms(snapshot, body.get("phone").textValue(), AuthJson.smsCode(body),
                     sourceIp.resolve(request), identity);
         }, false);
     }

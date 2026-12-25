@@ -52,12 +52,15 @@ final class PortalSession {
         origin = BrowserOrigin.from(issuer);
     }
 
-    /** 仅由服务端完成密码认证和门禁后调用；账号和版本不得取自浏览器请求体。 */
+    /** 仅由服务端完成认证和门禁后调用；账号和版本不得取自浏览器请求体。 */
     Created create(UUID account, long version) {
-        return create(account, version, Instant.MAX);
+        return create(account, version, Instant.MAX, PortalFlowStore.Source.PASSWORD);
     }
 
-    Created create(UUID account, long version, Instant pendingExpiresAt) {
+    Created create(UUID account, long version, Instant pendingExpiresAt, PortalFlowStore.Source source) {
+        if (source != PortalFlowStore.Source.PASSWORD && source != PortalFlowStore.Source.SMS_CODE) {
+            throw new BusinessException(ErrorCode.INVALID_CREDENTIALS);
+        }
         if (origin == null) {
             throw new BusinessException(ErrorCode.AUTH_STATE_UNAVAILABLE);
         }
@@ -67,7 +70,10 @@ final class PortalSession {
         String hash = SessionDigest.hash(cookie);
         try {
             return transactions.executeWithResult(List.of(accountKey(account)), ordered -> {
-                requireAccount(account, version);
+                String type = requireAccount(account, version);
+                if (source != PortalFlowStore.Source.PASSWORD && !"PERSONAL".equals(type)) {
+                    throw new BusinessException(ErrorCode.FORBIDDEN_ADMIN_SCOPE);
+                }
                 // 等待账号锁可能耗尽预会话剩余时间，按实际创建时刻复核固定截止时间。
                 Instant now = clock.instant();
                 if (!now.isBefore(pendingExpiresAt)) {
@@ -76,9 +82,9 @@ final class PortalSession {
                 jdbc.update("""
                         INSERT INTO iam_sso_session(session_hash,account_id,account_token_version,
                             created_at,last_seen_at,idle_expires_at,absolute_expires_at,authentication_method)
-                        VALUES (?,?,?,?,?,?,?,'PASSWORD')
+                        VALUES (?,?,?,?,?,?,?,?)
                         """, hash, account, version, Timestamp.from(now), Timestamp.from(now),
-                        Timestamp.from(now.plus(IDLE_TTL)), Timestamp.from(now.plus(ABSOLUTE_TTL)));
+                        Timestamp.from(now.plus(IDLE_TTL)), Timestamp.from(now.plus(ABSOLUTE_TTL)), source.name());
                 return new Created(cookie, new Identity(account, version, hash));
             });
         } catch (DataAccessException | TransactionException unavailable) {
@@ -143,17 +149,19 @@ final class PortalSession {
 
     private static String accountKey(UUID account) { return "iam:account:ver:" + account; }
 
-    private void requireAccount(UUID account, long version) {
+    private String requireAccount(UUID account, long version) {
         var current = jdbc.query("""
-                SELECT status,account_token_version FROM iam_account WHERE account_id=? FOR SHARE
-                """, (row, i) -> "ACTIVE".equals(row.getString(1)) && row.getLong(2) == version, account);
-        if (current.size() != 1 || !current.getFirst()) {
+                SELECT account_type FROM iam_account
+                WHERE account_id=? AND status='ACTIVE' AND account_token_version=? FOR SHARE
+                """, (row, i) -> row.getString(1), account, version);
+        if (current.size() != 1) {
             throw new BusinessException(ErrorCode.SESSION_REVOKED);
         }
         if (Boolean.TRUE.equals(jdbc.queryForObject(
                 "SELECT EXISTS (SELECT FROM iam_auth_state_guard WHERE state_key=?)", Boolean.class, accountKey(account)))) {
             throw new BusinessException(ErrorCode.AUTH_STATE_UNAVAILABLE);
         }
+        return current.getFirst();
     }
 
     record Identity(UUID account, long version, String hash) {

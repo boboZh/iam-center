@@ -24,7 +24,10 @@ class SmsUnavailableIT extends WebAuthFixture {
                 .hasMessage("AUTH_STATE_UNAVAILABLE");
         assertThat(redis.keys("iam:sms:*")).isEmpty();
         assertThat(redis.keys("iam:limit:sms:*")).isEmpty();
-        var login = login("business", phone, password);
+        var start = flows.start(parameters("business")).cookie();
+        assertThat(post("/api/auth/sms/send", start, java.util.Map.of("phone", phone, "purpose", "LOGIN")).statusCode()).isEqualTo(503);
+        assertThat(post("/api/auth/login/sms", start, java.util.Map.of("phone", phone, "code", "123456")).statusCode()).isEqualTo(503);
+        var login = post("/api/auth/login", start, java.util.Map.of("identifier", phone, "password", password));
         assertThat(login.statusCode()).isEqualTo(200);
         assertThat(login.body()).contains("CONTINUE");
     }

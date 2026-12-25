@@ -41,7 +41,7 @@ final class PortalFlowStore {
     }
 
     // 原 SSO 上附带的步骤不构成新的密码认证。
-    enum Source { ANONYMOUS, PASSWORD, SSO }
+    enum Source { ANONYMOUS, PASSWORD, SMS_CODE, SSO }
 
     record Pending(Map<String, String> parameters, UUID account, Long version, String next, UUID tenant, boolean fallback,
                    java.time.Instant expiresAt, Source source) {
@@ -71,10 +71,30 @@ final class PortalFlowStore {
             if (pending.source() == null || pending.expiresAt() == null || !clock.instant().isBefore(pending.expiresAt())) {
                 throw new BusinessException(ErrorCode.INVALID_CREDENTIALS);
             }
+            // 短信登录只可能进入业务授权，不能作为管理确认或强制改密的来源。
+            if (pending.source() == Source.SMS_CODE && !"CONTINUE".equals(pending.next())) {
+                throw new BusinessException(ErrorCode.INVALID_CREDENTIALS);
+            }
             return new Snapshot(cookie, encoded, pending);
         } catch (JsonProcessingException invalid) {
             throw new BusinessException(ErrorCode.AUTH_STATE_UNAVAILABLE);
         }
+    }
+
+    TenantAuthorizationFlow.Client loginClient(Snapshot snapshot) {
+        var saved = snapshot.pending();
+        if (!"LOGIN".equals(saved.next()) || saved.source() != PortalFlowStore.Source.ANONYMOUS) {
+            throw new BusinessException(ErrorCode.INVALID_CREDENTIALS);
+        }
+        return flow.request(saved.parameters());
+    }
+
+    TenantAuthorizationFlow.Client businessLoginClient(Snapshot snapshot) {
+        var client = loginClient(snapshot);
+        if (client.entry() != TenantAuthorizationFlow.Entry.BUSINESS) {
+            throw new BusinessException(ErrorCode.ACCESS_DENIED);
+        }
+        return client;
     }
 
     /** 升级前个人账号也可能留有管理预会话，不能据此继续管理流程。 */

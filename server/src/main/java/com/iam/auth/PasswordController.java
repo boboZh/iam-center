@@ -37,10 +37,13 @@ final class PasswordController {
     private final Clock clock;
     private final SecurityAudit audit;
     private final AuthJson json;
+    private final SmsPhoneVerifyProvider sms;
 
     PasswordController(PortalSession portal, PortalFlowStore flows, AccountAccessService accounts,
                        AccessTokenVerifier tokens, RefreshTokenStore refresh, RedisRateLimiter limits,
-                       LoginFailures failures, Clock clock, SecurityAudit audit, AuthJson json) {
+                       LoginFailures failures, Clock clock, SecurityAudit audit, AuthJson json,
+                       SmsPhoneVerifyProvider sms) {
+        this.sms = sms;
         this.portal = portal;
         this.flows = flows;
         this.accounts = accounts;
@@ -55,10 +58,7 @@ final class PasswordController {
 
     @PostMapping(path = "/api/auth/change-password", consumes = MediaType.APPLICATION_JSON_VALUE)
     ResponseEntity<Void> change(HttpServletRequest request) {
-        UUID actor = null;
-        boolean success = false;
-        ErrorCode reason = null;
-        try {
+        return execute(request, "CHANGE_PASSWORD", verified -> {
             var body = json.read(request);
             AuthJson.fields(body, Set.of("old_password", "new_password"));
             String oldPassword = body.get("old_password").textValue();
@@ -69,7 +69,8 @@ final class PasswordController {
                     throw new BusinessException(ErrorCode.INVALID_TOKEN);
                 }
                 var claims = tokens.verifyForAudit(headers.getFirst().substring(7));
-                actor = claims.actor();
+                UUID actor = claims.actor();
+                verified.actor = actor;
                 if (portal.hasCookie(request)) {
                     var cookie = portal.authenticate(request);
                     if (!actor.equals(cookie.account())) throw new BusinessException(ErrorCode.ACCESS_DENIED);
@@ -86,7 +87,8 @@ final class PasswordController {
                 if (pending != null && "CHANGE_PASSWORD".equals(pending.pending().next())) {
                     var saved = pending.pending();
                     if (saved.account() == null || saved.version() == null) throw new BusinessException(ErrorCode.INVALID_CREDENTIALS);
-                    actor = saved.account();
+                    UUID actor = saved.account();
+                    verified.actor = actor;
                     var sso = checkPendingSource(pending);
                     flows.requireAdminEntry(saved);
                     requireUnexpired(saved);
@@ -98,12 +100,63 @@ final class PasswordController {
                     });
                 } else {
                     var identity = portal.authenticate(request);
-                    actor = identity.account();
+                    UUID actor = identity.account();
+                    verified.actor = actor;
                     portal.requireLive(identity);
                     limit(actor);
                     portal.changePassword(identity, oldPassword, newPassword);
                 }
             }
+        });
+    }
+
+    @PostMapping(path = "/api/auth/password/set", consumes = MediaType.APPLICATION_JSON_VALUE)
+    ResponseEntity<Void> set(HttpServletRequest request) {
+        return execute(request, "SET_PASSWORD", verified -> {
+            var body = json.read(request);
+            AuthJson.fields(body, Set.of("code", "new_password"));
+            String code = AuthJson.smsCode(body);
+            var session = portal.authenticate(request);
+            portal.requireLive(session);
+            verified.actor = session.account();
+            var phone = accounts.firstPasswordPhone(session.account(), session.version());
+            limit(session.account());
+            var context = new SmsContext(SmsPurpose.SET_PASSWORD, phone, session.hash(), null);
+            String number = sms.verify(context, code);
+            accounts.setFirstPassword(session.account(), session.version(), number, body.get("new_password").textValue(),
+                    () -> portal.requireCurrent(session));
+        });
+    }
+
+    @PostMapping(path = "/api/auth/password/reset-by-sms", consumes = MediaType.APPLICATION_JSON_VALUE)
+    ResponseEntity<Void> reset(HttpServletRequest request) {
+        return execute(request, "RESET_PASSWORD", verified -> {
+            var body = json.read(request);
+            AuthJson.fields(body, Set.of("phone", "code", "new_password"));
+            var snapshot = flows.read(request, true, portal);
+            flows.businessLoginClient(snapshot);
+            var context = new SmsContext(SmsPurpose.RESET_PASSWORD, body.get("phone").textValue(),
+                    SessionDigest.hash(snapshot.cookie()), null);
+            String number = sms.verify(context, AuthJson.smsCode(body));
+            var owner = accounts.passwordOwner(number);
+            verified.actor = owner.id();
+            limit(owner.id());
+            accounts.resetPersonalPassword(owner, number, body.get("new_password").textValue(),
+                    () -> requireUnexpired(snapshot.pending()));
+        });
+    }
+
+    private static final class AuditIdentity {
+        private UUID actor;
+    }
+
+    private ResponseEntity<Void> execute(HttpServletRequest request, String action,
+                                         java.util.function.Consumer<AuditIdentity> operation) {
+        var verified = new AuditIdentity();
+        boolean success = false;
+        ErrorCode reason = null;
+        try {
+            operation.accept(verified);
             success = true;
             var response = ResponseEntity.noContent().header(HttpHeaders.CACHE_CONTROL, "no-store");
             if (portal.hasCookie(request)) response.header(HttpHeaders.SET_COOKIE, PortalSession.CLEAR);
@@ -117,9 +170,9 @@ final class PasswordController {
         } finally {
             try {
                 if (reason != null) {
-                    audit.recordRejection(request, actor, null, "CHANGE_PASSWORD", "iam_account", reason);
+                    audit.recordRejection(request, verified.actor, null, action, "iam_account", reason);
                 } else {
-                    audit.record(request, actor, null, "CHANGE_PASSWORD", "iam_account", success, null);
+                    audit.record(request, verified.actor, null, action, "iam_account", success, null);
                 }
             } catch (RuntimeException unavailable) {
                 log.error("Password change audit unavailable");

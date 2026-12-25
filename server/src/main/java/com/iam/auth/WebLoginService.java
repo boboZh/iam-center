@@ -22,18 +22,21 @@ final class WebLoginService {
     private final PortalFlowStore pending;
     private final PortalSession portal;
     private final LoginFailures failures;
+    private final SmsPhoneVerifyProvider sms;
     private final Clock clock;
     // 未命中账号也执行相同的密码核验，避免省略密码哈希计算形成明显的账号探测信号。
     private final String dummy;
 
     WebLoginService(JdbcTemplate jdbc, AccountPasswordEncoder passwords, TenantAuthorizationFlow flow,
-                    PortalFlowStore pending, PortalSession portal, LoginFailures failures, Clock clock) {
+                    PortalFlowStore pending, PortalSession portal, LoginFailures failures, Clock clock,
+                    SmsPhoneVerifyProvider sms) {
         this.jdbc = jdbc;
         this.passwords = passwords;
         this.flow = flow;
         this.pending = pending;
         this.portal = portal;
         this.failures = failures;
+        this.sms = sms;
         this.clock = clock;
         this.dummy = passwords.encode(AccountPasswordPolicy.PERSONAL, AccountPasswordPolicy.PERSONAL.generate());
     }
@@ -50,9 +53,35 @@ final class WebLoginService {
         UUID actor() { return actor; }
     }
 
-    Result login(PortalFlowStore.Snapshot snapshot, String identifier, String password, String ip, AuditIdentity identity) {
-        if (!"LOGIN".equals(snapshot.pending().next())) throw new BusinessException(ErrorCode.INVALID_CREDENTIALS);
-        var client = flow.request(snapshot.pending().parameters());
+    Result loginByPassword(PortalFlowStore.Snapshot snapshot, String identifier, String password, String ip, AuditIdentity identity) {
+        var client = pending.loginClient(snapshot);
+        Account account = verifyPassword(client, identifier, password, ip, identity);
+        return authorize(snapshot, client, account, PortalFlowStore.Source.PASSWORD);
+    }
+
+    Result loginBySms(PortalFlowStore.Snapshot snapshot, String phone, String code, String ip, AuditIdentity identity) {
+        var client = pending.businessLoginClient(snapshot);
+        var context = new SmsContext(SmsPurpose.LOGIN, phone, SessionDigest.hash(snapshot.cookie()), null);
+        // 先按标准化手机号和来源限流，验码成功前不查账号。
+        var keys = failures.keys("sms:" + context.phone(), ip);
+        failures.check(keys);
+        String verified;
+        try {
+            verified = sms.verify(context, code);
+        } catch (BusinessException failure) {
+            if (failure.code() == ErrorCode.INVALID_CREDENTIALS) failures.failed(keys);
+            throw failure;
+        }
+        Account account = findAccount(true, verified);
+        if (account == null) throw new BusinessException(ErrorCode.ACCESS_DENIED);
+        if (!active(account)) throw new BusinessException(ErrorCode.INVALID_CREDENTIALS);
+        identity.actor = account.id();
+        failures.check(keys);
+        return authorize(snapshot, client, account, PortalFlowStore.Source.SMS_CODE);
+    }
+
+    private Account verifyPassword(TenantAuthorizationFlow.Client client, String identifier, String password,
+                                   String ip, AuditIdentity identity) {
         boolean phone = client.entry() == TenantAuthorizationFlow.Entry.BUSINESS;
         String normalized;
         try {
@@ -65,23 +94,37 @@ final class WebLoginService {
             rejectIdentifier(identifier, ip);
             throw new BusinessException(ErrorCode.INVALID_CREDENTIALS);
         }
-        var matches = jdbc.query("SELECT account_id,account_token_version,password_hash,status,must_change_password,platform_role "
-                + "FROM iam_account WHERE " + (phone ? "phone" : "username") + "=?",
-                (row, i) -> new Account(row.getObject(1, UUID.class), row.getLong(2), row.getString(3),
-                        "ACTIVE".equals(row.getString(4)), row.getBoolean(5), row.getString(6)), normalized);
-        Account account = matches.isEmpty() ? null : matches.getFirst();
+        Account account = findAccount(phone, normalized);
         var keys = failures.keys(account == null ? normalized : account.id().toString(), ip);
         failures.check(keys);
         // 无密码和未知账号执行相同的核验、限流和拒绝流程，替代哈希永远不能授权。
         boolean hasPassword = account != null && account.hash() != null;
         boolean correct = passwords.matches(password, hasPassword ? account.hash() : dummy);
-        if (!hasPassword || !correct || !account.active()) {
+        if (!hasPassword || !correct || !active(account)) {
             failures.failed(keys);
             throw new BusinessException(ErrorCode.INVALID_CREDENTIALS);
         }
         identity.actor = account.id();
         // 并发失败达到阈值后，本次请求也不能绕过窗口。
         failures.check(keys);
+        return account;
+    }
+
+    private Account findAccount(boolean phone, String normalized) {
+        var matches = jdbc.query("SELECT account_id,account_token_version,password_hash,status,must_change_password,platform_role "
+                + "FROM iam_account WHERE " + (phone ? "phone" : "username") + "=?",
+                (row, i) -> new Account(row.getObject(1, UUID.class), row.getLong(2), row.getString(3),
+                        "ACTIVE".equals(row.getString(4)), row.getBoolean(5), row.getString(6)), normalized);
+        return matches.isEmpty() ? null : matches.getFirst();
+    }
+
+    private static boolean active(Account account) {
+        return account != null && account.active();
+    }
+
+    // 只有凭证核验通过才进入授权。select 再次检查账号版本、入口、成员关系和订阅。
+    private Result authorize(PortalFlowStore.Snapshot snapshot, TenantAuthorizationFlow.Client client,
+                             Account account, PortalFlowStore.Source source) {
         var selection = flow.select(account.id(), account.version(), client, null);
         String next = "CONTINUE";
         if (client.entry() != TenantAuthorizationFlow.Entry.BUSINESS && account.change()) {
@@ -89,9 +132,9 @@ final class WebLoginService {
             next = "CHANGE_PASSWORD";
         }
         var value = new PortalFlowStore.Pending(snapshot.pending().parameters(), account.id(), account.version(),
-                next, selection.tenant(), selection.fallback(), snapshot.pending().expiresAt(), PortalFlowStore.Source.PASSWORD);
+                next, selection.tenant(), selection.fallback(), snapshot.pending().expiresAt(), source);
         var created = "CONTINUE".equals(next)
-                ? portal.create(account.id(), account.version(), value.expiresAt())
+                ? portal.create(account.id(), account.version(), value.expiresAt(), source)
                 : PortalFlowStore.fresh(null);
         pending.rotate(snapshot, created, value);
         return new Result(created, value, selection.choices());
@@ -127,7 +170,7 @@ final class WebLoginService {
         }
         if (saved.source() != PortalFlowStore.Source.PASSWORD) throw new BusinessException(ErrorCode.INVALID_CREDENTIALS);
         requireUnexpired(saved);
-        var created = portal.create(saved.account(), saved.version(), saved.expiresAt());
+        var created = portal.create(saved.account(), saved.version(), saved.expiresAt(), saved.source());
         pending.rotate(snapshot, created, value);
         return new Result(created, value, selection.choices());
     }

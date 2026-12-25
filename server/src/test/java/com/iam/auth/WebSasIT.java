@@ -14,16 +14,21 @@ import java.util.concurrent.TimeUnit;
 
 import com.iam.identity.AccountPasswordPolicy;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.security.oauth2.server.authorization.OAuth2AuthorizationCode;
 import org.springframework.security.oauth2.server.authorization.OAuth2TokenType;
+import org.springframework.test.context.ActiveProfiles;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.awaitility.Awaitility.await;
 
+@ActiveProfiles("test")
 class WebSasIT extends WebAuthFixture {
+    @Autowired MockSmsGateway gateway;
     @Autowired SasAuthorizationStore authorizations;
     @Autowired PlatformTransactionManager manager;
     private final String verifier = "v".repeat(43);
@@ -409,12 +414,30 @@ class WebSasIT extends WebAuthFixture {
         return login;
     }
 
-    @Test
-    void redirectedBusinessLoginThroughExchangeSwitchLogoutAndNextSsoLogin() throws Exception {
+    private HttpResponse<String> smsLogin(Map<String, String> request) throws Exception {
+        var start = authorize(request, null);
+        assertThat(start.headers().firstValue("Location")).contains("https://iam.test/login");
+        assertThat(portalWrite(start, "/api/auth/sms/send", Map.of("purpose", "LOGIN", "phone", phone))
+                .statusCode()).isEqualTo(204);
+        return portalWrite(start, "/api/auth/login/sms",
+                Map.of("phone", phone, "code", gateway.take(phone, SmsPurpose.LOGIN)));
+    }
+
+    private HttpResponse<String> businessLogin(Map<String, String> request, String method) throws Exception {
+        var login = "PASSWORD".equals(method) ? passwordLogin(request) : smsLogin(request);
+        assertThat(login.statusCode()).isEqualTo(200);
+        assertThat(jdbc.queryForObject("SELECT authentication_method FROM iam_sso_session WHERE account_id=?",
+                String.class, account)).isEqualTo(method);
+        return login;
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"PASSWORD", "SMS_CODE"})
+    void redirectedBusinessLoginThroughExchangeSwitchLogoutAndNextSsoLogin(String method) throws Exception {
         var initial = tenant("MEMBER", 0);
         var target = tenant("MEMBER", 1);
         var request = params();
-        var login = passwordLogin(request);
+        var login = businessLogin(request, method);
         assertThat(json.readTree(login.body()).get("next").asText()).isEqualTo("CONTINUE");
         var callback = authorize(request, cookie(login));
         var location = callback.headers().firstValue("Location").orElseThrow();
@@ -442,6 +465,57 @@ class WebSasIT extends WebAuthFixture {
         assertThat(authorize(params(), cookie(login)).headers().firstValue("Location")).contains("https://iam.test/login");
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = {"PASSWORD", "SMS_CODE"})
+    void onlyAvailableTenantRefreshAndGlobalLogout(String method) throws Exception {
+        var tenant = tenant("MEMBER", 0);
+        var request = params();
+        var login = businessLogin(request, method);
+        var exchange = token(grant(code(request, cookie(login)), verifier), clientSecret);
+        assertThat(exchange.statusCode()).isEqualTo(200);
+        var body = json.readTree(exchange.body());
+        assertThat(body.get("tenant_id").asText()).isEqualTo(tenant.toString());
+        assertThat(body.get("tenant_fallback").booleanValue()).isFalse();
+        var rotation = token(Map.of("grant_type", "refresh_token", "refresh_token", body.get("refresh_token").asText()), clientSecret);
+        assertThat(rotation.statusCode()).isEqualTo(200);
+        var rotated = json.readTree(rotation.body());
+        assertThat(rotated.get("refresh_token")).isNotEqualTo(body.get("refresh_token"));
+        var other = token(grant(code(params(), cookie(login)), verifier), clientSecret);
+        assertThat(other.statusCode()).isEqualTo(200);
+        assertThat(portalWrite(login, "/api/auth/logout-all", Map.of()).statusCode()).isEqualTo(204);
+        for (var session : java.util.List.of(rotated, json.readTree(other.body()))) {
+            assertThat(get("/api/iam/me", session.get("access_token").asText(), null).statusCode()).isEqualTo(401);
+            var rejected = token(Map.of("grant_type", "refresh_token", "refresh_token", session.get("refresh_token").asText()),
+                    clientSecret);
+            assertThat(rejected.statusCode()).isEqualTo(400);
+            assertThat(rejected.body()).contains("invalid_grant");
+        }
+        assertThat(authorize(params(), cookie(login)).headers().firstValue("Location")).contains("https://iam.test/login");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"PASSWORD", "SMS_CODE"})
+    void unavailablePreferenceFallsBackAtExchangeAndFailedSwitchPreservesContext(String method) throws Exception {
+        var first = tenant("MEMBER", 0);
+        var previous = tenant("MEMBER", 1);
+        jdbc.update("INSERT INTO iam_recent_tenant(account_id,product_id,tenant_id) VALUES (?,?,?)", account, product, previous);
+        jdbc.update("UPDATE iam_tenant_subscription SET status='DISABLED' WHERE tenant_id=?", previous);
+        var request = params();
+        var login = businessLogin(request, method);
+        String code = code(request, cookie(login));
+        String recent = "SELECT tenant_id FROM iam_recent_tenant WHERE account_id=? AND product_id=?";
+        assertThat(jdbc.queryForObject(recent, java.util.UUID.class, account, product)).isEqualTo(previous);
+        var exchange = token(grant(code, verifier), clientSecret);
+        assertThat(exchange.statusCode()).isEqualTo(200);
+        var body = json.readTree(exchange.body());
+        assertThat(body.get("tenant_id").asText()).isEqualTo(first.toString());
+        assertThat(body.get("tenant_fallback").booleanValue()).isTrue();
+        String at = body.get("access_token").asText();
+        assertThat(switchTenant(at, previous).statusCode()).isEqualTo(403);
+        assertThat(get("/api/iam/me", at, null).statusCode()).isEqualTo(200);
+        assertThat(jdbc.queryForObject(recent, java.util.UUID.class, account, product)).isEqualTo(first);
+    }
+
     @Test
     void managementAuthorizationBindsOnlyTenantWithoutSubscription() throws Exception {
         var selected = tenantAdmin();
@@ -461,6 +535,46 @@ class WebSasIT extends WebAuthFixture {
         assertThat(body.get("tenant_id").asText()).isEqualTo(selected.toString());
         assertThat(body.has("tenant_fallback")).isFalse();
         assertThat(jdbc.queryForObject("SELECT count(*) FROM iam_recent_tenant WHERE account_id=?", Integer.class, account)).isZero();
+    }
+
+    @Test
+    void smsSsoCanContinueBusinessButBothAdminEntriesRequireDedicatedPasswords() throws Exception {
+        tenant("TENANT_ADMIN", 0);
+        jdbc.update("UPDATE iam_account SET platform_role='PLATFORM_ADMIN' WHERE account_id=?", account);
+        var request = params();
+        var login = smsLogin(request);
+        assertThat(login.statusCode()).isEqualTo(200);
+        assertThat(code(request, cookie(login))).isNotBlank();
+        for (String entry : java.util.List.of("platform", "tenant")) {
+            var restart = authorize(parameters(entry), cookie(login));
+            assertThat(restart.headers().firstValue("Location")).contains("https://iam.test/login");
+            assertThat(cookie(restart)).isNotEqualTo(cookie(login));
+            assertThat(portalWrite(restart, "/api/auth/login", Map.of("identifier", phone, "password", password))
+                    .statusCode()).isEqualTo(401);
+        }
+    }
+
+    @Test
+    void tenantAdministratorMustReauthenticateNonPasswordSessionsAndCompleteForcedChange() throws Exception {
+        tenantAdmin();
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> portal.create(account, 1, java.time.Instant.MAX,
+                PortalFlowStore.Source.SMS_CODE)).hasMessage("FORBIDDEN_ADMIN_SCOPE");
+        var session = portal.create(account, 1);
+        for (String method : java.util.List.of("UNKNOWN", "SMS_CODE", "INVITATION")) {
+            jdbc.update("UPDATE iam_sso_session SET authentication_method=? WHERE session_hash=?", method, session.identity().hash());
+            var restart = authorize(parameters("tenant"), session.cookie());
+            assertThat(restart.headers().firstValue("Location")).contains("https://iam.test/login");
+            assertThat(cookie(restart)).isNotEqualTo(session.cookie());
+        }
+        jdbc.update("UPDATE iam_account SET must_change_password=true WHERE account_id=?", account);
+        var request = parameters("tenant");
+        var restart = authorize(request, session.cookie());
+        var passwordStep = portalWrite(restart, "/api/auth/login", Map.of("identifier", username, "password", password));
+        assertThat(passwordStep.body()).contains("CHANGE_PASSWORD");
+        assertThat(authorize(request, cookie(passwordStep)).headers().firstValue("Location"))
+                .contains("https://iam.test/change-password");
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM iam_sso_session WHERE account_id=?", Integer.class, account))
+                .isOne();
     }
 
     @Test

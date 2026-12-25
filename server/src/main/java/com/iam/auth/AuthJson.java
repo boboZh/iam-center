@@ -39,6 +39,14 @@ final class AuthJson {
         }
     }
 
+    static String smsCode(JsonNode body) {
+        String code = body.path("code").asText("");
+        if (!body.path("code").isTextual() || !code.matches("[0-9]{6}")) {
+            throw new BusinessException(ErrorCode.INVALID_REQUEST);
+        }
+        return code;
+    }
+
     static void fields(JsonNode body, Set<String> names) {
         if (body.size() != names.size()
                 || names.stream().anyMatch(k -> !body.path(k).isTextual() || body.path(k).textValue().isEmpty())) {

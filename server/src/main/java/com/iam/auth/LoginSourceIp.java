@@ -11,7 +11,7 @@ import jakarta.servlet.http.HttpServletRequest;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 
-/** 仅用于登录限流。白名单内的单层 Nginx 必须以 $remote_addr 覆盖 X-Real-IP。 */
+/** 用于登录和短信发送限流。白名单内的单层 Nginx 必须以 $remote_addr 覆盖 X-Real-IP。 */
 @Component
 final class LoginSourceIp {
     private final Set<String> trustedProxies;

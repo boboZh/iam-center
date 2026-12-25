@@ -12,7 +12,7 @@ public final class LogSanitizer extends ClassicConverter {
 
     public record OutboxAlert(long backlog, long deadLetters, long oldestSeconds) {}
 
-    public enum SensitiveAction { ACCOUNT_RESET_PASSWORD, MEMBER_REMOVE, SUBSCRIPTION_DISABLE, LOGIN, CHANGE_PASSWORD, WECHAT_BIND }
+    public enum SensitiveAction { ACCOUNT_RESET_PASSWORD, MEMBER_REMOVE, SUBSCRIPTION_DISABLE, LOGIN, CHANGE_PASSWORD, WECHAT_BIND, SMS_SEND }
     public enum AlertRule { REPEATED_429, SUCCESS_THRESHOLD, IDENTITY_CONFLICT }
     public record SensitiveAlert(SensitiveAction action, AlertRule rule, int threshold, int windowSeconds,
                                  UUID requestId) {}

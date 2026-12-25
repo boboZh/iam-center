@@ -31,6 +31,16 @@ class LogRedactorTest {
     }
 
     @Test
+    void filtersSmsFieldsAndFormattedNumbers() {
+        String message = """
+                {"phone":"+86 138 1234 5678","code":"003017","invitation_token":"invitation-value"}
+                sms_code=730912 smsCode=001234 phone=+8612300000000 code=INVALID_CREDENTIALS
+                """;
+        assertThat(LogRedactor.redact(message)).contains("138****5678", "123****0000", "INVALID_CREDENTIALS")
+                .doesNotContain("003017", "invitation-value", "730912", "001234", "12300000000");
+    }
+
+    @Test
     void filtersUnlabelledAndMultilineValues() {
         String message = """
                 -----BEGIN PRIVATE KEY-----

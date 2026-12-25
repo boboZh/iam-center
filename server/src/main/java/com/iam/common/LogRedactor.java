@@ -20,7 +20,7 @@ final class LogRedactor {
             "(?i)(\\b(?:[\\w.-]{0,64}?(?:password(?:[_-]?hash)?|passwd|secret|ciphertext|token|ticket|"
                     + "kek(?:_v\\d+)?|private[_-]?key|session[_-]?key|api[_-]?key|credentials?|csrf|"
                     + "session[_-]?id|open[_-]?id|union[_-]?id|code[_-]?verifier)|pwd|rt|jwt|wechat|"
-                    + "cookie|set-cookie|authorization|js[_-]?code|phone[_-]?code|"
+                    + "cookie|set-cookie|authorization|js[_-]?code|phone[_-]?code|sms[_-]?code|"
                     + "auth(?:orization)?[_-]?code|code|__Host-[\\w-]+|JSESSIONID|state|nonce|"
                     + "密码|密钥|授权码|验证码)[\"']?\\h*[:=]\\s*)"
                     + "(\"(?:[^\"\\\\]++|\\\\.)*+(?:\"|\\z)|'(?:[^'\\\\]++|\\\\.)*+(?:'|\\z)|"
@@ -28,7 +28,8 @@ final class LogRedactor {
     private static final Pattern HTTP_STATUS = Pattern.compile("[1-5]\\d{2}");
     private static final Pattern AUTH = Pattern.compile("(?i)(\\b(?:Bearer|Basic)\\h+)[\\w.+/=_~-]+");
     private static final Pattern USER_INFO = Pattern.compile("(://)[^\\s/@]+@");
-    private static final Pattern PHONE = Pattern.compile("(?<!\\d)(1[3-9]\\d)\\d{4}(\\d{4})(?!\\d)");
+    private static final Pattern PHONE = Pattern.compile(
+            "(?<!\\d)(?:\\+86\\h*+)?(\\d(?:\\h*+\\d){2})(?:\\h*+\\d){4}\\h*+(\\d(?:\\h*+\\d){3})(?!\\d)");
     // JWT、随机凭证及独立的票据值可能出现在没有字段名的异常文本中。
     private static final Pattern OPAQUE = Pattern.compile(
             "(?i)(?<![\\w])(?:eyJ[\\w-]+\\.[\\w-]+\\.[\\w-]*|"

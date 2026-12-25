@@ -1,15 +1,9 @@
 package com.iam.auth;
 
-import java.nio.charset.StandardCharsets;
-import java.util.HexFormat;
 import java.util.List;
 import java.util.UUID;
 
-import javax.crypto.Mac;
-import javax.crypto.spec.SecretKeySpec;
-
 import com.iam.common.BusinessException;
-import com.iam.common.CredentialProperties;
 import com.iam.common.ErrorCode;
 import com.iam.common.LogSanitizer.SensitiveAction;
 import org.springframework.beans.factory.annotation.Value;
@@ -106,13 +100,6 @@ final class LoginFailures {
     }
 
     private String digest(String value) {
-        try {
-            byte[] secret = java.util.Base64.getUrlDecoder().decode(CredentialProperties.randomValue(environment, "IAM_JWK_KEK"));
-            Mac mac = Mac.getInstance("HmacSHA256");
-            mac.init(new SecretKeySpec(secret, "HmacSHA256"));
-            return HexFormat.of().formatHex(mac.doFinal(("iam:login:limits:" + value).getBytes(StandardCharsets.UTF_8)));
-        } catch (java.security.GeneralSecurityException | IllegalStateException invalidConfiguration) {
-            throw new BusinessException(ErrorCode.AUTH_STATE_UNAVAILABLE);
-        }
+        return AuthDigest.hmac(environment, "iam:login:limits:" + value);
     }
 }

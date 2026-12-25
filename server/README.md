@@ -227,11 +227,31 @@ V8 完成后，运行时从 `iam_client_metadata` 读取 AppID、AppSecret 密�
 
 `POST /api/auth/wechat/login` 仅接收 `client_id`、`code`。先查登录来源 IP 额度，无效微信登录码计入 IP 失败次数。找到绑定后再检查账号与 IP 额度。未绑定返回 409 和 300 秒一次性 `binding_ticket`，不能用作会话。已绑定的个人账号按业务 Web 规则自动进入租户。签发事务重查绑定、注册和租户授权，保存会话和最近租户。无可用租户返回 403。
 
-V1 仅注册 `WechatPhoneVerifyProvider`（`WECHAT_PHONE_CODE`）。`POST /api/auth/wechat/bind` 只接收 `binding_ticket` 和 `phone_code`。绑定服务原子消费凭证、复核客户端映射后，解密 AppSecret，构造 `MiniApp` 并传入 `verify(app, phoneCode)`。每次核验普通模式获取微信稳定版令牌，再提交一次手机号授权码。只接受水印 AppID 一致、区号为 86 的号码，返回标准化的 11 位手机号。调用方仅用该结果匹配已有个人账号。
+小程序绑定使用 `WechatPhoneVerifyProvider`（`WECHAT_PHONE_CODE`）。`POST /api/auth/wechat/bind` 只接收 `binding_ticket` 和 `phone_code`。绑定服务原子消费凭证、复核客户端映射后，解密 AppSecret，构造 `MiniApp` 并传入 `verify(app, phoneCode)`。每次核验普通模式获取微信稳定版令牌，再提交一次手机号授权码。只接受水印 AppID 一致、区号为 86 的号码，返回标准化的 11 位手机号。调用方仅用该结果匹配已有个人账号。
 
 未匹配到个人账号返回 403 并提示联系租户管理员。超级管理员禁止通过应用新增绑定，返回 403 FORBIDDEN_ADMIN_SCOPE。同一 AppID 下账号或 openid 已有绑定时返回 409。签发前再次核对注册、账号与租户，身份记录、会话及最近租户一起提交，失败需重新登录获取凭证。绑定按 AppID 和 openid 组合的带密钥摘要限流，默认每 600 秒 5 次，支持 `iam.wechat.bind-window-seconds` 和 `iam.wechat.bind-requests`。同一窗口时长内 3 次冲突或 5 分钟内 3 次 429 触发告警，同一规则和主体 10 分钟内合并。
 
-不得记录密钥、令牌、授权码、原始手机号或包含令牌的请求 URL。`SMS_CODE` 仅预留策略标识，未来可独立实现 `PhoneVerifyProvider<C>`，自行定义核验上下文。
+不得记录密钥、令牌、授权码、原始手机号或包含令牌的请求 URL。
+
+## 短信验证码（企业邀请专项阶段 3）
+
+`SmsVerificationService.send` 发码，`SmsPhoneVerifyProvider` 通过 `SMS_CODE` 核验并返回标准化手机号。调用方先校验 Portal 流程，再以服务端预会话或本人会话摘要构造 `SmsContext`。LOGIN 仅限业务入口，SET_PASSWORD 从本人账号取号，RESET_PASSWORD 用于普通员工找回。ACCEPT_INVITATION 从有效邀请取号并绑定内部邀请 UUID。服务本身不查账号、不建号、不写成员或 SSO。阶段 4、5 再接入 Portal 和邀请 HTTP 流程。
+
+仅显式激活的 Spring profiles 全部属于 `local`、`dev`、`test` 时才注册模拟网关。默认、生产或混入其他 profile 的环境均不启用。生产部署不得设置为纯开发或测试环境。真实服务在阶段 7 接入。没有网关时，发码和验码均返回 AUTH_STATE_UNAVAILABLE，密码登录独立可用。联调时在同一进程内调用 `MockSmsGateway.take(标准化手机号, 用途)` 读取最后一条模拟短信，仅读一次。到期后不可读，每 30 秒清理，最多保留总量小时上限条。无明文日志、取码 HTTP 接口或固定万能码。
+
+| 配置项 | 初值 | 作用 |
+| --- | ---: | --- |
+| `iam.sms.ttl-seconds` | 300 | 从发码预占开始计时，六位数字，错码不续期 |
+| `iam.sms.max-errors` | 5 | 单码达到错误上限即失效 |
+| `iam.sms.resend-seconds` | 60 | 同一标准化号码跨用途共享重发间隔 |
+| `iam.sms.phone-per-hour` | 5 | 单号码每小时 |
+| `iam.sms.phone-per-day` | 10 | 单号码每 24 小时 |
+| `iam.sms.ip-per-hour` | 60 | 可信来源 IP 每小时，沿用登录代理白名单 |
+| `iam.sms.total-per-hour` | 1000 | 全实例每小时合计 |
+
+配置均为正整数，各实例保持一致，阶段 7 核对实际限额。沿用首次发送起算的独立固定窗口。Redis 原子预占，超限返回 429 和最长剩余等待秒数，不扣其他额度。预占后同一上下文前码失效，网关确认后新码方可消费。网关失败按已尝试发送保留额度，未确认的码不可用。过期、错码和重复核验统一拒绝为 INVALID_CREDENTIALS。
+
+短信状态仅供 IAM 使用。沿用登录限流的 HMAC 实现和外置 `IAM_JWK_KEK`，摘要前缀分离。密钥轮换会使存量短码和限额失去匹配。Redis 仅存临时摘要、状态及计数。审计动作 `SMS_SEND`、`SMS_VERIFY` 的目标仅为固定用途。重复限流按手机号摘要、IP 摘要及总量分别告警，单码错误耗尽及依赖故障输出脱敏警告。
 
 ## 账号密码
 

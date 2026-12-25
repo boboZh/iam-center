@@ -238,7 +238,7 @@ V8 完成后，运行时从 `iam_client_metadata` 读取 AppID、AppSecret 密�
 
 `SmsVerificationService.send` 发码，`SmsPhoneVerifyProvider` 通过 `SMS_CODE` 核验并返回标准化手机号。调用方先校验 Portal 流程，再以服务端预会话或本人会话摘要构造 `SmsContext`。LOGIN 仅限业务入口，SET_PASSWORD 从本人账号取号，RESET_PASSWORD 用于普通员工找回。ACCEPT_INVITATION 从有效邀请取号并绑定内部邀请 UUID。服务本身不查账号、不建号、不写成员或 SSO。邀请发码和确认共用独立邀请预会话。
 
-仅显式激活的 Spring profiles 全部属于 `local`、`dev`、`test` 时才注册模拟网关。默认、生产或混入其他 profile 的环境均不启用。生产部署不得设置为纯开发或测试环境。真实服务在阶段 7 接入。没有网关时，发码和验码均返回 AUTH_STATE_UNAVAILABLE，密码登录独立可用。联调时在同一进程内调用 `MockSmsGateway.take(标准化手机号, 用途)` 读取最后一条模拟短信，仅读一次。到期后不可读，每 30 秒清理，最多保留总量小时上限条。无明文日志、取码 HTTP 接口或固定万能码。
+仅显式激活的 Spring profiles 全部属于 `local`、`dev`、`test` 时才注册模拟网关。默认、生产或混入其他 profile 的环境均不启用。生产部署不得设置为纯开发或测试环境。没有网关时，发码和验码均返回 AUTH_STATE_UNAVAILABLE，密码登录独立可用。联调时在同一进程内调用 `MockSmsGateway.take(标准化手机号, 用途)` 读取最后一条模拟短信，仅读一次。到期后不可读，每 30 秒清理，最多保留总量小时上限条。无明文日志、取码 HTTP 接口或固定万能码。
 
 | 配置项 | 初值 | 作用 |
 | --- | ---: | --- |
@@ -250,9 +250,45 @@ V8 完成后，运行时从 `iam_client_metadata` 读取 AppID、AppSecret 密�
 | `iam.sms.ip-per-hour` | 60 | 可信来源 IP 每小时，沿用登录代理白名单 |
 | `iam.sms.total-per-hour` | 1000 | 全实例每小时合计 |
 
-配置均为正整数，各实例保持一致，阶段 7 核对实际限额。沿用首次发送起算的独立固定窗口。Redis 原子预占，超限返回 429 和最长剩余等待秒数，不扣其他额度。预占后同一上下文前码失效，网关确认后新码方可消费。网关失败按已尝试发送保留额度，未确认的码不可用。过期、错码和重复核验统一拒绝为 INVALID_CREDENTIALS。
+配置均为正整数，各实例保持一致。沿用首次发送起算的独立固定窗口。Redis 原子预占，超限返回 429 和最长剩余等待秒数，不扣其他额度。预占后同一上下文前码失效，网关确认后新码方可消费。网关失败按已尝试发送保留额度，未确认的码不可用。过期、错码和重复核验统一拒绝为 INVALID_CREDENTIALS。
 
 短信状态仅供 IAM 使用。沿用登录限流的 HMAC 实现和外置 `IAM_JWK_KEK`，摘要前缀分离。密钥轮换会使存量短码和限额失去匹配。Redis 仅存临时摘要、状态及计数。审计动作 `SMS_SEND`、`SMS_VERIFY` 的目标仅为固定用途。重复限流按手机号摘要、IP 摘要及总量分别告警，单码错误耗尽及依赖故障输出脱敏警告。
+
+### 公司短信调用与计费（专项 7.2）
+
+- [Q10](../docs/open-questions.md) 采用阿里云国内短信 [SendSms](https://help.aliyun.com/zh/sms/developer-reference/api-dysmsapi-2017-05-25-sendsms)。该接口投递模板消息，六位数字的生成、五分钟有效期、错码次数和一次性核验均由 IAM 管理。四种用途共用签名和模板，每次只提交一个号码及字符串变量 `code`，保留前导零。接口单用户上限为每秒 5000 次。请求超时后送达状态不确定，不自动重试。
+- [阿里云默认限额](https://help.aliyun.com/zh/sms/user-guide/message-rules)按同签名同号码分别为每分钟 1 条、每小时 5 条、每天 10 条。同一号码还受跨发送方每天 40 条的限制。上游分钟和小时按北京时间自然窗口计数，与 IAM 的计时起点不同。保留上表初值和独立 IP、总量限制。即使本地放行，窗口差异、其他业务用量或账号自定义限额也可能导致上游拒绝。此时按网关失败处理。
+- [国内短信计费](https://help.aliyun.com/zh/sms/product-overview/billing-overview)按签名、括号和替换变量后的正文计算。当前共 33 字，未超过 70 字，按一条核算。长短信按每 67 字一段向上取整。成功回执计费，72 小时内明确失败不计费，满 72 小时未回执适用上游超时计费规则。实际单价和用量以公司套餐及账单为准。请求受理不代表手机已收到短信。
+
+### 阿里云网关配置（专项 7.3）
+
+通过 IAM 进程的环境变量注入[示例文件](../deploy/.env.example)中的六个 `IAM_SMS_ALIYUN_*` 项。仅 local 配置自动导入仓库根目录的 .env。不要将实际密钥写入版本库、命令行或前端构建。使用具备 `dysms:SendSms` 权限的凭证，发送不依赖模板查询权限。
+
+| 变量后缀 | 值 |
+| --- | --- |
+| `ENABLED` | 仅显式设为 `true` 才启用真实发送，默认关闭 |
+| `ENDPOINT` | 固定为 `dysmsapi.aliyuncs.com`，SDK 使用 HTTPS |
+| `ACCESS_KEY_ID`、`ACCESS_KEY_SECRET` | 同一账号下配套的凭证 |
+| `SIGN_NAME` | 已审核的签名原文，不加方括号 |
+| `TEMPLATE_CODE` | 已审核模板的 `SMS_` 加数字编号，模板仅含 `${code}` |
+
+真实网关不在 local、dev 或 test 下加载。生产混入这些 profile 时两个网关都不加载。关闭开关或缺少完整配置时保留密码登录。变更配置后重启服务。不要启用 SDK 请求跟踪或记录出站请求 URL。
+
+短信客户端使用阿里云 SDK 的请求与响应模型和 ACS3 签名工具，独立配置 OkHttp 连接 2 秒、读取 3 秒、调用 5 秒超时。禁止重定向和自动重发，包括上游返回 HTTP 503 且 `Retry-After: 0` 的情况。仅 HTTP 200 且 `Code=OK` 允许激活验证码。上游流控、超时、异常及不完整回包均走原有 503，IAM 本地限额仍返回 429。不要依赖上游异常原文进行日志或审计。
+
+`mvn -Pintegration -Dtest=AliyunSmsGatewayTest,AliyunSmsClientTest -Dit.test=AliyunSmsIT verify` 使用本机模拟上游、虚拟凭证及隔离容器，不发真实短信。单测校验 SDK 请求、环境隔离、分段慢响应与禁止重发。集成测试覆盖实际 Portal、网关和数据写入，仅替换出站客户端。
+
+### 人工收码验证（专项 7.4）
+
+`AliyunSmsLiveCheck` 不进入默认测试。仅在电脑有图形桌面、Docker 可用且本人明确同意收取真实短信时执行。先在仓库根目录的本地 .env 中配置上述端点、凭证、签名及模板。测试仅载入这五项，真实开关仅对本次隔离测试生效。将下方的 `NNNN` 换为获准接收号码的最后四位，在 server 目录运行。
+
+```sh
+mvn -Pintegration -Dtest=AliyunSmsGatewayTest,MockSmsGatewayTest \
+  -Dit.test=AliyunSmsLiveCheck -Djava.awt.headless=false \
+  -Diam.sms.live=true -Diam.sms.liveSuffix=NNNN verify
+```
+
+确认弹窗中的用途及费用后输入完整号码。测试依次验证接受邀请、首次设密、短信登录、找回密码。每步仅发送一次，最多四条，可能计费。成功后距上次受理满 62 秒再发下一条。验证码仅在本机弹窗中输入。单次输入等待最多 4 分钟，取消、超时或失败即停止，不自动补发。测试使用随机端口和临时 PostgreSQL、Redis，用户、邀请及密码均为隔离数据。按各步骤的 `LIVE PASS` 记录结果，并核对测试容器和端口退出。不要将手机号、验证码或凭证写入验收记录。
 
 ## 账号密码
 

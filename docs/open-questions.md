@@ -1,5 +1,12 @@
 # 开发问题与结论
 
+## 2026-12-25 · 企业邀请与双方式登录阶段 7
+
+- **Q10 已确认 · 7.1 公司短信接口与测试环境**　[专项计划阶段 7](../企业邀请与双方式登录开发计划.md) 和需求 §4.4.1 要求先核对公司接口。本地已配置阿里云中国站端点、凭证和一个模板编号，7.3 已补齐短信签名。只读查询该模板的 [GetSmsTemplate](https://help.aliyun.com/zh/sms/developer-reference/api-dysmsapi-2017-05-25-getsmstemplate) 返回 HTTP 403 `NoPermission`，无法核实模板详情。模板查询和短信发送是独立权限，7.4 已通过真实 SendSms 调用验证发送权限。
+  - **用户已提供**　控制台截图显示签名为「林林柒杭州品牌管理」，状态为「可用-正常」。移动报备成功，联通、电信均为「已报备待验证」。模板原文为「您的验证码为：${code}，请勿泄露于他人！」，变量名为 `code`。用户确认本地模板编号对应此已审核通过的模板。
+  - **接入决定**　IAM 后端直连阿里云 SendSms，由 IAM 生成、保存摘要并核验验证码。登录、接受邀请、首次设密、找回密码共用同一模板，继续按用途、号码及流程隔离，邀请另绑定邀请 ID。开发和自动化测试使用模拟短信，真实联调使用经本人同意的号码，优先移动，收码前单独确认号码。邀请链接仍由管理员手动发送。
+  - **已核对的公开接口**　阿里云 [SendSms](https://help.aliyun.com/zh/sms/developer-reference/api-dysmsapi-2017-05-25-sendsms) 使用 `dysmsapi.aliyuncs.com`、版本 `2017-05-25` 和 ACS3 请求签名。接收号码、短信签名和模板编号为必填项，有变量的模板还需传入 JSON 字符串 `TemplateParam`。成功响应的 `Code=OK` 表示请求已受理，`BizId` 可用于查询送达状态。签名、模板、流控及系统异常见[国内消息 API 错误码](https://help.aliyun.com/zh/sms/developer-reference/api-error-codes)。[控制台测试发送](https://help.aliyun.com/zh/sms/user-guide/send-test-messages-1)需要绑定授权号码。
+
 ## 2026-12-25 · 企业邀请与双方式登录阶段 6
 
 - **Q8 已处理 · 本人密码状态**　接受无目标产品的邀请后可能仅有有效 SSO。[本人查询](../server/src/main/java/com/iam/auth/CurrentIdentityController.java) 虽有 `password_set`，使用 Cookie 时还要求处于确认租户或继续授权步骤。经确认，阶段 6.3 已在个人账号的 [SELF_PASSWORD 页面上下文](../server/src/main/java/com/iam/auth/PortalContextController.java) 中补充本人 `password_set`，供页面区分首次设置和凭旧密码修改。保持管理账号、强制改密及本人查询接口不变。

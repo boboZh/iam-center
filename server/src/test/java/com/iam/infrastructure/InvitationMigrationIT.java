@@ -66,6 +66,18 @@ class InvitationMigrationIT extends ContainerIntegrationTest {
                 Boolean.class)).isTrue();
         assertThat(jdbc.queryForMap(snapshot.replace("to_jsonb(m)", "(to_jsonb(m)-'join_invitation_id')")))
                 .isEqualTo(before);
+        UUID product = jdbc.queryForObject("""
+                INSERT INTO inv_upgrade.iam_product(product_code,product_name) VALUES ('OLD','Old') RETURNING id
+                """, UUID.class);
+        jdbc.update("""
+                INSERT INTO inv_upgrade.iam_tenant_invitation(tenant_id,phone,inviter_account_id,token_hash,target_product_id)
+                SELECT tenant_id,'13800001001',?,repeat('a',64),? FROM inv_upgrade.iam_tenant WHERE tenant_code='acme'
+                """, user, product);
+        assertThat(config.target("11").load().migrate().migrationsExecuted).isOne();
+        assertThat(jdbc.queryForList("""
+                SELECT product_id FROM inv_upgrade.iam_invitation_product
+                JOIN inv_upgrade.iam_tenant_invitation USING(invitation_id) WHERE position=1 AND status='PENDING'
+                """, UUID.class)).containsExactly(product);
     }
 
     @Test

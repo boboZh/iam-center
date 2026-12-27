@@ -4,6 +4,8 @@ import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.format.DateTimeParseException;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 
@@ -36,8 +38,9 @@ final class InvitationFlow {
         this.verifier = verifier;
     }
 
-    record Preview(String tenant_name, String phone_masked, String product_name, long expires_at) {}
-    record Pending(UUID id, UUID tenant, String phone, UUID product, Preview preview) {
+    record Product(UUID id, String code, String name) {}
+    record Pending(UUID id, UUID tenant, String phone, String tenantName, long expiresAt, List<Product> products) {
+        String maskedPhone() { return LogSanitizer.maskPhone(phone); }
         @Override public String toString() { return "Invitation[" + id + "]"; }
     }
     record Visitor(String hash, PortalSession.Identity identity, Instant anonymousDeadline) {
@@ -96,11 +99,14 @@ final class InvitationFlow {
 
     Pending lookup(String token, boolean accepting) {
         return jdbc.query("""
-                SELECT i.invitation_id,i.tenant_id,i.phone,i.target_product_id,i.status,i.expires_at,
-                       t.tenant_name,p.product_name
+                SELECT i.invitation_id,i.tenant_id,i.phone,i.status,i.expires_at,t.tenant_name,
+                       p.id,p.product_code,p.product_name
                 FROM iam_tenant_invitation i JOIN iam_tenant t USING(tenant_id)
-                LEFT JOIN iam_product p ON p.id=i.target_product_id WHERE i.token_hash=?
-                """, (row, i) -> {
+                LEFT JOIN iam_invitation_product target ON target.invitation_id=i.invitation_id
+                LEFT JOIN iam_product p ON p.id=target.product_id
+                WHERE i.token_hash=? ORDER BY target.position
+                """, row -> {
+            if (!row.next()) throw new BusinessException(ErrorCode.INVALID_CREDENTIALS);
             var deadline = row.getTimestamp("expires_at").toInstant();
             if (accepting && "ACCEPTED".equals(row.getString("status"))) {
                 throw new BusinessException(ErrorCode.RESOURCE_CONFLICT);
@@ -108,13 +114,17 @@ final class InvitationFlow {
             if (!"PENDING".equals(row.getString("status")) || !clock.instant().isBefore(deadline)) {
                 throw new BusinessException(ErrorCode.INVALID_CREDENTIALS);
             }
+            UUID id = row.getObject("invitation_id", UUID.class);
+            UUID tenant = row.getObject("tenant_id", UUID.class);
             String phone = row.getString("phone");
-            var preview = new Preview(row.getString("tenant_name"), LogSanitizer.maskPhone(phone),
-                    row.getString("product_name"), deadline.getEpochSecond());
-            return new Pending(row.getObject(1, UUID.class), row.getObject(2, UUID.class), phone,
-                    row.getObject(4, UUID.class), preview);
-        }, SessionDigest.hash(token)).stream().findFirst()
-                .orElseThrow(() -> new BusinessException(ErrorCode.INVALID_CREDENTIALS));
+            String name = row.getString("tenant_name");
+            var products = new ArrayList<Product>();
+            do {
+                UUID product = row.getObject("id", UUID.class);
+                if (product != null) products.add(new Product(product, row.getString("product_code"), row.getString("product_name")));
+            } while (row.next());
+            return new Pending(id, tenant, phone, name, deadline.getEpochSecond(), List.copyOf(products));
+        }, SessionDigest.hash(token));
     }
 
     SmsContext sms(Visitor visitor, Pending invitation) {

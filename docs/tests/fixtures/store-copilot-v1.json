@@ -11,7 +11,8 @@
   "tokens": {
     "access_token": "example", "refresh_token": "sssssssssssssssssssssssssssssssssssssssssss",
     "token_type": "Bearer", "expires_in": 1800,
-    "tenant_id": "22222222-2222-4222-8222-222222222222", "tenant_fallback": false
+    "tenant_id": "22222222-2222-4222-8222-222222222222", "tenant_fallback": false,
+    "membership_id": "66666666-6666-4666-8666-666666666666", "membership_version": 1
   },
   "member": {
     "account_id": "33333333-3333-4333-8333-333333333333", "display_name": "联调员工",

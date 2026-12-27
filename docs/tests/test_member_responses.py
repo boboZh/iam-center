@@ -29,11 +29,37 @@ class MemberResponses(unittest.TestCase):
         path = Path(__file__).resolve().parents[1] / "openapi-v1.yaml"
         spec = yaml.safe_load(path.read_text(encoding="utf-8"))
         members = "/internal/iam/tenants/{tenant_id}/members"
+        cls.spec = spec
         cls.search = response_validator(spec, members, "get")
         cls.batch = response_validator(spec, members + "/batch", "post")
         active = members + "/active-batch"
         cls.operation = spec["paths"][active]["post"]
         cls.eligibility = response_validator(spec, active, "post")
+
+    def test_admin_rows_and_versioned_writes_are_separate_from_own_membership(self):
+        root = "/api/admin/tenants/{tenant_id}"
+        page = response_validator(self.spec, root + "/members", "get")
+        own = Draft202012Validator(self.spec["components"]["schemas"]["Membership"])
+        old = dict(member("ACTIVE"), member_name=None, iam_role="MEMBER", joined_at=100)
+        extra = dict(membership_id="22222222-2222-4222-8222-222222222222", membership_version=1, admin_candidate=True)
+        row = {**old, **extra}
+        envelope = dict(items=[row], page=1, size=20, total=1)
+        page.validate(envelope)
+        own.validate(old)
+        self.assertFalse(own.is_valid(row))
+        for field in extra:
+            self.assertFalse(page.is_valid(dict(envelope, items=[{k: v for k, v in row.items() if k != field}])))
+        self.assertNotIn(root + "/members/{account_id}", self.spec["paths"])
+        operations = self.spec["paths"][root + "/memberships/{membership_id}"]
+        self.assertEqual(set(operations), {"patch", "delete"})
+        for operation in operations.values():
+            version, = [p for p in operation["parameters"] if p["in"] == "query"]
+            self.assertTrue(version["required"])
+            self.assertEqual(version["name"], "expected_version")
+            validator = Draft202012Validator(version["schema"])
+            for bad in (0, -1, 1.5, 9007199254740992, None, True):
+                self.assertFalse(validator.is_valid(bad))
+            validator.validate(9007199254740991)
 
     def test_eligibility_requires_exact_distinct_ids_and_service_identity(self):
         self.assertEqual(self.operation["security"], [{"Service": []}])

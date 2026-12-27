@@ -5,10 +5,15 @@ import java.sql.Timestamp;
 import java.time.Clock;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
+import com.iam.common.LogSanitizer;
 import com.iam.common.BrowserOrigin;
 import com.iam.common.BusinessException;
 import com.iam.common.ErrorCode;
@@ -20,6 +25,7 @@ import org.springframework.data.redis.core.script.DefaultRedisScript;
 import org.springframework.http.CacheControl;
 import org.springframework.http.ResponseEntity;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.support.SqlArrayValue;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.TransactionException;
 
@@ -48,55 +54,173 @@ final class InvitationHandoff {
         this.clock = clock;
     }
 
-    ResponseEntity<?> finish(InvitationFlow.Verified verified, InvitationAcceptance.Person person) {
+    enum IdentityStatus { ANONYMOUS, MATCH, MISMATCH, NO_PHONE, MEMBER_DISABLED }
+    private record IdentityCheck(IdentityStatus status, String maskedPhone) {}
+    record Preview(String tenant_name, String phone_masked, List<PreviewProduct> products, long expires_at,
+                   IdentityStatus identity_status,
+                   @JsonInclude(JsonInclude.Include.NON_NULL) String current_phone_masked) {}
+    record PreviewProduct(String product_code, String product_name, boolean available) {}
+    private record Entry(String url, TenantAuthorizationFlow.Client client) {}
+    private record Entries(Map<UUID, Entry> available, Set<UUID> unsubscribed) {
+        static Entries denied() { return new Entries(Map.of(), Set.of()); }
+    }
+
+    // 预览不返回入口地址或接续凭证。入企提交后重新检查，不沿用预览结果。
+    Preview preview(InvitationFlow.Pending invitation, InvitationFlow.Visitor visitor) {
+        var check = checkIdentity(invitation, visitor.identity());
+        var entries = entries(invitation);
+        var products = new ArrayList<PreviewProduct>();
+        for (var product : invitation.products()) {
+            products.add(new PreviewProduct(product.code(), product.name(), entries.available().containsKey(product.id())));
+        }
+        return new Preview(invitation.tenantName(), invitation.maskedPhone(), products, invitation.expiresAt(),
+                check.status(), check.maskedPhone());
+    }
+
+    private IdentityCheck checkIdentity(InvitationFlow.Pending invitation, PortalSession.Identity identity) {
+        if (identity == null) return new IdentityCheck(IdentityStatus.ANONYMOUS, null);
+        return jdbc.query("""
+                SELECT a.phone, m.status AS member_status
+                FROM iam_account a
+                LEFT JOIN iam_account_tenant m ON m.account_id=a.account_id AND m.tenant_id=? AND m.status<>'REMOVED'
+                WHERE a.account_id=? AND a.account_token_version=? AND a.status='ACTIVE'
+                """, rows -> {
+            if (!rows.next()) throw new BusinessException(ErrorCode.SESSION_REVOKED);
+            String phone = rows.getString("phone");
+            if (phone == null) return new IdentityCheck(IdentityStatus.NO_PHONE, null);
+            // 不同号码可能有相同的脱敏结果，只在服务端用完整号码比较。
+            if (!phone.equals(invitation.phone())) {
+                return new IdentityCheck(IdentityStatus.MISMATCH, LogSanitizer.maskPhone(phone));
+            }
+            boolean disabled = "DISABLED".equals(rows.getString("member_status"));
+            return new IdentityCheck(disabled ? IdentityStatus.MEMBER_DISABLED : IdentityStatus.MATCH, null);
+        }, invitation.tenant(), identity.account(), identity.version());
+    }
+
+    ResponseEntity<?> finish(InvitationFlow.Verified verified, InvitationAcceptance.Joined person) {
         var invitation = verified.invitation();
         var response = ResponseEntity.ok().cacheControl(CacheControl.noStore());
         var identity = verified.visitor().identity();
-        try {
-            if (identity == null) {
+        if (identity == null) {
+            try {
                 var created = portal.create(person.account(), person.version(),
                         verified.visitor().anonymousDeadline(), PortalFlowStore.Source.INVITATION);
                 response.header("Set-Cookie", created.setCookie()).header("X-CSRF-Token", created.csrfToken());
                 identity = created.identity();
+            } catch (BusinessException | DataAccessException | TransactionException | IllegalArgumentException
+                     | IllegalStateException failure) {
+                // 关系已经提交。没有登录身份时不可签发任何接续凭证。
+                identity = null;
             }
-            if (invitation.product() == null) return joined(response, invitation);
-            var now = Timestamp.from(clock.instant());
-            var products = jdbc.queryForList("""
-                    SELECT p.product_code FROM iam_product p JOIN iam_tenant_subscription s ON s.product_id=p.id
-                    WHERE s.tenant_id=? AND p.id=? AND p.status='ACTIVE' AND s.status='ACTIVE'
-                        AND s.starts_at<=? AND (s.expires_at IS NULL OR s.expires_at>?)
-                    """, String.class, invitation.tenant(), invitation.product(), now, now);
-            if (products.isEmpty()) return unavailable(response, invitation, ErrorCode.PRODUCT_NOT_SUBSCRIBED);
-            String prefix = "iam.invitation.entries." + products.getFirst() + ".";
-            String entry = environment.getRequiredProperty(prefix + "url");
-            String clientId = environment.getRequiredProperty(prefix + "client-id");
-            var client = authorization.client(clientId, "openid");
-            if (!invitation.product().equals(client.product()) || !validEntry(entry, client)) {
-                return unavailable(response, invitation, ErrorCode.ACCESS_DENIED);
+        }
+        var entries = identity == null ? Entries.denied() : entries(invitation);
+        Set<UUID> joined = Set.of();
+        if (!entries.available().isEmpty()) {
+            try {
+                joined = authorization.joinedProducts(identity.account(), identity.version(), invitation.id(),
+                        invitation.tenant(), person.membership());
+            } catch (DataAccessException | TransactionException | IllegalArgumentException | IllegalStateException failure) {
+                // 入企已提交，无法复核关系时不签发任何接续凭证。
             }
-            authorization.select(person.account(), person.version(), client, invitation.tenant());
+        }
+        var products = new ArrayList<Map<String, Object>>();
+        for (var product : invitation.products()) {
+            var entry = entries.available().get(product.id());
+            if (entries.unsubscribed().contains(product.id())) {
+                products.add(unavailable(product, ErrorCode.PRODUCT_NOT_SUBSCRIBED));
+            } else if (entry == null || !joined.contains(product.id())) {
+                products.add(unavailable(product, ErrorCode.ACCESS_DENIED));
+            } else {
+                products.add(handoff(invitation, product, identity, person.membership(), entry));
+            }
+        }
+        return response.body(Map.of("next", "JOINED", "tenant_id", invitation.tenant(), "products", products));
+    }
+
+    private Map<String, Object> handoff(InvitationFlow.Pending invitation, InvitationFlow.Product product,
+                                        PortalSession.Identity identity, UUID membership, Entry entry) {
+        try {
             String context = PortalFlowStore.fresh(null).cookie();
-            if (!Boolean.TRUE.equals(redis.opsForValue().setIfAbsent(key(context, identity, client),
-                    invitation.id().toString(), Duration.ofMinutes(5)))) {
-                return unavailable(response, invitation, ErrorCode.ACCESS_DENIED);
+            if (!Boolean.TRUE.equals(redis.opsForValue().setIfAbsent(key(context, identity, entry.client()),
+                    invitation.id() + ":" + invitation.tenant() + ":" + membership, Duration.ofMinutes(5)))) {
+                return unavailable(product, ErrorCode.ACCESS_DENIED);
             }
-            return response.body(Map.of("next", "OPEN_PRODUCT", "tenant_id", invitation.tenant(),
-                    "target_product_id", invitation.product(), "entry_url", entry, "invitation_context", context));
-        } catch (BusinessException | DataAccessException | TransactionException | IllegalArgumentException
-                 | IllegalStateException failure) {
-            if (invitation.product() == null) return joined(response, invitation);
-            return unavailable(response, invitation, ErrorCode.ACCESS_DENIED);
+            return Map.of("next", "OPEN_PRODUCT", "product_code", product.code(), "product_name", product.name(),
+                    "entry_url", entry.url(), "invitation_context", context);
+        } catch (BusinessException failure) {
+            return unavailable(product, failure.code() == ErrorCode.PRODUCT_NOT_SUBSCRIBED
+                    ? ErrorCode.PRODUCT_NOT_SUBSCRIBED : ErrorCode.ACCESS_DENIED);
+        } catch (DataAccessException | TransactionException | IllegalArgumentException | IllegalStateException failure) {
+            return unavailable(product, ErrorCode.ACCESS_DENIED);
         }
     }
 
-    private static ResponseEntity<?> joined(ResponseEntity.BodyBuilder response, InvitationFlow.Pending invitation) {
-        return response.body(Map.of("next", "JOINED", "tenant_id", invitation.tenant()));
+    private Entries entries(InvitationFlow.Pending invitation) {
+        if (invitation.products().isEmpty()) return Entries.denied();
+        var statuses = new HashMap<UUID, Boolean>();
+        var tenant = invitation.tenant();
+        var now = Timestamp.from(clock.instant());
+        try {
+            jdbc.query("""
+                    SELECT p.id, NOT EXISTS (SELECT FROM iam_auth_state_guard
+                        WHERE state_key IN (?, ? || p.product_code))
+                    FROM iam_product p JOIN iam_tenant_subscription s ON s.product_id=p.id
+                    JOIN iam_tenant t ON t.tenant_id=s.tenant_id
+                    WHERE s.tenant_id=? AND p.id=ANY(?) AND p.status='ACTIVE' AND s.status='ACTIVE' AND t.status='ACTIVE'
+                      AND s.starts_at<=? AND (s.expires_at IS NULL OR s.expires_at>?)
+                    """, row -> {
+                statuses.put(row.getObject(1, UUID.class), row.getBoolean(2));
+            }, "iam:tenant:" + tenant, "iam:entitlement:" + tenant + ":", tenant,
+                    new SqlArrayValue("uuid", invitation.products().stream().map(InvitationFlow.Product::id).toArray()),
+                    now, now);
+        } catch (DataAccessException | TransactionException failure) {
+            return Entries.denied();
+        }
+
+        var unsubscribed = new HashSet<UUID>();
+        var clientIds = new HashMap<UUID, String>();
+        for (var product : invitation.products()) {
+            Boolean unguarded = statuses.get(product.id());
+            if (unguarded == null) {
+                unsubscribed.add(product.id());
+            } else if (unguarded) {
+                try {
+                    clientIds.put(product.id(), environment.getRequiredProperty(prefix(product) + "client-id"));
+                } catch (IllegalArgumentException | IllegalStateException missing) {
+                    // 未配置入口的产品仍展示在邀请中。
+                }
+            }
+        }
+
+        Map<String, TenantAuthorizationFlow.Client> clients;
+        try {
+            clients = authorization.invitationClients(Set.copyOf(clientIds.values()));
+        } catch (DataAccessException | TransactionException failure) {
+            return new Entries(Map.of(), unsubscribed);
+        }
+        var available = new HashMap<UUID, Entry>();
+        for (var product : invitation.products()) {
+            String clientId = clientIds.get(product.id());
+            if (clientId == null) continue;
+            var client = clients.get(clientId);
+            if (client == null || !product.id().equals(client.product())) continue;
+            try {
+                String url = environment.getRequiredProperty(prefix(product) + "url");
+                if (validEntry(url, client)) available.put(product.id(), new Entry(url, client));
+            } catch (IllegalArgumentException | IllegalStateException invalid) {
+                // 配置或 URL 错误只影响当前入口。
+            }
+        }
+        return new Entries(available, unsubscribed);
     }
 
-    private static ResponseEntity<?> unavailable(ResponseEntity.BodyBuilder response, InvitationFlow.Pending invitation,
-                                                 ErrorCode reason) {
-        return response.body(Map.of("next", "UNAVAILABLE", "tenant_id", invitation.tenant(),
-                "target_product_id", invitation.product(), "reason", reason.name()));
+    private static String prefix(InvitationFlow.Product product) {
+        return "iam.invitation.entries." + product.code() + ".";
+    }
+
+    private static Map<String, Object> unavailable(InvitationFlow.Product product, ErrorCode reason) {
+        return Map.of("next", "UNAVAILABLE", "product_code", product.code(), "product_name", product.name(),
+                "reason", reason.name());
     }
 
     private static boolean validEntry(String entry, TenantAuthorizationFlow.Client client) {
@@ -145,8 +269,21 @@ final class InvitationHandoff {
         if (!context.matches("[A-Za-z0-9_-]{43}") || client.entry() != TenantAuthorizationFlow.Entry.BUSINESS) {
             throw new BusinessException(ErrorCode.ACCESS_DENIED);
         }
-        String invitation = redis.execute(TAKE, List.of(key(context, identity, client)));
-        if (invitation == null) throw new BusinessException(ErrorCode.ACCESS_DENIED);
-        return UUID.fromString(invitation);
+        String value = redis.execute(TAKE, List.of(key(context, identity, client)));
+        if (value == null) throw new BusinessException(ErrorCode.ACCESS_DENIED);
+        String[] parts = value.split(":", -1);
+        if (parts.length != 3) throw new BusinessException(ErrorCode.ACCESS_DENIED);
+        try {
+            UUID invitation = UUID.fromString(parts[0]);
+            UUID tenant = UUID.fromString(parts[1]);
+            UUID membership = UUID.fromString(parts[2]);
+            if (!value.equals(invitation + ":" + tenant + ":" + membership)) {
+                throw new BusinessException(ErrorCode.ACCESS_DENIED);
+            }
+            authorization.requireInvitedMembership(identity.account(), client.product(), invitation, tenant, membership);
+            return invitation;
+        } catch (IllegalArgumentException malformed) {
+            throw new BusinessException(ErrorCode.ACCESS_DENIED);
+        }
     }
 }

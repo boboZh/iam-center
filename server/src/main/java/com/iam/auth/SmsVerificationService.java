@@ -81,7 +81,7 @@ final class SmsVerificationService {
 
     private void dispatch(SmsContext context) {
         SmsGateway gateway = gateways.getIfAvailable();
-        if (gateway == null) throw unavailable();
+        if (gateway == null) throw unavailable("gateway_missing");
         String key = key(context);
         for (int attempt = 0; attempt < 3; attempt++) {
             String code = String.format(Locale.ROOT, "%06d", random.nextInt(1_000_000));
@@ -92,12 +92,12 @@ final class SmsVerificationService {
                 gateway.send(context.phone(), context.purpose(), code);
             } catch (RuntimeException gatewayFailure) {
                 // 未确认的待发送状态由原 TTL 清除，绝不向外传播上游原文。
-                throw unavailable();
+                throw unavailable("gateway_send");
             }
-            if (execute(ACTIVATE, key, pending, digest) != 1) throw unavailable();
+            if (execute(ACTIVATE, key, pending, digest) != 1) throw unavailable("activation_conflict");
             return;
         }
-        throw unavailable();
+        throw unavailable("reservation_exhausted");
     }
 
     void consume(SmsContext context, String code) {
@@ -108,7 +108,7 @@ final class SmsVerificationService {
     }
 
     private void verifyOnce(SmsContext context, String code) {
-        if (gateways.getIfAvailable() == null) throw unavailable();
+        if (gateways.getIfAvailable() == null) throw unavailable("gateway_missing");
         String key = key(context);
         String candidate = code != null && code.matches("[0-9]{6}") ? digest(key, code) : "";
         long result = execute(CONSUME, key, candidate, Integer.toString(properties.maxErrors()),
@@ -134,14 +134,14 @@ final class SmsVerificationService {
         try {
             result = redis.execute(script, List.of(key), (Object[]) args);
         } catch (RuntimeException redisFailure) {
-            throw unavailable();
+            throw unavailable("redis_execution");
         }
-        if (result == null || result < 0) throw unavailable();
+        if (result == null || result < 0) throw unavailable("redis_result");
         return result;
     }
 
-    private static BusinessException unavailable() {
-        log.warn("SMS verification dependency unavailable");
+    private static BusinessException unavailable(String stage) {
+        log.warn("SMS verification dependency unavailable stage={}", stage);
         return new BusinessException(ErrorCode.AUTH_STATE_UNAVAILABLE);
     }
 }

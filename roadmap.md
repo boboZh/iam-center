@@ -1,5 +1,101 @@
 # 开发进度
 
+## 2026-12-27 20:26（北京时间） · 成员操作会话期限与邀请加载失败
+
+- **变更**　成员操作取得管理员会话共享锁后再核对空闲与绝对截止时间。邀请产品读取失败时暂停新建提交，重试后保留仍有效的选择。成功读取空列表或手动取消全部产品仍可仅入企，撤销和重新生成不受影响。
+- **回归测试已完成**　首批全量验证通过，含 Java 203 项单测及 748 项集成与浏览器测试、47 项契约测试、OpenAPI、部署脚本、前端 9 项单测、类型检查、构建及两站模拟页面。第二批在隔离副本复现会话等待跨期和产品加载失败后仍可提交。修复后 MemberServiceIT 锁等待与 AdminApiIT 授权读取超时 4 项通过。管理站副本首次构建缺少 Portal 共享图片，补齐同版本资源后构建与 Chrome 模拟页面通过，覆盖首次加载失败、订阅失效后刷新失败、重试、手动取消及空列表。未使用真实业务数据。
+
+## 2026-12-27 20:20（北京时间） · M1、邀请和短信审查修复
+
+- **成员管理**　按 A1 拒绝容器未完整解析的查询。归属、成员及操作者会话的权威读取超时返回 503，写入结果未确认仍返回 500。联撤按 sid 排序加锁，批量撤销会话和 RT、核实结果并登记 Outbox。提交后同步尝试前 8 个会话，其余由现有补偿任务发布。成员状态及版本保护仍覆盖整个关系。
+- **邀请和配置**　预览、入企提交后各自批量核对产品和登记，接续复查本次邀请、成员、订阅和保护，保留独立入口及消费和兑换复核。恢复示例中真实短信默认关闭。按已确认的 Q13 更新交接说明，修正跨语言建档键、用户上下文与管理路径的操作主体。
+- **回归测试已完成**　用相同新增用例对比修复前副本和修复后代码。AdminApiIT、RefreshTokenIT、InvitationIT 定向 10 项由 8 项失败转为全部通过，ArchitectureTest 5 项通过。2 和 12 个会话的撤销事务分别从 9 和 49 条 SQL 降至 5 条。1 和 5 个产品的已登录预览从 4 和 16 条降至最多 3 条，提交后接续也各不超过 3 条。检查了部分撤销回滚、后台补发、保护态及拒绝后数据不变。示例开关和建档参数检查修前失败，修后通过。未触发真实短信或修改部署库。M2 和跨仓集中验收仍按原计划执行。
+
+## 2026-12-27 20:16（北京时间） · IAM–Store RBAC 用户集中验收约定
+
+- **变更**　[开发规则](AGENTS.md)和[任务卡](docs/iam-store-rbac/04-development-plan.md)明确逐卡自测及技术核对由执行者完成。仅用户能做的体验检查记录后合并到 [M9-I01 联验](../integration/docs/iam-store-rbac/05-integration-acceptance.md)。
+- **验证**　仅核对文档链接、任务前置与两仓规则一致性，未运行业务测试或用户验收。
+
+## 2026-12-27 19:59（北京时间） · IAM–Store RBAC M1-S06 身份契约与升级回归
+
+- **实现**　OpenAPI、SQL 基线、跨语言接入规范、业务流程、Store 接入手册、契约复核及 server/README.md 对齐 V12–V14、A1、C02 和 C03。新增 [identity.example.json](deploy/clients/store-copilot/identity.example.json) 固定业务、Web、管理、回源、保护和撤销样例。docs/tests 核对样例、响应分支、上限与字段禁用。MembershipMigrationIT 在独立 schema 比较基线和 V14 五张表的列、约束和索引。邀请浏览器测试核对三次兑换的关系 ID 和版本。
+- **验证**　mvn -f server/pom.xml test 203 项通过，mvn -f server/pom.xml -Pintegration verify 全量 203+712 项零跳过通过。基线比对在全量进程启动后新增，另用 clean -Pintegration -Dtest=ArchitectureTest -Dit.test=MembershipMigrationIT,PortalBrowserE2E verify 验证。7 项迁移通过，25 项浏览器用例中 24 项通过，1 项仍等待无手机号管理员看到确认加入。按现有身份提示修正旧断言，使用 -Dit.test=PortalBrowserE2E#adminInvitation,MembershipMigrationIT 复测 5+8 项零跳过通过。浏览器沿用 S05 的 NODE_PATH。无新增产品流程。
+- **复核**　按 S02 离线环境运行 python3 -m openapi_spec_validator docs/openapi-v1.yaml、python3 -B -m unittest discover -s docs/tests（46 项），Web 的 node --experimental-strip-types --test apps/admin/tests/*.test.mjs apps/portal/tests/*.test.mjs（9 项）、node apps/portal/tests/pages.cjs 及 git diff --check 均通过。测试进程和清理容器已退出，日志中 114 个临时端口无监听。其他项目新启动的 PostgreSQL 51896 未干预。
+- **发布依赖**　IAM 提供方 M1 无冻结契约偏差。只读核对相邻 Store 仍使用旧令牌包、两段成员键和四字段回源，待双端同步、人员及历史按关系隔离。M2 才交付产品管理员联撤、C04 精确核验与新邀请依据。未执行跨仓联签、真实环境迁移、部署库备份演练或性能验收，禁止据此放行。
+
+## 2026-12-27 19:48（北京时间） · IAM–Store RBAC M1-S05 成员管理与会话撤销
+
+- **实现**　V14 和 SQL 基线验证会话范围。MemberService 在两轮校验中复核操作者、sid、归属与预期版本。RefreshTokenStore 按 sid 锁定并撤销该关系全部活动会话及 RT，事务内写入补偿和关系审计，提交后发布。MemberController、AdminSecurity、AdminAuditRoute、SensitiveOperations、OpenAPI 与管理站改用 memberships 路径、关系 ID 和 expected_version，保留专用管理员保护、限流与告警。Members.vue 对齐 IAM-10 标题、全文、取消焦点及红色确认按钮。
+- **核对**　独立 V14 和最新 schema 拒绝缺关系与错归属。启停保留 ID，改称呼和同状态不加版本，恢复需新会话。实测并发刷新与移除后无有效家族，其他企业不受影响。旧页更新及删除均 409，新关系不变。正常及已禁用员工取消或关闭不提交，重复点击仅一次，历史只读。无契约偏差。产品管理员授权及联撤依赖 M2-S01，暂不发布。
+- **测试**　mvn -f server/pom.xml test 203 项通过，增加失效操作者用例后最终 `mvn -f server/pom.xml -Pintegration -Dit.test=MemberServiceIT,AdminApiIT,SensitiveOperationsIT,InvitationIT,RefreshTokenIT,SecurityAuditIT,CoreMigrationIT,MembershipMigrationIT verify` 203+163 项通过。沿用 S02 离线环境执行 44 项契约和 OpenAPI 校验通过。web 下 npm run typecheck、npm run build 通过。首次 node apps/admin/tests/pages.cjs 缺 Playwright，按 web/README.md 设置 NODE_PATH 使用本机现有依赖后通过。额外用 -Pintegration -Dtest=ArchitectureTest -Dit.test=PortalBrowserE2E#adminMembers,AccountServiceIT verify 通过 5+15 项，更新确认文案后以 PortalBrowserE2E#adminMembers+cleanupReleasesGatewayPort 复测 5+2 项通过。均零跳过。git diff --check 通过，38 个临时端口、网关及清理容器均已释放。
+
+## 2026-12-27 19:40（北京时间） · IAM–Store RBAC M1-S04 邀请入企与历史
+
+- **实现**　V13、SQL 基线验证偏好和依赖后替换两处复合 FK、唯一性和历史索引。InvitationAcceptance 统一插入 MEMBER 新行，同事务消费邀请、记加入审计。InvitationHandoff、TenantAuthorizationFlow、SAS 保存和兑换复核邀请来源及关系。MemberService 保留原邀请，本人只查当前行，InternalMemberController 按当前优先和最近历史去重，MemberController 按关系稳定分页。InvitationPolicy 已排除未移除关系，无需改动。
+- **核对**　独立 schema 在映射缺失时阻止升级，修复后偏好仍指旧行，禁用仍占位。HTTP 重入两条不同 ID，旧记录保留邀请、新记录版本 1，旧码、旧接续、旧会话不可用。屏障并发、失败回滚、无目标、多目标及旧偏好回退均通过。无契约偏差，旧管理写入口留待 S05 替换，不独立发布。
+- **测试**　mvn -f server/pom.xml test 203 项通过。首轮集成测试因用例连续发短信触发 429，改用已有登录身份确认第二次邀请。最终 `mvn -f server/pom.xml -Pintegration -Dit.test=CoreMigrationIT,MembershipMigrationIT,InvitationIT,InvitationPolicyIT,CurrentIdentityIT,InternalMembersIT,WebSasIT verify` 203+111 项零跳过通过，git diff --check 通过。隔离服务与容器已退出，28 个临时端口无本次监听，56745 后由 Antigravity 使用，未干预。
+
+## 2026-12-27 19:35（北京时间） · IAM-10 移除员工二次确认需求
+
+- **文档**　技术设计、M1-S05 和 I05 补充移除员工专用提示、默认取消及明确确认后才提交的要求。正常和紧急移除均不等待产品交接回执，接口不变。
+- **验证**　核对提示原文、文档链接及表格通过。本次只更新文档，页面改动与浏览器测试留在 M1-S05。
+
+## 2026-12-27 19:32（北京时间） · IAM–Store RBAC M1-S03 五态缓存与回源
+
+- **实现**　AuthStateKey、状态服务、授权和管理端各调用点统一使用账号、租户、关系三段成员键，快照与 guard 前态按三列核实，复用 GuardOperations 和 OutboxOperations 的归属校验与重试。AuthStateController、AuthStateLookup 按 C03 校验五字段和两次归属，普通成员与会话快照带 membershipId。Lua 比对关系值。同步 OpenAPI、Redis ACL、两种产品只读测试及夹具。
+- **核对**　检查 `rg -n 'iam:membership:' server/src/main/java` 全部构造点。双向 TLS 回源、12 字符合法字段、13 字符未知字段、重复与漏键、跨任期、保护、乱序、损坏和补偿均通过。邀请恢复仅暂按原行 ID 保护，留待 S04 删除。无契约偏差。
+- **测试**　首次 `mvn -f server/pom.xml test` 暴露候选行构造括号错误，修正后 clean test 203 项通过。首轮集成 2 项失败，补齐业务令牌夹具并将随机密文的三字符匹配改为完整格式和解码后明文检查。最终 `mvn -f server/pom.xml -Pintegration -Dit.test=AuthStateIT,AuthStateLookupIT,GuardOperationsIT,OutboxOperationsIT,SessionStateIT,AdminBffIT verify` 203+94 项零跳过通过。按 S02 离线环境跑 43 项契约及 OpenAPI 校验通过。sh deploy/tests/up_test.sh、sh deploy/tests/acl_test.sh（沙箱禁止绑定 Unix 套接字，放行后重跑）、git diff --check 通过，26 个临时端口无监听。
+
+## 2026-12-27 19:25（北京时间） · IAM–Store RBAC M1-S02 业务签发与会话绑定
+
+- **实现**　TenantAuthorizationFlow 在候选中保留关系和版本，按原关系识别偏好。SAS 保存授权码、兑换和微信登录在锁内重验。RefreshTokenStore 原子写会话和偏好，切企比较来源和目标，刷新比对原归属。SessionAuthority 与 AdminAccess 按关系、账号、企业联接。业务 AT 及 Web、微信、切企响应对齐 C02，管理响应与 ID Token 保持原形状。同步 OpenAPI、提供方样例和测试夹具。
+- **核对**　同版本换关系、同关系换版本均不能兑换旧码，错误关系的 AT 不通过会话校验。核对双端响应与会话、切企目标、原 sid 的截止和独立轮换、跨产品失败后的偏好及管理分支。无契约偏差。五态键沿用旧格式至 S03，本增量不单独发布。
+- **测试**　`mvn -f server/pom.xml test` 203 项通过，`mvn -f server/pom.xml -Pintegration -Dit.test=AccessTokenIT,RefreshTokenIT,WebSasIT,WechatLoginIT,SwitchTenantIT,LogoutIT verify` 148 项集成通过。补充错关系验证及偏好夹具后追加 WebLoginIT、MembershipMigrationIT 复测共 203+182 项通过，均零跳过。默认 Python 缺依赖，以 `uv run --offline --python 3.11 --with pyyaml --with jsonschema --with openapi-spec-validator python3 -B -m` 分别执行 `unittest discover -s docs/tests`（43 项）、`openapi_spec_validator docs/openapi-v1.yaml` 通过。git diff --check 通过，日志中 28 个临时端口已释放。
+
+## 2026-12-27 19:19（北京时间） · IAM–Store RBAC M1-S01 关系扩表与升级预检
+
+- **实现**　V12、SQL 基线及后端说明补齐三列候选键、可空关系与审计列、索引和升级预检。保留旧唯一性及两处外键。偏好绑定原行，旧租户会话及 RT 全家族撤销。复用 Outbox 领取及确认，原子删除旧缓存与读标记。刷新在取锁前拒绝旧 RT，归档保留已知关系，MembershipAudit 随业务事务提交或回滚。
+- **核对**　PostgreSQL 16.16 隔离夹具 membership-v11.sql 经 pg_dump 和 pg_restore 还原，前后均为 11 版迁移、4 账号、3 关系、4 会话、5 RT、2 偏好、2 邀请。升级后 3 个租户会话、4 个所属 RT 已撤销，原撤销证据、平台会话、SSO、密码、微信及邀请未改。空库、三项异常预检、重复执行、缓存失败重试、迟到回填和归档通过。原约束名与 V1 相符。未连接部署库，真实备份与切换窗口另验。
+- **测试**　沙箱禁止短信模拟服务绑定端口，放行后 `mvn -f server/pom.xml test` 203 项通过。首次恢复演练重复创建 public，改为整库备份后 `mvn -f server/pom.xml -Pintegration -Dtest=ArchitectureTest -Dit.test=MembershipMigrationIT,SecurityAuditIT verify` 5+6 项通过。最终 `mvn -f server/pom.xml -Pintegration -Dit.test=MembershipMigrationIT,InvitationMigrationIT,SessionStateIT verify` 203+14 项通过，均零跳过。git diff --check 通过，测试容器退出，日志中 16 个临时端口无监听。无契约偏差，不单独上线。
+
+## 2026-12-27 18:54（北京时间） · 一次入企关系与产品管理员 M0 设计评审
+
+- **内容与变更**　新增[设计包](docs/iam-store-rbac/README.md)六份文档，明确 membership_id、临时禁用、重新入企、刷新会话与五态缓存、产品管理员名单、实时核验、邀请和审计。按现有 V11 工作树设计升级预检与 V12–V15 顺序，拆分 M1/M2 共 12 项。
+- **完成范围**　仅设计。已按[独立评审](../integration/docs/iam-store-rbac/07-design-review.md)修订旧会话退出、回源解析及迁移测试分层。未改 Java、Web、部署、现行 OpenAPI 或迁移，未进入 M1。
+- **测试状态**　现行 docs/tests 42 项、跨仓样例 8 项及 OpenAPI 校验通过，M0 文档和依赖静态核查通过。目标功能、升级及环境联调未执行。Store 按用户要求保留说明勘误前的指纹，联验前需同步。
+
+## 2026-12-27 · 企业邀请预览时核对当前账号
+
+- **完成时间**　2026-12-27 12:57（北京时间）
+- **开发内容与变更**　邀请预览接口按完整手机号比对当前身份，仅不匹配时返回当前脱敏号码。同步 OpenAPI、业务流程及测试。Portal 和服务端需配套更新。
+- **实现结果**　匹配时直接确认，不匹配时展示两个脱敏号码，以「退出当前账号，以受邀手机号验证加入」替代确认。无手机号单独提示，成员停用提示联系管理员。退出后保留邀请并进入短信验证，提交时仍由服务端复核。
+- **测试结果**　25 项邀请集成、14 项模拟短信单测、42 项契约测试、Portal 类型检查、构建、Chrome 模拟页面测试及 git diff --check 通过。覆盖脱敏后相同的不同号码。未发送真实短信，测试容器已退出，应用和数据库临时端口已释放，未重启现有服务。
+
+## 2026-12-27 · 新建邀请默认全选产品
+
+- **完成时间**　2026-12-27 12:11（北京时间）
+- **开发内容与变更**　管理站每次新建邀请默认勾选当前企业全部可选产品。支持逐项取消，全部取消仅入企。订阅失效刷新列表时保留仍有效的选择，重新生成链接沿用原邀请产品。
+- **测试结果**　管理站类型检查、构建、2 项单测和 Chrome 模拟页面测试通过，覆盖默认全选、逐项取消、重新打开、提交产品列表和重新生成。未改后端，未启动服务。
+
+## 2026-12-27 · 多产品邀请与定向进入
+
+- **完成时间**　2026-12-27 11:07（北京时间）
+- **开发内容与变更**　按本次决定补充 Q6、Q7 及需求 V1.8。管理站支持多选、查看与按原列表重发，创建接口兼容旧单选参数。V11 将旧目标迁至 iam_invitation_product。同步 SQL 基线、OpenAPI、流程、产品接入和部署说明。旧实例不兼容迁移后的表结构，升级须同步发布服务、管理站和 Portal。
+- **实现结果**　创建、重发整批校验订阅。预览展示各产品名称、编码和入口状态。本人确认后仅入企一次，主动点击独立的 5 分钟一次性入口，在新标签页进入对应产品和受邀企业。某项不可用不影响其他项，禁止回退其他企业。各所选产品凭自身证书独立查询本次邀请，首次识别成员时幂等落实基础资格，后续增权、撤权和角色由各产品管理。无目标仍仅入企。
+- **测试结果**　首轮新测试因两个模拟客户端密钥重复失败，改用独立密钥后通过。最终 203 项常规、176 项定向集成及浏览器测试（含 1 项 Chrome 端到端）、42 项契约、9 项前端单测、两站类型检查、构建、模拟页面、OpenAPI 与 git diff --check 均通过。覆盖旧数据迁移、跨产品拒绝、重复使用、跨企业偏好、部分入口异常及撤权后不重授。浏览器使用模拟短信和产品，实际完成 IAM 授权码兑换。未与真实产品联调，未迁移现有数据库。测试容器均已退出，核对 44 个临时端口无监听，原有服务未动。
+
+## 2026-12-27 · 本地短信签名编码与 503 排查
+
+- **完成时间**　2026-12-27 09:13（北京时间）
+- **开发内容与变更**　local 通过专用配置加载器按 UTF-8 读取根目录 .env，保留 Properties 转义规则，修复中文短信签名乱码。补充短信失败阶段及阿里云拒绝、超时等固定分类，不输出上游原文。同步后端说明。
+- **测试结果**　中文签名回归修前失败，修后通过。只读核对 local 实际加载的短信字段与 UTF-8 文件一致。36 项单测和 51 项集成测试通过，覆盖邀请发码和失败日志脱敏。未重启现有进程或发送真实短信，原请求的上游错误码无法从旧日志确认。
+
+## 2026-12-26 · 修复邀请短信发送时的网关冲突
+
+- **完成时间**　2026-12-26 16:48（北京时间）
+- **开发内容与变更**　按 Q10 统一模拟和阿里云网关的注册条件，修复 local、test 开启阿里云后同时注册两个网关导致发码返回 500 的问题。真实通道配置不全时不回退模拟。依赖模拟收件箱的测试改用 dev，同步后端说明。
+- **测试结果**　修前在 local、test 复现 NoUniqueBeanDefinitionException。修后 35 项单测、86 项集成测试通过，覆盖邀请发码与确认、登录、设密和重置。阿里云出站使用替身，未发送真实短信，未重启现有后端。
+
 ## 2026-12-25 · 智能填报邀请入口与平台密码重置复审
 
 - **完成时间**　2026-12-25 17:01（北京时间）

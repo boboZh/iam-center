@@ -58,6 +58,8 @@ public final class RefreshTokenRotationAuthenticationProvider implements Authent
         }
         if (!jwt.getAudience().equals(java.util.List.of("IAM_ADMIN"))) {
             fields.put("tenant_fallback", false);
+            fields.put("membership_id", jwt.getClaimAsString("membership_id"));
+            fields.put("membership_version", jwt.getClaim("membership_version"));
         }
         var access = new OAuth2AccessToken(OAuth2AccessToken.TokenType.BEARER, jwt.getTokenValue(),
                 jwt.getIssuedAt(), jwt.getExpiresAt(), Set.of());

@@ -139,13 +139,14 @@ class InternalMemberController {
                     JOIN iam_account a USING(account_id)
                     JOIN iam_tenant_invitation i ON i.invitation_id=m.join_invitation_id
                         AND i.accepted_account_id=m.account_id AND i.tenant_id=m.tenant_id
-                    JOIN iam_product p ON p.id=i.target_product_id
+                    JOIN iam_invitation_product target ON target.invitation_id=i.invitation_id
+                    JOIN iam_product p ON p.id=target.product_id
                     WHERE m.tenant_id=? AND m.account_id=? AND p.product_code=? AND i.status='ACCEPTED'
                       AND a.account_type='PERSONAL' AND a.status='ACTIVE'
                       AND m.status='ACTIVE' AND m.removed_at IS NULL
-                      AND NOT EXISTS (SELECT FROM iam_auth_state_guard WHERE state_key IN (?,?))
-                    """, UUID.class, scope.tenant(), id, scope.product(), "iam:account:ver:" + id,
-                    "iam:membership:" + id + ":" + scope.tenant());
+                      AND NOT EXISTS (SELECT FROM iam_auth_state_guard WHERE state_key IN (?,
+                          'iam:membership:' || m.account_id || ':' || m.tenant_id || ':' || m.id))
+                    """, UUID.class, scope.tenant(), id, scope.product(), "iam:account:ver:" + id);
             return new InvitationGrant(ids.isEmpty() ? null : ids.getFirst());
         });
     }
@@ -156,9 +157,10 @@ class InternalMemberController {
         var ids = accountIds(type, body);
         // 保留本租户原成员关系的状态和称呼，不按当前账号可用性过滤历史责任人。
         return access.read(scope, () -> jdbc.query("""
-                SELECT account_id, coalesce(nullif(member_name,''),display_name) AS name, phone, m.status
+                SELECT DISTINCT ON (account_id) account_id, coalesce(nullif(member_name,''),display_name) AS name, phone, m.status
                 FROM iam_account a JOIN iam_account_tenant m USING (account_id)
                 WHERE m.tenant_id=? AND a.account_type='PERSONAL' AND m.account_id=ANY(?::uuid[])
+                ORDER BY account_id, (m.status<>'REMOVED') DESC, m.removed_at DESC, m.joined_at DESC, m.id DESC
                 """, InternalMemberController::member, scope.tenant(), new SqlArrayValue("uuid", ids.toArray())));
     }
 
@@ -176,9 +178,9 @@ class InternalMemberController {
                        (a.status='ACTIVE' AND m.status='ACTIVE' AND m.removed_at IS NULL) AS active,
                        EXISTS (SELECT FROM iam_auth_state_guard WHERE state_key IN (
                            'iam:account:ver:' || a.account_id::text,
-                           'iam:membership:' || a.account_id::text || ':' || m.tenant_id::text)) AS guarded
+                           'iam:membership:' || a.account_id::text || ':' || m.tenant_id::text || ':' || m.id::text)) AS guarded
                 FROM iam_account a JOIN iam_account_tenant m USING (account_id)
-                WHERE m.tenant_id=? AND m.account_id=ANY(?::uuid[]) AND a.account_type='PERSONAL'
+                WHERE m.tenant_id=? AND m.account_id=ANY(?::uuid[]) AND a.account_type='PERSONAL' AND m.status<>'REMOVED'
                 """;
         return access.readEligibility(scope, () -> {
             var items = new ArrayList<ActiveMember>();

@@ -28,6 +28,8 @@ import org.springframework.security.oauth2.core.ClientAuthenticationMethod;
 import org.springframework.security.oauth2.server.authorization.client.JdbcRegisteredClientRepository;
 import org.springframework.security.oauth2.server.authorization.client.RegisteredClient;
 
+import static com.iam.support.Memberships.current;
+
 @Import(SessionFixture.Time.class)
 abstract class SessionFixture extends ContainerIntegrationTest {
     @TestConfiguration
@@ -119,7 +121,7 @@ abstract class SessionFixture extends ContainerIntegrationTest {
             default -> account;
         };
         return new NewSession(id, actor, 2, kind.equals("platform") ? null : tenant,
-                client == admin ? "IAM_ADMIN" : "FORM", client, client == mini ? "WECHAT_MINI" : "WEB",
+                kind.equals("platform") ? null : current(jdbc, actor, tenant), client == admin ? "IAM_ADMIN" : "FORM", client, client == mini ? "WECHAT_MINI" : "WEB",
                 client == admin ? Set.of("openid", kind) : client.getScopes(), "Android private");
     }
 

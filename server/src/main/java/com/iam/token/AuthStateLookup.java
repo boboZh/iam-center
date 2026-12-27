@@ -69,12 +69,12 @@ public final class AuthStateLookup {
         windows.put(service, new Window(window.end(), window.count() + 1));
     }
 
-    record Context(UUID account, UUID tenant, String product, UUID sid) {
+    record Context(UUID account, UUID tenant, UUID membership, String product, UUID sid) {
         Map<String, String> keys() {
             var keys = new LinkedHashMap<String, String>();
             keys.put("account", "iam:account:ver:" + account);
             keys.put("tenant", "iam:tenant:" + tenant);
-            keys.put("membership", "iam:membership:" + account + ":" + tenant);
+            keys.put("membership", AuthStateKey.membership(account, tenant, membership).value());
             keys.put("entitlement", "iam:entitlement:" + tenant + ":" + product);
             keys.put("session", "iam:session:state:" + sid);
             return keys;
@@ -146,8 +146,8 @@ public final class AuthStateLookup {
     private void checkOwner(Context context) {
         boolean matches = jdbc.queryForObject("""
                 SELECT EXISTS (SELECT FROM iam_refresh_session
-                    WHERE session_id=? AND account_id=? AND tenant_id=? AND audience=?)
-                """, Boolean.class, context.sid(), context.account(), context.tenant(), context.product());
+                    WHERE session_id=? AND account_id=? AND tenant_id=? AND membership_id=? AND audience=?)
+                """, Boolean.class, context.sid(), context.account(), context.tenant(), context.membership(), context.product());
         if (!matches) {
             throw new BusinessException(ErrorCode.AUTH_CONTEXT_NOT_FOUND);
         }

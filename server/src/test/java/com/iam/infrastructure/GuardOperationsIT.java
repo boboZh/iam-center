@@ -328,11 +328,11 @@ class GuardOperationsIT extends ContainerIntegrationTest {
         jdbc.update("INSERT INTO iam_account_tenant(account_id,tenant_id,iam_role) VALUES (?,?,'TENANT_ADMIN')",
                 actor, id);
         jdbc.update("""
-                INSERT INTO iam_refresh_session(session_id,account_id,tenant_id,client_id,client_type,audience,
+                INSERT INTO iam_refresh_session(session_id,account_id,tenant_id,membership_id,client_id,client_type,audience,
                   account_token_version,tenant_version,membership_version,idle_expires_at,absolute_expires_at)
-                SELECT ?,account_id,?,'iam-admin-web','WEB','IAM_ADMIN',account_token_version,1,1,
+                SELECT ?,account_id,?,?,'iam-admin-web','WEB','IAM_ADMIN',account_token_version,1,1,
                        now()+interval '1 day',now()+interval '2 days' FROM iam_account WHERE account_id=?
-                """, sid, id, actor);
+                """, sid, id, com.iam.support.Memberships.current(jdbc, actor, id).id(), actor);
         mvc.perform(get(PATH).header("Authorization", token(actor, sid, id, 600))).andExpect(status().isForbidden());
         assertThat(jdbc.queryForObject("""
                 SELECT count(*) FROM iam_audit_log WHERE actor_id=? AND tenant_id=?
@@ -461,6 +461,7 @@ class GuardOperationsIT extends ContainerIntegrationTest {
         }
         if (business) {
             payload.put("aud", List.of("FORM"));
+            payload.put("membership_id", UUID.randomUUID().toString());
             payload.put("client_id", com.iam.client.ClientIds.newBusinessClientId());
             payload.put("entitlement_version", 1);
         } else {

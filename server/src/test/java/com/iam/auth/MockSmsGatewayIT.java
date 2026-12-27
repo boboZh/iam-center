@@ -19,7 +19,7 @@ import org.springframework.web.context.request.ServletRequestAttributes;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
-@ActiveProfiles("test")
+@ActiveProfiles("dev")
 class MockSmsGatewayIT extends ContainerIntegrationTest {
     @Autowired SmsVerificationService service;
     @Autowired SmsPhoneVerifyProvider provider;

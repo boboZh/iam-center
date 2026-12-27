@@ -10,7 +10,7 @@ interface Invitation {
   invitation_id: string
   phone_masked: string
   member_name: string | null
-  target_product_id: string | null
+  target_product_ids: string[]
   status: keyof typeof labels
   created_at: number
   expires_at: number
@@ -28,7 +28,15 @@ const loading = ref(false)
 const productError = ref('')
 const phone = ref('')
 const name = ref('')
-const product = ref('')
+// 仅新建时默认全选。手动取消后，即使刷新订阅也不重新勾选。
+const selection = ref<string[]>()
+const productIds = computed({
+  get: () => {
+    const available = products.value.map(item => item.product_id)
+    return selection.value?.filter(id => available.includes(id)) ?? available
+  },
+  set: (ids: string[]) => { selection.value = ids },
+})
 const link = ref<Link>()
 const feedback = ref('')
 const time = (seconds: number) => new Date(seconds * 1000).toLocaleString()
@@ -43,10 +51,12 @@ function productLabel(item: Product) {
   return `${item.product_name} · ${item.product_code}`
 }
 
-function targetProductLabel(id: string | null) {
-  if (!id) return '仅加入企业'
-  const target = products.value.find(item => item.product_id === id)
-  return target ? productLabel(target) : '指定产品（当前不可查）'
+function targetProductLabel(ids: string[]) {
+  if (!ids.length) return '仅加入企业'
+  return ids.map(id => {
+    const target = products.value.find(item => item.product_id === id)
+    return target ? productLabel(target) : '指定产品（当前不可查）'
+  }).join('、')
 }
 
 async function loadProducts() {
@@ -67,7 +77,8 @@ onMounted(() => props.openOnMount ? create() : loadProducts())
 function create() {
   selected.value = undefined
   action.value = '邀请成员'
-  phone.value = name.value = product.value = ''
+  phone.value = name.value = ''
+  selection.value = undefined
   loadProducts()
 }
 
@@ -82,7 +93,7 @@ async function save() {
       link.value = await api<Link>(path, 'POST', {
         phone: phoneNumber(phone.value),
         member_name: name.value.trim() || undefined,
-        target_product_id: product.value || undefined,
+        target_product_ids: productIds.value,
       })
     } else {
       const target = path + '/' + selected.value.invitation_id
@@ -96,7 +107,7 @@ async function save() {
         ? '邀请状态已变化，请关闭弹窗后核对最新记录。' : '该手机号已有待接受邀请或已是企业成员。')
     }
     if (error instanceof Failure && error.code === 'PRODUCT_NOT_SUBSCRIBED') {
-      product.value = ''
+      selection.value = productIds.value
       loadProducts()
       throw new Failure(error.status, error.code, '产品或订阅已失效，请重新确认目标产品。')
     }
@@ -133,7 +144,7 @@ async function copy(content: string, label: string) {
     <template #default="{items}">
       <tr v-for="row in items" :key="row.invitation_id">
         <td>{{ row.member_name || '未填写姓名' }}<small>{{ row.phone_masked }}</small></td>
-        <td>{{ targetProductLabel(row.target_product_id) }}</td>
+        <td>{{ targetProductLabel(row.target_product_ids) }}</td>
         <td>{{ time(row.created_at) }}</td><td>{{ time(row.expires_at) }}</td>
         <td><span :class="row.status === 'PENDING' ? 'warning' : row.status === 'ACCEPTED' ? 'ACTIVE' : 'DISABLED'">{{ labels[row.status] }}</span></td>
         <td v-if="row.status === 'PENDING'">
@@ -144,29 +155,35 @@ async function copy(content: string, label: string) {
       </tr>
     </template>
   </Records>
-  <Editor v-if="action" :title="action" :submit="save" :danger="!!selected" :disabled="!selected && loading"
+  <Editor v-if="action" :title="action" :submit="save" :danger="!!selected" :disabled="!selected && (loading || !!productError)"
     :action="selected ? action : '生成邀请链接'" @close="action = undefined">
     <template v-if="!selected">
       <label>手机号<input v-model="phone" type="tel" required pattern="\s*(?:\+86\s*)?(?:[0-9]\s*){11}" autocomplete="off"></label>
       <label>成员姓名（选填）<input v-model="name" autocomplete="off"></label>
-      <label>目标产品（选填）
-        <select v-model="product" :disabled="loading || !!productError">
-          <option value="">仅加入企业</option>
-          <option v-for="item in products" :key="item.product_id" :value="item.product_id">{{ productLabel(item) }}</option>
-        </select>
-      </label>
+      <div role="group" aria-labelledby="product-title">
+        <strong id="product-title">目标产品（可多选）</strong>
+        <small>默认全选，可取消勾选。所选产品会自动开通基础访问，全部取消则仅加入企业。</small>
+        <small v-if="loading">正在读取产品…</small>
+        <div v-else-if="products.length" class="targets">
+          <label v-for="item in products" :key="item.product_id">
+            <input v-model="productIds" type="checkbox" :value="item.product_id">
+            {{ productLabel(item) }}
+          </label>
+        </div>
+        <small v-else-if="!productError">当前企业暂无可选产品。</small>
+      </div>
       <p v-if="productError" role="alert">产品列表读取失败。{{ productError }}
         <button type="button" @click="loadProducts">重试</button>
       </p>
       <small>链接有效期为 7 天，请手动复制并发送。对方确认后才会加入企业。</small>
     </template>
     <template v-else>
-      <strong>{{ selected.phone_masked }} · {{ targetProductLabel(selected.target_product_id) }}</strong>
+      <strong>{{ selected.phone_masked }} · {{ targetProductLabel(selected.target_product_ids) }}</strong>
       <p>原链接将立即失效。{{ action === '撤销邀请' ? '确认撤销本次邀请？' : '请将新链接重新发送给受邀人。' }}</p>
     </template>
   </Editor>
   <Editor v-if="link" title="邀请链接已生成" @close="link = undefined">
-    <strong>{{ link.invitation.phone_masked }} · {{ targetProductLabel(link.invitation.target_product_id) }}</strong>
+    <strong>{{ link.invitation.phone_masked }} · {{ targetProductLabel(link.invitation.target_product_ids) }}</strong>
     <small>链接仅本次展示，请复制后再关闭。系统不会自动发送短信。</small>
     <label>邀请文案<textarea readonly rows="5" :value="text"></textarea></label>
     <div class="inline">
@@ -176,3 +193,11 @@ async function copy(content: string, label: string) {
     <small role="status">{{ feedback }}</small>
   </Editor>
 </template>
+
+<style scoped>
+.targets { margin-top: 10px; max-height: 200px; overflow: auto; display: grid; gap: 6px; }
+.targets label { grid-template-columns: auto 1fr; align-items: center; gap: 10px; padding: 10px;
+  border: 1px solid #d6e2df; border-radius: 9px; cursor: pointer; }
+.targets label:has(:checked) { background: #ebfbf8; border-color: #006e61; }
+.targets input { width: 18px; height: 18px; min-height: 0; margin: 0; accent-color: #006e61; }
+</style>

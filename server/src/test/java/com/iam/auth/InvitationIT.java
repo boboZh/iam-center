@@ -3,10 +3,13 @@ package com.iam.auth;
 import java.net.URI;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.sql.Connection;
 import java.sql.Timestamp;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 
+import com.iam.client.ClientIds;
 import com.iam.common.BusinessException;
 import com.iam.common.ErrorCode;
 import com.iam.common.SessionDigest;
@@ -16,13 +19,26 @@ import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
 import org.springframework.boot.test.autoconfigure.web.servlet.MockMvcPrint;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.datasource.SingleConnectionDataSource;
+import org.springframework.security.crypto.factory.PasswordEncoderFactories;
+import org.springframework.security.oauth2.server.authorization.client.JdbcRegisteredClientRepository;
+import org.springframework.security.oauth2.server.authorization.client.RegisteredClient;
 import org.springframework.test.context.ActiveProfiles;
+import org.springframework.test.context.support.TestPropertySourceUtils;
 import org.springframework.test.web.servlet.MockMvc;
 
+import static com.iam.support.Memberships.current;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.AdditionalAnswers.delegatesTo;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.atMost;
+import static org.mockito.Mockito.clearInvocations;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
 
-@ActiveProfiles("test")
+@ActiveProfiles("dev")
 @AutoConfigureMockMvc(print = MockMvcPrint.NONE)
 class InvitationIT extends WebAuthFixture {
     static final String ACCEPT = "/api/invitations/accept";
@@ -31,7 +47,7 @@ class InvitationIT extends WebAuthFixture {
     void configureEntry(String url) {
         String prefix = "iam.invitation.entries." + jdbc.queryForObject(
                 "SELECT product_code FROM iam_product WHERE id=?", String.class, product) + ".";
-        org.springframework.test.context.support.TestPropertySourceUtils.addInlinedPropertiesToEnvironment(
+        TestPropertySourceUtils.addInlinedPropertiesToEnvironment(
                 environment, prefix + "url=" + url, prefix + "client-id=" + web.getClientId());
     }
 
@@ -39,17 +55,19 @@ class InvitationIT extends WebAuthFixture {
     static final String SEND = "/api/auth/sms/send";
     @Autowired InvitationFlow flow;
     @Autowired InvitationAcceptance acceptance;
+    @Autowired TenantAuthorizationFlow authorization;
     @Autowired org.springframework.transaction.support.TransactionTemplate transactions;
     @Autowired MockSmsGateway gateway;
     @Autowired InvitationHandoff handoff;
 
     String invite(UUID tenant, String number, UUID target) {
         String token = UUID.randomUUID().toString();
-        jdbc.update("""
-                INSERT INTO iam_tenant_invitation(tenant_id,phone,member_name,target_product_id,inviter_account_id,
-                    token_hash,created_at,updated_at,expires_at) VALUES (?,?,'Local Name',?,?,?,?,?,?)
-                """, tenant, number, target, account, SessionDigest.hash(token), Timestamp.from(clock.instant()),
+        UUID id = jdbc.queryForObject("""
+                INSERT INTO iam_tenant_invitation(tenant_id,phone,member_name,inviter_account_id,
+                    token_hash,created_at,updated_at,expires_at) VALUES (?,?,'Local Name',?,?,?,?,?) RETURNING invitation_id
+                """, UUID.class, tenant, number, account, SessionDigest.hash(token), Timestamp.from(clock.instant()),
                 Timestamp.from(clock.instant()), Timestamp.from(clock.instant().plusSeconds(604800)));
+        if (target != null) jdbc.update("INSERT INTO iam_invitation_product VALUES (?,?,1)", id, target);
         return token;
     }
 
@@ -85,6 +103,154 @@ class InvitationIT extends WebAuthFixture {
         return link.getFragment().substring("invitation_token=".length());
     }
 
+    @Test
+    void invalidProductSelectionCannotIssueAnInvitation() throws Exception {
+        UUID tenant = tenantAdmin();
+        String admin = adminToken(tenant);
+        String base = "/api/admin/tenants/" + tenant + "/invitations";
+        String number = Long.toString(PHONES.incrementAndGet());
+        var targets = List.of(product, UUID.randomUUID());
+        var request = Map.of("phone", number, "target_product_ids", targets);
+        for (var invalid : List.of(Map.of("phone", number, "target_product_ids", List.of(product, product)),
+                Map.of("phone", number, "target_product_ids", targets, "target_product_id", product),
+                Map.of("phone", number, "target_product_ids", product))) {
+            assertThat(bearerPost(base, admin, json.writeValueAsString(invalid)).statusCode()).isEqualTo(400);
+        }
+        assertThat(bearerPost(base, admin, json.writeValueAsString(request)).statusCode()).isEqualTo(403);
+        assertThat(jdbc.queryForList("SELECT invitation_id FROM iam_tenant_invitation WHERE tenant_id=?", tenant)).isEmpty();
+    }
+
+    @Test
+    void multipleTargetsStayIndependentAcrossResendAcceptanceAndAuthorization() throws Exception {
+        UUID tenant = tenantAdmin();
+        String admin = adminToken(tenant);
+        String base = "/api/admin/tenants/" + tenant + "/invitations";
+        String number = Long.toString(PHONES.incrementAndGet());
+        UUID other = jdbc.queryForObject("""
+                INSERT INTO iam_product(product_code,product_name) VALUES ('SECOND','test') RETURNING id
+                """, UUID.class);
+        var targets = List.of(other, product);
+        var request = Map.of("phone", number, "target_product_ids", targets);
+        jdbc.update("INSERT INTO iam_tenant_subscription(tenant_id,product_id,starts_at) VALUES (?,?,?)",
+                tenant, other, Timestamp.from(clock.instant().minusSeconds(30)));
+        String guard = "iam:entitlement:" + tenant + ":SECOND";
+        jdbc.update("INSERT INTO iam_auth_state_guard(state_key,operation_id) VALUES (?,gen_random_uuid())", guard);
+        assertThat(bearerPost(base, admin, json.writeValueAsString(request)).statusCode()).isEqualTo(503);
+        jdbc.update("DELETE FROM iam_auth_state_guard WHERE state_key=?", guard);
+        var created = json.readTree(bearerPost(base, admin, json.writeValueAsString(request)).body());
+        assertThat(created.at("/invitation/target_product_ids")).isEqualTo(json.readTree(json.writeValueAsString(targets)));
+        String resend = base + "/" + created.at("/invitation/invitation_id").asText() + "/resend";
+        String update = "UPDATE iam_tenant_subscription SET status=? WHERE tenant_id=? AND product_id=?";
+        jdbc.update(update, "DISABLED", tenant, product);
+        assertThat(bearerPost(resend, admin, "").statusCode()).isEqualTo(403);
+        jdbc.update(update, "ACTIVE", tenant, product);
+        var fresh = json.readTree(bearerPost(resend, admin, "").body());
+        assertThat(fresh.at("/invitation/target_product_ids")).isEqualTo(created.at("/invitation/target_product_ids"));
+        assertThat(json.readTree(get(base + "?status=PENDING", admin, null).body()).at("/items/0/target_product_ids"))
+                .isEqualTo(created.at("/invitation/target_product_ids"));
+
+        configureEntry("https://app.test/start");
+        var second = RegisteredClient.from(web)
+                .id(UUID.randomUUID().toString()).clientId(ClientIds.newBusinessClientId())
+                .clientSecret(PasswordEncoderFactories
+                        .createDelegatingPasswordEncoder().encode(UUID.randomUUID().toString())).build();
+        new JdbcRegisteredClientRepository(jdbc).save(second);
+        jdbc.update("INSERT INTO iam_client_metadata(registered_client_id,client_type,product_id) VALUES (?,'WEB',?)",
+                second.getId(), other);
+        TestPropertySourceUtils.addInlinedPropertiesToEnvironment(environment,
+                "iam.invitation.entries.SECOND.url=https://app.test/second",
+                "iam.invitation.entries.SECOND.client-id=" + second.getClientId());
+        String token = fresh.path("invitation_url").asText().split("invitation_token=")[1];
+        String guest = anonymous();
+        jdbc.update(update, "DISABLED", tenant, other);
+        var preview = post(PREVIEW, guest, Map.of("invitation_token", token));
+        assertThat(preview.body()).doesNotContain("entry_url", "invitation_context", "app.test");
+        var products = json.readTree(preview.body()).path("products");
+        assertThat(products.size()).isEqualTo(2);
+        assertThat(products.at("/0/product_code").asText()).isEqualTo("SECOND");
+        assertThat(products.at("/0/available").booleanValue()).isFalse();
+        assertThat(products.at("/1/available").booleanValue()).isTrue();
+        jdbc.update(update, "ACTIVE", tenant, other);
+        var result = post(ACCEPT, guest, Map.of("invitation_token", token, "confirm", true,
+                "code", send(token, guest, number)));
+        var entries = json.readTree(result.body()).path("products");
+        assertThat(entries.at("/0/entry_url").asText()).isEqualTo("https://app.test/second");
+        assertThat(entries.at("/1/entry_url").asText()).isEqualTo("https://app.test/start");
+        String firstContext = entries.at("/0/invitation_context").asText();
+        String lastContext = entries.at("/1/invitation_context").asText();
+        assertThat(firstContext).isNotBlank().isNotEqualTo(lastContext);
+        String session = cookie(result);
+        assertThat(authorize(session, web.getClientId(), firstContext)).isEqualTo(403);
+        assertThat(authorize(session, second.getClientId(), firstContext)).isEqualTo(302);
+        assertThat(authorize(session, second.getClientId(), firstContext)).isEqualTo(403);
+        assertThat(authorize(session, web.getClientId(), lastContext)).isEqualTo(302);
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {1, 5})
+    void signedInPreviewAndHandoffUseBoundedQueries(int count) throws Exception {
+        configureEntry("https://app.test/start");
+        UUID tenant = subscribedTenant();
+        String token = invite(tenant, phone, product);
+        UUID invitation = flow.lookup(token, false).id();
+        for (int position = 2; position <= count; position++) {
+            String code = "BATCH" + position;
+            UUID target = jdbc.queryForObject("""
+                    INSERT INTO iam_product(product_code,product_name) VALUES (?,'test') RETURNING id
+                    """, UUID.class, code);
+            jdbc.update("INSERT INTO iam_tenant_subscription(tenant_id,product_id,starts_at) VALUES (?,?,?)",
+                    tenant, target, Timestamp.from(clock.instant().minusSeconds(30)));
+            jdbc.update("INSERT INTO iam_invitation_product VALUES (?,?,?)", invitation, target, position);
+            var client = RegisteredClient.from(web).id(UUID.randomUUID().toString())
+                    .clientId(ClientIds.newBusinessClientId())
+                    .clientSecret(PasswordEncoderFactories.createDelegatingPasswordEncoder()
+                            .encode(UUID.randomUUID().toString())).build();
+            new JdbcRegisteredClientRepository(jdbc).save(client);
+            jdbc.update("INSERT INTO iam_client_metadata(registered_client_id,client_type,product_id) VALUES (?,'WEB',?)",
+                    client.getId(), target);
+            String prefix = "iam.invitation.entries." + code + ".";
+            TestPropertySourceUtils.addInlinedPropertiesToEnvironment(environment,
+                    prefix + "url=https://app.test/start", prefix + "client-id=" + client.getClientId());
+        }
+        var visitor = visitor(portal.create(account, 1).cookie());
+        var pending = flow.lookup(token, true);
+        var verified = flow.verify(visitor, pending, null);
+        // 只计接续服务和授权服务实际准备的 SQL，不计邀请读取和入企事务。
+        try (var connection = jdbc.getDataSource().getConnection()) {
+            var counted = mock(Connection.class, delegatesTo(connection));
+            var reader = new JdbcTemplate(new SingleConnectionDataSource(counted, true));
+            var service = new InvitationHandoff(redis, new TenantAuthorizationFlow(reader, clock),
+                    reader, environment, portal, clock);
+            assertThat(service.preview(pending, visitor).products()).hasSize(count)
+                    .allMatch(InvitationHandoff.PreviewProduct::available);
+            verify(counted, atMost(3)).prepareStatement(anyString());
+            clearInvocations(counted);
+            var joined = acceptance.accept(verified);
+            var products = json.valueToTree(service.finish(verified, joined).getBody()).path("products");
+            assertThat(products.size()).isEqualTo(count);
+            for (var entry : products) assertThat(entry.path("next").asText()).isEqualTo("OPEN_PRODUCT");
+            verify(counted, atMost(3)).prepareStatement(anyString());
+
+            String guard = "iam:membership:" + account + ":" + tenant + ":" + joined.membership();
+            jdbc.update("INSERT INTO iam_auth_state_guard(state_key,operation_id) VALUES (?,gen_random_uuid())", guard);
+            try {
+                var blocked = json.valueToTree(service.finish(verified, joined).getBody()).path("products");
+                for (var entry : blocked) assertThat(entry.path("reason").asText()).isEqualTo("ACCESS_DENIED");
+            } finally {
+                jdbc.update("DELETE FROM iam_auth_state_guard WHERE state_key=?", guard);
+            }
+        }
+    }
+
+    private int authorize(String session, String client, String context) throws Exception {
+        var params = parameters("business");
+        params.put("client_id", client);
+        params.put("invitation_context", context);
+        String url = "/oauth2/authorize?" + params.entrySet().stream()
+                .map(e -> encode(e.getKey()) + "=" + encode(e.getValue())).collect(java.util.stream.Collectors.joining("&"));
+        return get(url, null, session).statusCode();
+    }
+
     @ParameterizedTest
     @ValueSource(booleans = {false, true})
     void removalRetiresPendingInviteLeftByLegacyAdd(boolean expired) throws Exception {
@@ -107,7 +273,8 @@ class InvitationIT extends WebAuthFixture {
                     WHERE token_hash=?
                     """, SessionDigest.hash(original));
         }
-        var remove = HttpRequest.newBuilder(URI.create("http://localhost:" + port + base + "/members/" + person))
+        var remove = HttpRequest.newBuilder(URI.create("http://localhost:" + port + base + "/memberships/"
+                + current(jdbc, person, tenant).id() + "?expected_version=1"))
                 .header("Authorization", "Bearer " + admin).DELETE().build();
         assertThat(http.send(remove, HttpResponse.BodyHandlers.ofString()).statusCode()).isEqualTo(204);
 
@@ -133,11 +300,12 @@ class InvitationIT extends WebAuthFixture {
         var response = post(ACCEPT, portal.create(account, 1).cookie(), Map.of("invitation_token", token, "confirm", true));
         assertThat(response.statusCode()).isEqualTo(200);
         var result = json.readTree(response.body());
-        assertThat(result.path("next").asText()).isEqualTo("UNAVAILABLE");
-        assertThat(result.path("reason").asText()).isEqualTo("ACCESS_DENIED");
+        assertThat(result.path("next").asText()).isEqualTo("JOINED");
+        assertThat(result.at("/products/0/next").asText()).isEqualTo("UNAVAILABLE");
+        assertThat(result.at("/products/0/reason").asText()).isEqualTo("ACCESS_DENIED");
         assertThat(result.path("tenant_id").asText()).isEqualTo(tenant.toString());
-        assertThat(result.path("target_product_id").asText()).isEqualTo(product.toString());
-        assertThat(result.size()).isEqualTo(4);
+        assertThat(result.path("products").size()).isOne();
+        assertThat(response.body()).doesNotContain("entry_url", "invitation_context");
         assertThat(jdbc.queryForList("SELECT account_id FROM iam_account_tenant WHERE tenant_id=?", UUID.class, tenant))
                 .containsExactly(account);
     }
@@ -155,7 +323,7 @@ class InvitationIT extends WebAuthFixture {
         try {
             var response = handoff.finish(verified, joined);
             assertThat(response.getHeaders().containsKey("Set-Cookie")).isFalse();
-            assertThat(json.valueToTree(response.getBody()).path("next").asText()).isEqualTo("UNAVAILABLE");
+            assertThat(json.valueToTree(response.getBody()).at("/products/0/next").asText()).isEqualTo("UNAVAILABLE");
             assertThat(jdbc.queryForList("SELECT session_hash FROM iam_sso_session WHERE account_id=?", account)).isEmpty();
             assertThat(jdbc.queryForList("SELECT status FROM iam_account_tenant WHERE tenant_id=?", String.class, tenant))
                     .containsExactly("ACTIVE");
@@ -189,7 +357,7 @@ class InvitationIT extends WebAuthFixture {
         try {
             clock.advance(java.time.Duration.ofMillis(500));
             String token = createLink(base, admin, number);
-            var published = java.time.Instant.ofEpochSecond(flow.lookup(token, false).preview().expires_at());
+            var published = java.time.Instant.ofEpochSecond(flow.lookup(token, false).expiresAt());
             clock.advance(java.time.Duration.between(clock.instant(), published));
             assertThatThrownBy(() -> flow.lookup(token, true)).isInstanceOfSatisfying(BusinessException.class,
                     failure -> assertThat(failure.code()).isEqualTo(ErrorCode.INVALID_CREDENTIALS));
@@ -229,20 +397,43 @@ class InvitationIT extends WebAuthFixture {
         assertThat(accepted.statusCode()).isEqualTo(200);
         assertThat(json.readTree(accepted.body()).at("/items/0/account_id").asText()).isEqualTo(person.toString());
         assertThat(accepted.body()).doesNotContain("initial_password", number);
+        UUID original = current(jdbc, person, tenant).id();
         var delete = HttpRequest.newBuilder(URI.create("http://localhost:" + port +
-                "/api/admin/tenants/" + tenant + "/members/" + person)).header("Authorization", "Bearer " + admin);
+                "/api/admin/tenants/" + tenant + "/memberships/" + original + "?expected_version=1")).header("Authorization", "Bearer " + admin);
         assertThat(http.send(delete.DELETE().build(), HttpResponse.BodyHandlers.ofString()).statusCode()).isEqualTo(204);
-        assertThat(jdbc.queryForObject("SELECT join_invitation_id IS NULL FROM iam_account_tenant WHERE account_id=?",
-                Boolean.class, person)).isTrue();
+        assertThat(jdbc.queryForObject("""
+                SELECT m.status='REMOVED' AND m.membership_version=2 AND i.token_hash=?
+                FROM iam_account_tenant m JOIN iam_tenant_invitation i ON i.invitation_id=m.join_invitation_id
+                WHERE m.id=?
+                """, Boolean.class, SessionDigest.hash(first), original)).isTrue();
         String second = createLink(url, admin, number);
         assertThat(post(ACCEPT, cookie(joined), Map.of("invitation_token", first, "confirm", true)).statusCode()).isEqualTo(409);
-        var restored = post(ACCEPT, cookie(joined), Map.of("invitation_token", second, "confirm", true));
-        assertThat(restored.statusCode()).isEqualTo(200);
-        assertThat(restored.body()).contains("OPEN_PRODUCT");
+        var rejoined = post(ACCEPT, cookie(joined), Map.of("invitation_token", second, "confirm", true));
+        assertThat(rejoined.statusCode()).isEqualTo(200);
+        assertThat(rejoined.body()).contains("OPEN_PRODUCT");
         assertThat(jdbc.queryForObject("""
-                SELECT membership_version=3 AND iam_role='MEMBER' AND status='ACTIVE' AND removed_at IS NULL
-                FROM iam_account_tenant WHERE account_id=? AND tenant_id=?
-                """, Boolean.class, person, tenant)).isTrue();
+                SELECT m.membership_version=1 AND m.iam_role='MEMBER' AND m.status='ACTIVE' AND m.removed_at IS NULL
+                    AND m.id<>? AND i.token_hash=?
+                FROM iam_account_tenant m JOIN iam_tenant_invitation i ON i.invitation_id=m.join_invitation_id
+                WHERE m.account_id=? AND m.tenant_id=? AND m.status='ACTIVE'
+                """, Boolean.class, original, SessionDigest.hash(second), person, tenant)).isTrue();
+        assertThat(json.readTree(get(directory, admin, null).body()).at("/total").asInt()).isEqualTo(2);
+        UUID active = current(jdbc, person, tenant).id();
+        assertThat(http.send(delete.DELETE().build(), HttpResponse.BodyHandlers.ofString()).statusCode()).isEqualTo(409);
+        assertThat(http.send(delete.header("Content-Type", "application/json")
+                .method("PATCH", HttpRequest.BodyPublishers.ofString("{\"status\":\"DISABLED\"}")).build(),
+                HttpResponse.BodyHandlers.ofString()).statusCode()).isEqualTo(409);
+        assertThat(current(jdbc, person, tenant).id()).isEqualTo(active);
+        assertThat(current(jdbc, person, tenant).version()).isOne();
+        assertThat(jdbc.queryForList("""
+                SELECT membership_id FROM iam_audit_log WHERE action='MEMBERSHIP_JOIN'
+                AND subject_account_id=? AND tenant_id=? AND before_version IS NULL AND after_version=1
+                """, UUID.class, person, tenant)).containsExactlyInAnyOrder(original, current(jdbc, person, tenant).id());
+        var params = parameters("business");
+        params.put("invitation_context", json.readTree(joined.body()).at("/products/0/invitation_context").asText());
+        String authorize = "/oauth2/authorize?" + params.entrySet().stream()
+                .map(e -> encode(e.getKey()) + "=" + encode(e.getValue())).collect(java.util.stream.Collectors.joining("&"));
+        assertThat(get(authorize, null, cookie(joined)).statusCode()).isEqualTo(403);
         assertThat(jdbc.queryForObject("SELECT count(*) FROM iam_account_tenant WHERE tenant_id=? AND iam_role='TENANT_ADMIN'",
                 Integer.class, tenant)).isOne();
     }
@@ -256,7 +447,8 @@ class InvitationIT extends WebAuthFixture {
         for (int i=0; i<2; i++) {
             var response = post(PREVIEW, cookie, body);
             assertThat(response.statusCode()).isEqualTo(200);
-            assertThat(json.readTree(response.body()).size()).isEqualTo(4);
+            assertThat(json.readTree(response.body()).path("identity_status").asText()).isEqualTo("ANONYMOUS");
+            assertThat(response.body()).doesNotContain("current_phone_masked");
             assertThat(response.body()).contains("137****", "test", "tenant").doesNotContain(number, "Local Name", token);
         }
         assertThat(post(PREVIEW, cookie, Map.of("invitation_token", "bad")).statusCode()).isEqualTo(401);
@@ -289,7 +481,7 @@ class InvitationIT extends WebAuthFixture {
                     SELECT account_type='PERSONAL' AND status='ACTIVE' AND password_hash IS NULL
                         AND NOT must_change_password AND display_name=?
                     FROM iam_account WHERE account_id=?
-                    """, Boolean.class, verified.invitation().preview().phone_masked(), created.account())).isTrue();
+                    """, Boolean.class, verified.invitation().maskedPhone(), created.account())).isTrue();
             tx.setRollbackOnly();
         });
         assertThat(jdbc.queryForList("SELECT account_id FROM iam_account WHERE phone=?", number)).isEmpty();
@@ -324,7 +516,13 @@ class InvitationIT extends WebAuthFixture {
         UUID tenant = subscribedTenant();
         String token = invite(tenant, number, null);
         var verified = verified(token, number);
+        var barrier = new java.util.concurrent.CyclicBarrier(2);
         java.util.function.Supplier<String> attempt = () -> {
+            try {
+                barrier.await(5, java.util.concurrent.TimeUnit.SECONDS);
+            } catch (Exception e) {
+                throw new AssertionError(e);
+            }
             try {
                 acceptance.accept(verified);
                 return "OK";
@@ -365,21 +563,34 @@ class InvitationIT extends WebAuthFixture {
 
     @Test
     void removalRequiresFreshInviteAndOldSessionDoesNotRevive() throws Exception {
-        UUID tenant = tenant("MEMBER", 0);
-        UUID other = tenant("MEMBER", 1);
+        UUID tenant = subscribedTenant();
+        var first = verified(invite(tenant, phone, product), phone);
+        var joined = acceptance.accept(first);
+        UUID other = tenant("MEMBER", -60);
         var old = businessSession(tenant);
+        insertPreference(product, tenant);
         UUID original = jdbc.queryForObject("""
                 UPDATE iam_account_tenant SET status='REMOVED',removed_at=now(),membership_version=2,iam_role='TENANT_ADMIN'
                 WHERE account_id=? AND tenant_id=? RETURNING id
                 """, UUID.class, account, tenant);
-        var confirmed = verified(invite(tenant, phone, product), phone);
-        assertThat(acceptance.accept(confirmed).account()).isEqualTo(account);
+        var confirmed = flow.verify(visitor(portal.create(account, 1).cookie()),
+                flow.lookup(invite(tenant, phone, product), true), null);
+        var next = acceptance.accept(confirmed);
+        assertThat(next.account()).isEqualTo(account);
+        assertThat(next.membership()).isNotEqualTo(original);
+        assertThat(original).isEqualTo(joined.membership());
         assertThat(jdbc.queryForObject("""
-                SELECT status='ACTIVE' AND removed_at IS NULL AND iam_role='MEMBER' AND membership_version=3
+                SELECT status='ACTIVE' AND removed_at IS NULL AND iam_role='MEMBER' AND membership_version=1
                   AND join_invitation_id=? FROM iam_account_tenant WHERE id=?
-                """, Boolean.class, confirmed.invitation().id(), original)).isTrue();
-        var key = new com.iam.infrastructure.AuthStateKey("iam:membership:" + account + ":" + tenant);
-        assertThat(redis.opsForValue().get(key.value())).isEqualTo(key.readSnapshot(jdbc));
+                """, Boolean.class, confirmed.invitation().id(), next.membership())).isTrue();
+        assertThat(jdbc.queryForObject("""
+                SELECT join_invitation_id FROM iam_account_tenant WHERE id=? AND status='REMOVED'
+                """, UUID.class, original)).isEqualTo(first.invitation().id());
+        var selected = authorization.select(account, 1, authorization.client(web.getClientId(), "openid"), null);
+        assertThat(selected.tenant()).isEqualTo(other);
+        assertThat(selected.fallback()).isTrue();
+        assertThat(jdbc.queryForObject("SELECT membership_id FROM iam_recent_tenant WHERE account_id=?",
+                UUID.class, account)).isEqualTo(original);
         assertThat(get("/api/iam/me", old.accessToken().getTokenValue(), null).statusCode()).isEqualTo(401);
         assertThat(jdbc.queryForObject("SELECT membership_version FROM iam_account_tenant WHERE tenant_id=?",
                 Long.class, other)).isOne();
@@ -432,7 +643,7 @@ class InvitationIT extends WebAuthFixture {
                 .statusCode()).isEqualTo(400);
         var result = post(ACCEPT, session, body);
         assertThat(result.statusCode()).isEqualTo(200);
-        assertThat(json.readTree(result.body()).size()).isEqualTo(2);
+        assertThat(json.readTree(result.body()).path("products").isEmpty()).isTrue();
         assertThat(result.body()).contains("JOINED");
         assertThat(post(ACCEPT, session, body).statusCode()).isEqualTo(409);
         assertThat(post(PREVIEW, session, Map.of("invitation_token", token)).statusCode()).isEqualTo(401);
@@ -444,7 +655,7 @@ class InvitationIT extends WebAuthFixture {
     @Test
     void unavailableKeepsMembershipWithoutPickingAnotherTenant() throws Exception {
         UUID recent = tenant("MEMBER",0);
-        jdbc.update("INSERT INTO iam_recent_tenant(account_id,product_id,tenant_id) VALUES (?,?,?)", account, product, recent);
+        insertPreference(product, recent);
         String session = portal.create(account, 1).cookie();
         for (String reason : java.util.List.of("PRODUCT_NOT_SUBSCRIBED", "ACCESS_DENIED")) {
             UUID invited = subscribedTenant();
@@ -467,10 +678,10 @@ class InvitationIT extends WebAuthFixture {
         configureEntry("https://app.test/start");
         UUID recent = tenant("MEMBER", 0);
         String session = portal.create(account, 1).cookie();
-        for (String invalidation : java.util.List.of("subscription", "removed", "expired")) {
+        for (String invalidation : java.util.List.of("subscription", "removed", "expired", "legacy", "wrongMembership")) {
             UUID invited = subscribedTenant();
             var result = post(ACCEPT, session, Map.of("invitation_token", invite(invited, phone, product), "confirm", true));
-            String handle = json.readTree(result.body()).get("invitation_context").asText();
+            String handle = json.readTree(result.body()).at("/products/0/invitation_context").asText();
             var params = parameters("business");
             params.put("invitation_context", handle);
             String url = "/oauth2/authorize?" + params.entrySet().stream()
@@ -478,12 +689,17 @@ class InvitationIT extends WebAuthFixture {
             if ("subscription".equals(invalidation)) {
                 jdbc.update("UPDATE iam_tenant_subscription SET status='DISABLED' WHERE tenant_id=?", invited);
             } else if ("removed".equals(invalidation)) {
-                jdbc.update("UPDATE iam_account_tenant SET join_invitation_id=NULL WHERE tenant_id=?", invited);
+                jdbc.update("UPDATE iam_account_tenant SET status='REMOVED',removed_at=now() WHERE tenant_id=?", invited);
             } else {
                 String key = "iam:portal:handoff:" + SessionDigest.hash(handle + ":" + SessionDigest.hash(session)
                         + ":" + account + ":" + product + ":" + web.getClientId());
                 assertThat(redis.getExpire(key)).isBetween(290L, 300L);
-                redis.delete(key);
+                String invitation = jdbc.queryForObject("SELECT join_invitation_id FROM iam_account_tenant WHERE tenant_id=?",
+                        UUID.class, invited).toString();
+                assertThat(redis.opsForValue().get(key)).isEqualTo(invitation + ":" + invited + ":" + current(jdbc, account, invited).id());
+                if ("expired".equals(invalidation)) redis.delete(key);
+                else redis.opsForValue().set(key, "legacy".equals(invalidation) ? invitation
+                        : invitation + ":" + invited + ":" + current(jdbc, account, recent).id(), java.time.Duration.ofSeconds(60));
             }
             assertThat(get(url, null, session).statusCode()).isEqualTo(403);
         }
@@ -495,7 +711,7 @@ class InvitationIT extends WebAuthFixture {
     void smsHandoffOverridesRecentOnceAndOnlyExchangeUpdatesIt() throws Exception {
         configureEntry("https://app.test/start");
         UUID recent = tenant("MEMBER", 0);
-        jdbc.update("INSERT INTO iam_recent_tenant(account_id,product_id,tenant_id) VALUES (?,?,?)", account, product, recent);
+        insertPreference(product, recent);
         UUID invited = subscribedTenant();
         String token = invite(invited, phone, product);
         String guest = anonymous();
@@ -507,7 +723,7 @@ class InvitationIT extends WebAuthFixture {
         assertThat(jdbc.queryForObject("SELECT authentication_method FROM iam_sso_session WHERE session_hash=?",
                 String.class, SessionDigest.hash(session))).isEqualTo("INVITATION");
         assertThat(post(ACCEPT, session, body).statusCode()).isEqualTo(409);
-        String context = json.readTree(response.body()).get("invitation_context").asText();
+        String context = json.readTree(response.body()).at("/products/0/invitation_context").asText();
         String verifier = "v".repeat(43);
         var params = parameters("business");
         params.put("code_challenge", java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(
@@ -537,7 +753,18 @@ class InvitationIT extends WebAuthFixture {
     void personalSessionMustMatchEvenWithCode() throws Exception {
         var session = portal.create(account, 1);
         var visitor = visitor(session.cookie());
-        var matched = flow.lookup(invite(subscribedTenant(), phone, null), true);
+        String matchingToken = invite(subscribedTenant(), phone, null);
+        var match = post(PREVIEW, session.cookie(), Map.of("invitation_token", matchingToken));
+        assertThat(json.readTree(match.body()).path("identity_status").asText()).isEqualTo("MATCH");
+        assertThat(match.body()).doesNotContain(phone, "current_phone_masked");
+        String otherPhone = phone.substring(0, 3) + (phone.charAt(3) == '0' ? '1' : '0') + phone.substring(4);
+        String similarToken = invite(subscribedTenant(), otherPhone, null);
+        var mismatch = post(PREVIEW, session.cookie(), Map.of("invitation_token", similarToken));
+        var data = json.readTree(mismatch.body());
+        assertThat(data.path("identity_status").asText()).isEqualTo("MISMATCH");
+        assertThat(data.path("current_phone_masked").asText()).isEqualTo(phone.substring(0, 3) + "****" + phone.substring(7));
+        assertThat(mismatch.body()).doesNotContain(phone, otherPhone);
+        var matched = flow.lookup(matchingToken, true);
         assertThat(flow.verify(visitor, matched, null).invitation()).isEqualTo(matched);
         String token = invite(subscribedTenant(), Long.toString(PHONES.incrementAndGet()), null);
         var other = flow.lookup(token, true);

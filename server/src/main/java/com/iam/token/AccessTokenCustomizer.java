@@ -88,7 +88,8 @@ final class AccessTokenCustomizer implements OAuth2TokenCustomizer<JwtEncodingCo
                     .claim("membership_version", session.memberVersion());
         }
         if (session.entitlementVersion() != null) {
-            claims.claim("entitlement_version", session.entitlementVersion());
+            claims.claim("entitlement_version", session.entitlementVersion())
+                    .claim("membership_id", session.membership().toString());
         }
     }
 

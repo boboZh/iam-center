@@ -67,7 +67,7 @@ docker compose down
 
 新版 `./deploy/up.sh` 仅在新建根目录 `.env` 时生成以下配置。外部部署或旧版 `.env` 需分别提供，已有值请保留。
 
-**本地补填凭证**　`local` 按 Java Properties 格式读取 `.env`，使用 ISO-8859-1 解码并处理反斜杠转义和前导空白。请在该文件中使用下方命令独立生成的 ASCII 凭证，直接写成 `变量名=值`，不加引号。若旧版 `.env` 尚未用于首次引导且密码不符合新规则，请只更新引导密码。已完成 V3 的数据库不会重新读取引导密码。
+**本地补填凭证**　`local` 按 Java Properties 格式读取 `.env`，使用 UTF-8 解码并处理反斜杠转义和前导空白。请在该文件中使用下方命令独立生成的 ASCII 凭证，直接写成 `变量名=值`，不加引号。若旧版 `.env` 尚未用于首次引导且密码不符合新规则，请只更新引导密码。已完成 V3 的数据库不会重新读取引导密码。
 
 | 配置 | 用途 |
 | --- | --- |
@@ -165,7 +165,7 @@ Redis 以 Cookie 摘要定位会话，AT 和 RT 加密保存，存活时间受 R
 
 `/api/admin/**` 需要设置 `IAM_ISSUER`，请求携带 `iam-admin-web` 的 Bearer AT。过滤器验证 RS256 签名与单元素数组 `aud=["IAM_ADMIN"]`，再从 PostgreSQL 核对会话归属、有效期、账号版本、保护记录与实时角色。租户管理会话还核对租户与成员状态、版本和路径租户。轮换集成测试用隔离数据库的真实签名密钥和测试会话签发管理令牌。
 
-- 租户管理会话仅可访问当前租户的成员接口。列表包含已移除的关系，手机号仅返回脱敏值。恢复关系不返回密码。
+- 租户管理会话仅可访问当前租户的成员接口。列表包含已移除的关系，手机号仅返回脱敏值。重入只新建普通关系，不返回密码。
 - 平台管理员与超级管理员可管理租户、账号、产品、订阅和客户端，查询审计与签名密钥元数据，执行 Guard 和 Outbox 运维操作。应用不提供平台角色授撤，成员编辑仅允许称呼和启停，审计员仅可查询审计。
 - 平台管理员和超级管理员通过 `POST /api/admin/keys/rotate` 在线轮换，返回新 ACTIVE 元数据，独立审计动作是 `KEY_ROTATE`。基于同一旧钥的并发切换只有一次成功，冲突返回 409。旧钥在切换后 30 分钟内只验签，到期立即排除，下次定时刷新写入 RETIRED 和退役时间。可用 `GET /api/admin/keys` 核对状态。接口字段见 [OpenAPI](../docs/openapi-v1.yaml)。
 
@@ -238,7 +238,7 @@ V8 完成后，运行时从 `iam_client_metadata` 读取 AppID、AppSecret 密�
 
 `SmsVerificationService.send` 发码，`SmsPhoneVerifyProvider` 通过 `SMS_CODE` 核验并返回标准化手机号。调用方先校验 Portal 流程，再以服务端预会话或本人会话摘要构造 `SmsContext`。LOGIN 仅限业务入口，SET_PASSWORD 从本人账号取号，RESET_PASSWORD 用于普通员工找回。ACCEPT_INVITATION 从有效邀请取号并绑定内部邀请 UUID。服务本身不查账号、不建号、不写成员或 SSO。邀请发码和确认共用独立邀请预会话。
 
-仅显式激活的 Spring profiles 全部属于 `local`、`dev`、`test` 时才注册模拟网关。默认、生产或混入其他 profile 的环境均不启用。生产部署不得设置为纯开发或测试环境。没有网关时，发码和验码均返回 AUTH_STATE_UNAVAILABLE，密码登录独立可用。联调时在同一进程内调用 `MockSmsGateway.take(标准化手机号, 用途)` 读取最后一条模拟短信，仅读一次。到期后不可读，每 30 秒清理，最多保留总量小时上限条。无明文日志、取码 HTTP 接口或固定万能码。
+模拟联调和依赖模拟收件箱的自动化测试使用 `dev`（可与 `local` 同用）。单独使用 `local` 时，未开启阿里云短信才注册模拟网关。没有网关时，发码和验码均返回 AUTH_STATE_UNAVAILABLE，密码登录独立可用。联调时在同一进程内调用 `MockSmsGateway.take(标准化手机号, 用途)` 读取最后一条模拟短信，仅读一次。到期后不可读，每 30 秒清理，最多保留总量小时上限条。无明文日志、取码 HTTP 接口或固定万能码。
 
 | 配置项 | 初值 | 作用 |
 | --- | ---: | --- |
@@ -272,7 +272,7 @@ V8 完成后，运行时从 `iam_client_metadata` 读取 AppID、AppSecret 密�
 | `SIGN_NAME` | 已审核的签名原文，不加方括号 |
 | `TEMPLATE_CODE` | 已审核模板的 `SMS_` 加数字编号，模板仅含 `${code}` |
 
-真实网关不在 local、dev 或 test 下加载。生产混入这些 profile 时两个网关都不加载。关闭开关或缺少完整配置时保留密码登录。变更配置后重启服务。不要启用 SDK 请求跟踪或记录出站请求 URL。
+单独使用 `local`、`test` 或生产环境时，显式开启并配齐阿里云参数后会发送真实短信。开启后配置不全不会回退模拟。`test` 关闭开关时短信不可用。除 `local,dev` 外，混用 local、dev 或 test 与其他环境时两个网关都不加载。关闭开关或缺少完整配置时保留密码登录。变更配置后重启服务。不要启用 SDK 请求跟踪或记录出站请求 URL。
 
 短信客户端使用阿里云 SDK 的请求与响应模型和 ACS3 签名工具，独立配置 OkHttp 连接 2 秒、读取 3 秒、调用 5 秒超时。禁止重定向和自动重发，包括上游返回 HTTP 503 且 `Retry-After: 0` 的情况。仅 HTTP 200 且 `Code=OK` 允许激活验证码。上游流控、超时、异常及不完整回包均走原有 503，IAM 本地限额仍返回 429。不要依赖上游异常原文进行日志或审计。
 
@@ -314,9 +314,9 @@ mvn -Pintegration -Dtest=AliyunSmsGatewayTest,MockSmsGatewayTest \
 
 平台管理员通过 TenantService.rename 更正名称，编码和版本保持不变。setStatus 在启停变化时递增租户版本。启停和成员资格变更通过 AuthStateService 发布，返回 COMMITTED_PENDING_PUBLICATION 时业务已提交，等待 Outbox 补偿，不能重做变更。
 
-[MemberService](src/main/java/com/iam/tenant/MemberService.java) 的 Actor 只能来自已校验的租户管理会话，路径租户单独传入。直接创建普通成员的 POST 已下线。邀请流程在核验手机号后使用 AccountService.personalForMembership，与成员同事务创建无密码个人账号或复用原账号。已移除关系只能重新邀请并确认后按 MEMBER 恢复，旧关系恢复递增版本。见[智能填报联调](../docs/store-copilot-integration.md)。
+[MemberService](src/main/java/com/iam/tenant/MemberService.java) 的 Actor 只能来自已校验的租户管理会话，路径租户单独传入。直接创建普通成员的 POST 已下线。邀请流程在核验手机号后使用 AccountService.personalForMembership，与成员同事务创建无密码个人账号或复用原账号。已移除关系永久只读，重新接受新邀请将另建版本为 1 的 MEMBER，保留旧邀请关联。见[智能填报联调](../docs/store-copilot-integration.md)。
 
-update 用 Patch.namePresent 区分省略称呼和显式清除。单改称呼不撤权，启停或 remove 软删除仅递增目标租户下的成员版本。每个租户只有建租时创建的一名专用管理员。成员接口不能提升个人账号，个人账号的历史角色也不生效。成员和全局账号操作在租户锁内保护唯一管理员，禁止停用或移除。
+update 用 Patch.namePresent 区分省略称呼和显式清除。单改称呼不撤权，启停或移除只在状态变化时递增当前关系版本，禁用与移除同事务撤销该关系下的活动会话及 RT。恢复后需重新登录。每个租户只有建租时创建的一名专用管理员。成员接口不能提升个人账号，个人账号的历史角色也不生效。成员和全局账号操作在租户锁内保护唯一管理员，禁止停用或移除。
 
 ## 刷新会话归档
 
@@ -378,7 +378,7 @@ iam:
 
 `RefreshTokenStore.create` 接收服务端已认证上下文，按状态键排序加锁，在同一事务内保存初始版本、签发 AT、仅持久化 256 位 RT 的 SHA-256 小写十六进制摘要并登记会话 Outbox。授权回调在该事务内执行，只接收 AT。提交后按 sid 发布。空闲期 `iam.refresh.idle-ttl` 默认为 7d，绝对期限 `iam.refresh.absolute-ttl` 默认为 30d，均须为正整数秒的时长。空闲截止不超过绝对截止。
 
-Web 的 `RefreshTokenRotationAuthenticationProvider` 接收 SAS 已通过 Basic 认证的请求。小程序通过 `POST /api/auth/refresh` 提交 `client_id`、`refresh_token`，校验小程序登记后调用 `RefreshTokenStore.refreshMini`。二者先核对归属，已消费凭证独立提交整条 sid 撤销并同步尝试发布，再报告重放。Web 将稳定业务码放入 OAuth2Error 的 description 供兑换端点映射到 code。正常轮换不更新版本、偏好和绝对截止。空闲截止只延后，不因实例间配置不同而提前，也不超过原绝对截止。刷新请求在确认凭证归属前被拒绝时，审计只记录固定目标和错误码，不记录凭证及请求参数。小程序刷新成功沿用原租户，`tenant_fallback=false`。重放返回 HTTP 401 和 `REFRESH_REPLAY_DETECTED`。
+Web 的 `RefreshTokenRotationAuthenticationProvider` 接收 SAS 已通过 Basic 认证的请求。小程序通过 `POST /api/auth/refresh` 提交 `client_id`、`refresh_token`，校验小程序登记后调用 `RefreshTokenStore.refreshMini`。二者先核对归属，已消费凭证独立提交整条 sid 撤销并同步尝试发布，再报告重放。Web 将稳定业务码放入 OAuth2Error 的 description 供兑换端点映射到 code。正常轮换不更新版本、偏好和绝对截止。空闲截止只延后，不因实例间配置不同而提前，也不超过原绝对截止。刷新请求在确认凭证归属前被拒绝时，审计只记录固定目标和错误码，不记录凭证及请求参数。业务刷新成功沿用原租户、membership_id 和 membership_version，`tenant_fallback=false`。重放返回 HTTP 401 和 `REFRESH_REPLAY_DETECTED`。
 
 关联产品停用时，小程序提交未消费的 RT 返回 `403 ACCESS_DENIED`，保留未消费状态。归属匹配的已消费 RT 仍触发重放撤销。通过产品或订阅管理接口停用再恢复后，受影响的旧会话因订阅版本变化无法继续刷新。
 
@@ -470,15 +470,74 @@ Portal 从业务或管理授权跳转进入。Cookie 查询只接受仍有效且
 
 业务 Web 由 BFF 携当前 Bearer AT 调用 `POST /api/auth/switch-tenant`，请求体只含 `target_tenant_id`。账号、客户端、产品和授权范围均从已验证的业务会话取得。管理会话不能调用，Portal Cookie 不能代替 AT。
 
-IAM 对来源和目标按统一顺序加锁，复查来源会话及版本。目标按租户、成员和当前产品订阅重新授权，签发时读取目标版本。新 sid、RT 摘要、状态补偿记录和当前产品的最近租户偏好一起提交。绝对截止时间沿用来源会话，空闲截止时间受其限制。原会话保持独立刷新和退出能力。成功响应含新 AT、RT、有效秒数、Bearer 类型、目标租户及固定为 false 的 tenant_fallback。来源失效返回 401，目标失权返回 403，失败保留原偏好。
+IAM 对来源和目标按统一顺序加锁，复查来源会话及版本。目标按租户、成员和当前产品订阅重新授权，签发时读取目标版本。新 sid、RT 摘要、状态补偿记录和当前产品的最近租户偏好一起提交。绝对截止时间沿用来源会话，空闲截止时间受其限制。原会话保持独立刷新和退出能力。成功响应含新 AT、RT、有效秒数、Bearer 类型、目标租户、目标 membership_id、membership_version 及固定为 false 的 tenant_fallback。来源失效返回 401，目标失权返回 403，失败保留原偏好。
 
 ## 企业邀请与默认 Web 入口
 
-V10 为成员增加可空的本次邀请关联。先应用迁移，再开放邀请写入。生产各实例使用相同的外部 Spring 配置。以 FORM 为例，将两项替换为该产品的真实入口及已登记的 WEB 客户端标识。
+V10 为成员增加可空的本次邀请关联。V11 将所有历史单产品邀请迁至 iam_invitation_product，保留邀请 ID、凭证摘要和入企关联，未选产品的邀请不产生关联行，随后删除原单值列。升级前备份，停止旧实例，再执行迁移并同步发布服务、管理站和 Portal。不要让旧实例连接新表结构。创建请求接受 target_product_ids 数组，仍支持旧的单值字段，两者互斥。记录、预览及接受响应改为列表，旧页面须刷新。
+
+生产各实例使用相同的外部 Spring 配置。以 FORM 为例，将两项替换为该产品的真实入口及已登记的 WEB 客户端标识。
 
 ```properties
 iam.invitation.entries.FORM.url=https://form.example.com/start
 iam.invitation.entries.FORM.client-id=<已登记的业务客户端标识>
 ```
 
-入口须与一个回调同源，不含用户信息、查询串或片段，不能直接指向回调。无需为每个租户单独配置。入口缺失时仍可入企，响应为 UNAVAILABLE。Portal 路由为 /invite，管理端与 Portal 页面在专项阶段 6 交付。邀请链接由管理员手动分享。管理写入每位管理员每分钟 30 次，确认每分钟每个会话 20 次、每 IP 120 次。邀请预会话和产品接续各有效 5 分钟。接入细节见[定向邀请接续](../docs/iam-cross-language-integration-guide.md#定向邀请接续)。
+入口须与一个回调同源，不含用户信息、查询串或片段，不能直接指向回调。无需为每个租户单独配置。入口缺失时仍可入企，仅该产品标为 UNAVAILABLE。Portal 路由为 /invite，用户确认后从成功页逐项点击进入。邀请链接由管理员手动分享。管理写入每位管理员每分钟 30 次，确认每分钟每个会话 20 次、每 IP 120 次。邀请预会话和产品接续各有效 5 分钟。接入细节见[定向邀请接续](../docs/iam-cross-language-integration-guide.md#定向邀请接续)。
+
+## V12 至 V14 成员关系升级
+
+三个增量只能在共同维护窗口依次升级。基线 [iam-v1.sql](../docs/iam-v1.sql) 用于结构核对。真实升级使用 Flyway，禁止直接导入基线。
+
+**V12** 保留旧唯一性和两处外键。旧租户会话无法确定任期，全部撤销并登记清理，绝不能从当前成员或邀请反推历史。平台会话、SSO、已有归档、密码及微信绑定保留。偏好绑定原成员行，包含已移除行，仅用于排序。
+
+**V13** 验证原偏好三列映射，先建立并验证会话、偏好的三列外键，再移除两处旧外键及账号企业唯一约束。部分唯一索引只允许一条未移除关系。**V14** 验证平台会话不带关系，租户会话缺关系时只能已撤销。禁止旧进程继续写入、重用旧授权码或接续上下文。
+
+**调用方切换**　管理端 GET /members 获取关系、版本及候选标志。PATCH 和 DELETE 使用 /api/admin/tenants/{tenant_id}/memberships/{membership_id}?expected_version=版本。清理旧静态资源，旧页面须刷新后人工重试。业务 AT 在原 membership_version 基础上增加 membership_id，业务响应必含二者，管理响应保持原形状，租户管理 AT 保留原版本。更新 ACL，业务成员键为 `iam:membership:{A}:{T}:{M}`，回源增加 membershipId，见[固定样例](../deploy/clients/store-copilot/identity.example.json)。放行前须确认全部业务消费者同步，M2 联撤、按关系核验和接续依据齐备，并通过隔离联验。
+
+1. 在空库、与部署库同版本的隔离副本分别演练。先核对 PostgreSQL 16、迁移权限、Flyway V1 至 V11 成功历史（含 Java V8）及外部依赖。保存一致备份和对应密钥版本，在独立数据库完整恢复并核对下列结果，记录恢复时间、行数与迁移锁等待。恢复未经验证时禁止升级。
+2. 关闭签发、邀请和管理写入，排空旧请求、旧消费端、guard 和 Outbox，停旧节点后复查。残留保护先用旧版运维流程核实和恢复，禁止手删。发现孤儿、重复关系、租户专用管理员异常、约束漂移、未确认的外部依赖或未完成补偿时停止。
+3. 只用 Flyway 升级。核对前后业务行数、旧 RT 全家族撤销、平台会话和 SSO 未变、偏好指向原行、旧归档关系为空。每个旧租户 sid 的 Outbox 任务原子删除状态键和读标记，Redis 出错保留重试，完成前跳过归档。复核清除、归档和重新登录后才能按完整切换计划放行。
+4. 开放写入前失败时隔离新版，恢复一致备份，重新失效受影响凭证和缓存。多任期写入后只向前修复或使用兼容构建，禁止压平历史。
+
+在演练库执行以下只读预检，保存脱敏结果。成员原唯一约束为 iam_account_tenant_account_id_tenant_id_key，引用它的外键来自 iam_recent_tenant 和 iam_refresh_session。
+
+```sql
+SELECT version, type, success FROM flyway_schema_history ORDER BY installed_rank;
+SELECT conrelid::regclass, conname, pg_get_constraintdef(oid) FROM pg_constraint
+WHERE conrelid='iam_account_tenant'::regclass OR confrelid='iam_account_tenant'::regclass;
+SELECT tablename,indexdef FROM pg_indexes WHERE schemaname=current_schema()
+  AND tablename IN ('iam_account_tenant','iam_recent_tenant','iam_refresh_session');
+SELECT DISTINCT view_schema,view_name FROM information_schema.view_table_usage
+WHERE table_schema=current_schema() AND table_name IN ('iam_account_tenant','iam_recent_tenant',
+  'iam_refresh_session','iam_refresh_session_archive','iam_audit_log');
+SELECT tenant_id,status,count(*),count(DISTINCT account_id) FROM iam_account_tenant GROUP BY 1,2;
+SELECT tenant_id,status,count(*) FROM iam_tenant_invitation GROUP BY 1,2;
+SELECT tenant_id,status,count(*) FROM iam_tenant_subscription GROUP BY 1,2;
+SELECT tenant_id,status,count(*),count(*) FILTER (WHERE idle_expires_at>now())
+FROM iam_refresh_session GROUP BY 1,2;
+SELECT tenant_id,count(*) FROM iam_recent_tenant GROUP BY 1;
+SELECT (SELECT count(*) FROM iam_auth_state_guard), (SELECT count(*) FROM iam_auth_state_outbox);
+SELECT t.tenant_id FROM iam_tenant t LEFT JOIN iam_account_tenant m USING(tenant_id)
+LEFT JOIN iam_account a USING(account_id) GROUP BY t.tenant_id
+HAVING count(*) FILTER (WHERE a.account_type='TENANT_ADMIN' AND m.iam_role='TENANT_ADMIN'
+                        AND m.status='ACTIVE' AND a.status='ACTIVE')<>1;
+SELECT account_id,tenant_id FROM iam_account_tenant GROUP BY 1,2 HAVING count(*)>1;
+SELECT count(*) FROM iam_recent_tenant LEFT JOIN iam_account_tenant m USING(account_id,tenant_id)
+WHERE m.id IS NULL;
+```
+
+升级后复查以下结果。第一项应有三条已验证约束，后两项均为零。再按旧租户 sid 清单比对 RT 家族、缓存清除及 Outbox 消退，验证旧关系写入 409 和重新登录后新关系键生效。
+
+```sql
+SELECT conname, convalidated FROM pg_constraint
+WHERE connamespace=current_schema()::regnamespace
+  AND conname IN ('recent_membership_fk','refresh_membership_fk','refresh_session_membership_scope');
+SELECT count(*) FROM iam_refresh_session
+WHERE (tenant_id IS NULL AND membership_id IS NOT NULL)
+   OR (tenant_id IS NOT NULL AND membership_id IS NULL AND status<>'REVOKED');
+SELECT count(*) FROM (
+    SELECT account_id,tenant_id FROM iam_account_tenant WHERE status<>'REMOVED'
+    GROUP BY account_id,tenant_id HAVING count(*)>1
+) duplicate_current;
+```

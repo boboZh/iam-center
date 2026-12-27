@@ -148,11 +148,11 @@ final class BffSessions {
         var claims = session.claims();
         // 与管理 API 一致，临时保护只拒绝本次读取。保护、会话和角色必须使用同一快照。
         if (Boolean.TRUE.equals(jdbc.queryForObject("""
-                SELECT EXISTS (SELECT FROM iam_auth_state_guard WHERE state_key IN (
-                    'iam:account:ver:' || ?::text,
-                    'iam:tenant:' || ?::text,
-                    'iam:membership:' || ?::text || ':' || ?::text))
-                """, Boolean.class, claims.actor(), claims.tenant(), claims.actor(), claims.tenant()))) {
+                SELECT EXISTS (SELECT FROM iam_refresh_session s JOIN iam_auth_state_guard g
+                    ON g.state_key IN ('iam:account:ver:' || s.account_id, 'iam:tenant:' || s.tenant_id,
+                        'iam:membership:' || s.account_id || ':' || s.tenant_id || ':' || s.membership_id)
+                    WHERE s.session_id=? AND s.account_id=? AND s.tenant_id IS NOT DISTINCT FROM ?)
+                """, Boolean.class, claims.sid(), claims.actor(), claims.tenant()))) {
             throw BffTransport.unavailable();
         }
         authority.requireCurrentSession(claims);

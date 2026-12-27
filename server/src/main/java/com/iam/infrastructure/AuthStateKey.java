@@ -4,6 +4,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.UUID;
 import java.util.stream.Collectors;
 
 import org.springframework.dao.EmptyResultDataAccessException;
@@ -18,9 +19,13 @@ public record AuthStateKey(String value) {
     public AuthStateKey {
         Assert.isTrue(value != null && (value.matches("iam:account:ver:" + ID)
                 || value.matches("iam:tenant:" + ID)
-                || value.matches("iam:membership:" + ID + ":" + ID)
+                || value.matches("iam:membership:" + ID + ":" + ID + ":" + ID)
                 || value.matches("iam:entitlement:" + ID + ":[A-Z][A-Z0-9_]{0,31}")
                     && !value.endsWith(":IAM_ADMIN")), "Invalid guarded state key");
+    }
+
+    public static AuthStateKey membership(UUID account, UUID tenant, UUID membership) {
+        return new AuthStateKey("iam:membership:" + account + ":" + tenant + ":" + membership);
     }
 
     public String readSnapshot(JdbcTemplate jdbc) {
@@ -66,10 +71,11 @@ public record AuthStateKey(String value) {
                     JOIN iam_tenant ON tenant_id = split_part(k.name, ':', 3)::uuid
                     """;
             case "membership" -> """
-                    SELECT k.name, json_build_object('status', status, 'version', membership_version)::text
+                    SELECT k.name, json_build_object('status', status, 'version', membership_version, 'membershipId', id)::text
                     FROM unnest(?::text[]) AS k(name)
                     JOIN iam_account_tenant ON account_id = split_part(k.name, ':', 3)::uuid
                         AND tenant_id = split_part(k.name, ':', 4)::uuid
+                        AND id = split_part(k.name, ':', 5)::uuid
                     """;
             // 读方按 [startsAt, expiresAt) 判定生效时间，跨越边界无需重新发布。
             case "entitlement" -> """

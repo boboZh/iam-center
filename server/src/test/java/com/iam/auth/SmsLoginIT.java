@@ -10,7 +10,7 @@ import org.springframework.test.context.ActiveProfiles;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
-@ActiveProfiles("test")
+@ActiveProfiles("dev")
 class SmsLoginIT extends WebAuthFixture {
     static final String SEND = "/api/auth/sms/send";
     static final String LOGIN = "/api/auth/login/sms";

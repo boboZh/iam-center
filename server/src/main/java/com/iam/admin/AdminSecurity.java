@@ -45,7 +45,8 @@ public class AdminSecurity {
             @Qualifier("handlerExceptionResolver") HandlerExceptionResolver errors) throws Exception {
         var outboxRoute = new MvcRequestMatcher(mappings, "/api/admin/auth-state/outbox/**");
         var guardRoute = new MvcRequestMatcher(mappings, "/api/admin/auth-state/guards/**");
-        var members = new MvcRequestMatcher(mappings, "/api/admin/tenants/{tenant}/members/**");
+        var members = new MvcRequestMatcher(mappings, "/api/admin/tenants/{tenant}/members");
+        var memberships = new MvcRequestMatcher(mappings, "/api/admin/tenants/{tenant}/memberships/**");
         var invitations = new MvcRequestMatcher(mappings, "/api/admin/tenants/{tenant}/invitations/**");
         var logs = new MvcRequestMatcher(mappings, "/api/admin/audit-logs");
         var auditRoute = new AdminAuditRoute(mappings);
@@ -66,6 +67,7 @@ public class AdminSecurity {
                             try {
                                 session = access.verifyToken(request.getHeader("Authorization"));
                                 var memberRoute = members.matcher(request);
+                                if (!memberRoute.isMatch()) memberRoute = memberships.matcher(request);
                                 if (!memberRoute.isMatch()) memberRoute = invitations.matcher(request);
                                 Scope scope = Scope.PLATFORM;
                                 if (memberRoute.isMatch()) {

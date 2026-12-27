@@ -117,7 +117,7 @@ class AliyunSmsIT extends WebAuthFixture {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"timeout", "isv.BUSINESS_LIMIT_CONTROL", "isv.SMS_TEMPLATE_ILLEGAL", "empty", "http"})
+    @ValueSource(strings = {"timeout", "unknown", "isv.SMS_SIGNATURE_ILLEGAL", "isv.BUSINESS_LIMIT_CONTROL", "isv.SMS_TEMPLATE_ILLEGAL", "empty", "http"})
     void failedSendNeverActivatesCodeOrBlocksPassword(String failure, CapturedOutput logs) throws Exception {
         tenant("MEMBER", 0);
         String start = flows.start(parameters("business")).cookie();
@@ -130,7 +130,7 @@ class AliyunSmsIT extends WebAuthFixture {
             if (failure.equals("empty")) return new SendSmsResponse().setStatusCode(200);
             boolean httpError = failure.equals("http");
             return new SendSmsResponse().setStatusCode(httpError ? 500 : 200).setBody(
-                    new SendSmsResponseBody().setCode(httpError ? "OK" : failure).setMessage(sensitive));
+                    new SendSmsResponseBody().setCode(failure.equals("unknown") ? sensitive : httpError ? "OK" : failure).setMessage(sensitive));
         });
         var input = Map.of("purpose", "LOGIN", "phone", phone);
         var response = post(SEND, start, input);
@@ -142,6 +142,16 @@ class AliyunSmsIT extends WebAuthFixture {
                 .statusCode()).isEqualTo(401);
         assertThat(post("/api/auth/login", start, Map.of("identifier", phone, "password", password))
                 .statusCode()).isEqualTo(200);
-        assertThat(logs.getAll()).doesNotContain(phone, "upstream-private", "TemplateParam");
+        String reason = switch (failure) {
+            case "timeout" -> "timeout_or_interrupt";
+            case "empty" -> "missing_body";
+            case "http" -> "http_error";
+            case "isv.SMS_SIGNATURE_ILLEGAL" -> "signature_rejected";
+            case "isv.BUSINESS_LIMIT_CONTROL" -> "rate_limited";
+            case "isv.SMS_TEMPLATE_ILLEGAL" -> "template_rejected";
+            default -> "provider_rejected";
+        };
+        assertThat(logs.getAll()).contains("reason=" + reason, "stage=gateway_send")
+                .doesNotContain(phone, "upstream-private", "TemplateParam");
     }
 }

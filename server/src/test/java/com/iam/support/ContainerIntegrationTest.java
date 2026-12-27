@@ -25,7 +25,7 @@ public abstract class ContainerIntegrationTest {
     protected static final String IAM_JWK_KEK = randomCredential();
 
     @Container
-    private static final PostgreSQLContainer<?> postgres = new PostgreSQLContainer<>("postgres:16");
+    protected static final PostgreSQLContainer<?> postgres = new PostgreSQLContainer<>("postgres:16");
 
     @Container
     private static final GenericContainer<?> redis = new GenericContainer<>("redis:7").withExposedPorts(6379);

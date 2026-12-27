@@ -136,7 +136,7 @@ paths:
       description: |
         授权码兑换必须返回 id_token，BFF 校验签名及本次登录的 nonce。刷新可省略 id_token，须核对原会话和全部适用版本，拒绝过期或失效的会话。
         业务端兑换和刷新均复核客户端归属、产品启用状态及有效订阅。产品停用期间仍检测归属匹配的已消费 RT 重放并撤销该会话。
-        业务结果必须含 tenant_id 和 tenant_fallback，刷新时后者固定为 false。平台管理不含租户字段，租户管理只带 tenant_id。
+        业务结果必须含 tenant_id、membership_id、membership_version 和 tenant_fallback，刷新时后者固定为 false。平台管理不含租户字段，租户管理只带 tenant_id。
         重放已消费 RT 返回 400 invalid_grant 和 REFRESH_REPLAY_DETECTED，401 仅用于客户端认证失败。
       security:
       - Client: []
@@ -2039,7 +2039,7 @@ paths:
                   items:
                     type: array
                     items:
-                      $ref: '#/components/schemas/Membership'
+                      $ref: '#/components/schemas/AdminMembership'
                   page:
                     type: integer
                     minimum: 1
@@ -2072,6 +2072,7 @@ paths:
           type: string
           minLength: 1
           format: uuid
+          pattern: '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
       - name: page
         in: query
         required: false
@@ -2097,8 +2098,8 @@ paths:
           description: 本租户成员检索关键词。
       tags:
       - 租户成员管理
-      description: IAM_ADMIN，当前租户有效管理员，路径租户须与令牌一致。
-  /api/admin/tenants/{tenant_id}/members/{account_id}:
+      description: IAM_ADMIN，当前租户有效管理员，路径租户须与令牌一致。按 joined_at 降序、membership_id 升序分页，历史只读。
+  /api/admin/tenants/{tenant_id}/memberships/{membership_id}:
     patch:
       operationId: updateMember
       summary: 本租户更名或启停，至少一项，禁止写入 iam_role
@@ -2129,13 +2130,23 @@ paths:
           type: string
           minLength: 1
           format: uuid
-      - name: account_id
+          pattern: '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+      - name: expected_version
+        in: query
+        required: true
+        description: 该次入企的成员版本。版本过期或已移除返回 409，不会更新同账号的后续关系。
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 9007199254740991
+      - name: membership_id
         in: path
         required: true
         schema:
           type: string
           minLength: 1
           format: uuid
+          pattern: '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
       requestBody:
         required: true
         content:
@@ -2162,7 +2173,7 @@ paths:
       description: IAM_ADMIN，路径租户须与唯一专用管理员的令牌租户一致。禁止提升个人账号。提交 iam_role 返回 400 INVALID_REQUEST，停用唯一管理员的成员关系返回 409 RESOURCE_CONFLICT。
     delete:
       operationId: removeMember
-      summary: 本租户软删除
+      summary: 移除本次入企关系，保留历史并撤销该关系下的会话和刷新凭证
       security:
       - AT: []
       responses:
@@ -2190,13 +2201,23 @@ paths:
           type: string
           minLength: 1
           format: uuid
-      - name: account_id
+          pattern: '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+      - name: expected_version
+        in: query
+        required: true
+        description: 该次入企的成员版本。版本过期或已移除返回 409，不会更新同账号的后续关系。
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 9007199254740991
+      - name: membership_id
         in: path
         required: true
         schema:
           type: string
           minLength: 1
           format: uuid
+          pattern: '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
       tags:
       - 租户成员管理
       description: IAM_ADMIN，路径租户须与唯一专用管理员的令牌租户一致。移除该管理员返回 409 RESOURCE_CONFLICT。
@@ -2640,7 +2661,7 @@ paths:
   /internal/iam/auth-state:
     post:
       operationId: authState
-      summary: 校验服务产品及 sid 归属，返回同一快照的五项状态
+      summary: 校验服务产品及会话的账号、企业、关系归属，返回同一快照的五项状态
       security:
       - Service: []
       responses:
@@ -2660,6 +2681,7 @@ paths:
                 membership:
                   status: ACTIVE
                   version: 4
+                  membershipId: 44444444-4444-4444-8444-444444444444
                 entitlement:
                   status: ACTIVE
                   version: 7
@@ -2667,6 +2689,7 @@ paths:
                   expiresAt: null
                 session:
                   status: ACTIVE
+                  membershipId: 44444444-4444-4444-8444-444444444444
                   idleExpiresAt: 1800604800
                   absoluteExpiresAt: 1802592000
         '400':
@@ -2691,6 +2714,7 @@ paths:
               required:
               - accountId
               - tenantId
+              - membershipId
               - productCode
               - sid
               properties:
@@ -2698,10 +2722,14 @@ paths:
                   type: string
                   minLength: 1
                   format: uuid
+                  pattern: '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
                 tenantId:
                   type: string
                   minLength: 1
                   format: uuid
+                  pattern: '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+                membershipId:
+                  $ref: '#/components/schemas/MembershipId'
                 productCode:
                   type: string
                   minLength: 1
@@ -2712,9 +2740,11 @@ paths:
                   type: string
                   minLength: 1
                   format: uuid
+                  pattern: '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
             example:
               accountId: 11111111-1111-4111-8111-111111111111
               tenantId: 22222222-2222-4222-8222-222222222222
+              membershipId: 44444444-4444-4444-8444-444444444444
               productCode: FORM
               sid: 33333333-3333-4333-8333-333333333333
       tags:
@@ -2804,7 +2834,7 @@ paths:
     post:
       operationId: batchMembers
       summary: 同租户历史回填，含停用与软删除，忽略非本租户 ID
-      description: 仅用于展示。member_status 表示租户成员关系，账号全局停用时仍可能是 ACTIVE，不能作为新增或恢复业务授权的依据。
+      description: 仅用于展示。每账号优先未移除行，否则按移除时间、加入时间、关系 ID 降序取首行。member_status 表示租户成员关系，账号全局停用时仍可能是 ACTIVE，不能作为新增或恢复业务授权的依据。
       security:
       - Service: []
       responses:
@@ -3054,7 +3084,7 @@ paths:
     post:
       operationId: createInvitation
       summary: 创建七天有效的定向邀请
-      description: 仅当前租户专用管理员，路径与 IAM_ADMIN 会话租户一致。邀请仅用于加入普通成员，不可指定管理角色。目标产品须有效订阅。同手机号已有有效邀请或已是成员返回 409。手动复制，不发通知。
+      description: 仅当前租户专用管理员，路径与 IAM_ADMIN 会话租户一致。邀请仅用于加入普通成员，不可指定管理角色。可多选，所有产品均须启用且订阅有效。未选仅入企。同手机号已有有效邀请或已是成员返回 409。手动复制，不发通知。
       tags:
       - 租户成员管理
       security:
@@ -3081,9 +3111,15 @@ paths:
                 member_name:
                   type: string
                   pattern: \S
+                target_product_ids:
+                  $ref: '#/components/schemas/InvitationProductIds'
                 target_product_id:
+                  description: 兼容旧版单选，与 target_product_ids 互斥。
+                  deprecated: true
                   type: string
                   format: uuid
+              not:
+                required: [target_product_id, target_product_ids]
       responses:
         '200':
           description: 成功，no-store
@@ -3297,8 +3333,17 @@ paths:
                 required:
                 - tenant_name
                 - phone_masked
-                - product_name
+                - identity_status
+                - products
                 - expires_at
+                if:
+                  properties:
+                    identity_status: {const: MISMATCH}
+                then:
+                  required: [current_phone_masked]
+                else:
+                  not:
+                    required: [current_phone_masked]
                 properties:
                   tenant_name:
                     type: string
@@ -3306,11 +3351,25 @@ paths:
                   phone_masked:
                     type: string
                     pattern: ^[0-9]{3}\*{4}[0-9]{4}$
-                  product_name:
-                    anyOf:
-                    - type: string
-                      minLength: 1
-                    - type: 'null'
+                  identity_status:
+                    type: string
+                    enum: [ANONYMOUS, MATCH, MISMATCH, NO_PHONE, MEMBER_DISABLED]
+                    description: 服务端比对当前身份和受邀完整手机号。未登录需短信核验，无手机号或号码不一致需退出重验，匹配但成员已停用需联系管理员。确认时重新校验。
+                  current_phone_masked:
+                    type: string
+                    pattern: ^[0-9]{3}\*{4}[0-9]{4}$
+                    description: 仅号码不一致时返回当前浏览器已登录账号的脱敏手机号。
+                  products:
+                    type: array
+                    description: 按邀请顺序预览入口状态，确认前不签发接续凭证。
+                    items:
+                      type: object
+                      additionalProperties: false
+                      required: [product_name, product_code, available]
+                      properties:
+                        product_name: {type: string, minLength: 1}
+                        product_code: {type: string, minLength: 1}
+                        available: {type: boolean}
                   expires_at:
                     type: integer
                     minimum: 0
@@ -3329,7 +3388,7 @@ paths:
     post:
       operationId: acceptInvitation
       summary: 本人确认加入企业
-      description: 匹配的已登录个人身份免码，否则匿名预会话须核验本邀请验证码。已登录不匹配须切换身份。禁用返回 403，重复接受返回 409。仅创建或恢复 MEMBER 关系，不授予租户管理权限。仅一次成功，指定产品自动取得基础访问资格，由产品幂等落实。产品或订阅不可用返回 PRODUCT_NOT_SUBSCRIBED，无法接续返回 ACCESS_DENIED。保留成员，禁止回退其他租户。
+      description: 匹配的已登录个人身份免码，否则匿名预会话须核验本邀请验证码。已登录不匹配须切换身份。禁用返回 403，重复接受返回 409。仅新建 MEMBER 关系，重新加入会产生新的关系 ID，原记录永久保留，不授予租户管理权限。仅一次成功，所选产品各自幂等落实基础访问资格。确认后展示列表，点击才进入。每项独立绑定本次租户、产品、邀请和入企关系。产品或订阅不可用返回 PRODUCT_NOT_SUBSCRIBED，无法接续返回 ACCESS_DENIED。保留成员，禁止回退其他租户。
       tags:
       - 认证与会话
       security:
@@ -3358,69 +3417,57 @@ paths:
           content:
             application/json:
               schema:
-                oneOf:
-                - type: object
-                  additionalProperties: false
-                  required:
-                  - tenant_id
-                  - next
-                  properties:
-                    tenant_id:
-                      type: string
-                      format: uuid
-                    next:
-                      type: string
-                      enum:
-                      - JOINED
-                - type: object
-                  additionalProperties: false
-                  required:
-                  - tenant_id
-                  - next
-                  - target_product_id
-                  - entry_url
-                  - invitation_context
-                  properties:
-                    entry_url:
-                      type: string
-                      format: uri
-                      pattern: '^https://[^?#@]+$'
-                    invitation_context:
-                      type: string
-                      pattern: '^[A-Za-z0-9_-]{43}$'
-                    tenant_id:
-                      type: string
-                      format: uuid
-                    next:
-                      type: string
-                      enum:
-                      - OPEN_PRODUCT
-                    target_product_id:
-                      type: string
-                      format: uuid
-                - type: object
-                  additionalProperties: false
-                  required:
-                  - tenant_id
-                  - next
-                  - target_product_id
-                  - reason
-                  properties:
-                    tenant_id:
-                      type: string
-                      format: uuid
-                    next:
-                      type: string
-                      enum:
-                      - UNAVAILABLE
-                    target_product_id:
-                      type: string
-                      format: uuid
-                    reason:
-                      type: string
-                      enum:
-                      - PRODUCT_NOT_SUBSCRIBED
-                      - ACCESS_DENIED
+                type: object
+                additionalProperties: false
+                required: [tenant_id, next, products]
+                properties:
+                  tenant_id:
+                    type: string
+                    format: uuid
+                  next:
+                    const: JOINED
+                  products:
+                    type: array
+                    description: 未指定产品时为空。每项独立返回一次性入口或不可用原因。
+                    items:
+                      oneOf:
+                      - type: object
+                        additionalProperties: false
+                        required: [product_code, product_name, next, entry_url, invitation_context]
+                        properties:
+                          product_code: {type: string, minLength: 1}
+                          product_name: {type: string, minLength: 1}
+                          next: {const: OPEN_PRODUCT}
+                          entry_url:
+                            type: string
+                            format: uri
+                            pattern: '^https://[^?#@]+$'
+                          invitation_context:
+                            type: string
+                            pattern: '^[A-Za-z0-9_-]{43}$'
+                      - type: object
+                        additionalProperties: false
+                        required: [product_code, product_name, next, reason]
+                        properties:
+                          product_code: {type: string, minLength: 1}
+                          product_name: {type: string, minLength: 1}
+                          next: {const: UNAVAILABLE}
+                          reason:
+                            type: string
+                            enum: [PRODUCT_NOT_SUBSCRIBED, ACCESS_DENIED]
+              example:
+                tenant_id: 550e8400-e29b-41d4-a716-446655440000
+                next: JOINED
+                products:
+                - product_code: FORM
+                  product_name: 智能填报
+                  next: OPEN_PRODUCT
+                  entry_url: https://form.example.com/
+                  invitation_context: 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA'
+                - product_code: POS
+                  product_name: 收银
+                  next: UNAVAILABLE
+                  reason: PRODUCT_NOT_SUBSCRIBED
         '400':
           $ref: '#/components/responses/Error400'
         '401':
@@ -3437,7 +3484,7 @@ paths:
     get:
       operationId: invitationGrant
       summary: 查询当前入企对调用产品的基础访问授权依据
-      description: 产品证书及来源白名单。校验订阅和有效成员，按邀请 ID 在产品侧幂等落实。无匹配记录返回对象且 invitation_id 为 null，不能据此判断成员有效性。禁止缓存。
+      description: 产品证书及来源白名单。校验订阅和有效成员，仅本次入企所选各产品可分别取得相同的邀请 ID。按产品和邀请 ID 幂等落实，不覆盖后续撤权。无匹配记录返回对象且 invitation_id 为 null，不能据此判断成员有效性。禁止缓存。
       security:
       - Service: []
       parameters:
@@ -3585,6 +3632,9 @@ components:
       minLength: 1
       writeOnly: true
     InvitationRecord:
+      description: |
+        每次入企对应一条邀请和零到多个产品。目标列表保留创建时的选择。
+        成员加入后，由各产品独立管理实际权限，邀请记录不随权限变化。
       type: object
       additionalProperties: false
       required:
@@ -3592,7 +3642,7 @@ components:
       - tenant_id
       - phone_masked
       - member_name
-      - target_product_id
+      - target_product_ids
       - inviter_account_id
       - status
       - created_at
@@ -3614,11 +3664,8 @@ components:
           - type: string
             minLength: 1
           - type: 'null'
-        target_product_id:
-          anyOf:
-          - type: string
-            format: uuid
-          - type: 'null'
+        target_product_ids:
+          $ref: '#/components/schemas/InvitationProductIds'
         inviter_account_id:
           type: string
           format: uuid
@@ -3973,16 +4020,16 @@ components:
       - $ref: '#/components/schemas/PlatformAdminTokens'
       - $ref: '#/components/schemas/TenantAdminTokens'
     BusinessWebTokens:
-      description: 业务 Web 必须返回实际进入的租户及是否自动回退。
+      description: 业务 Web 必须返回实际进入的租户、入企关系 ID、关系版本及是否自动回退。
       allOf:
       - $ref: '#/components/schemas/WebTokenFields'
       - type: object
-        required: [tenant_id, tenant_fallback]
+        required: [tenant_id, tenant_fallback, membership_id, membership_version]
         properties:
           scope:
             const: openid
     PlatformAdminTokens:
-      description: 平台管理不绑定租户，禁止返回两个租户字段。
+      description: 平台管理不返回租户、关系或回退字段。
       allOf:
       - $ref: '#/components/schemas/WebTokenFields'
       - type: object
@@ -3993,8 +4040,10 @@ components:
           anyOf:
           - required: [tenant_id]
           - required: [tenant_fallback]
+          - required: [membership_id]
+          - required: [membership_version]
     TenantAdminTokens:
-      description: 租户管理必须返回已确认的租户，禁止返回业务回退标志。
+      description: 租户管理必须返回已确认的租户，禁止返回业务回退标志或关系字段。
       allOf:
       - $ref: '#/components/schemas/WebTokenFields'
       - type: object
@@ -4003,7 +4052,10 @@ components:
           scope:
             enum: [openid tenant, tenant openid]
         not:
-          required: [tenant_fallback]
+          anyOf:
+          - required: [tenant_fallback]
+          - required: [membership_id]
+          - required: [membership_version]
     WebTokenFields:
       description: Web 兑换和刷新的字段定义。校验完整响应还须使用对应的请求类型和入口 Schema。
       type: object
@@ -4034,9 +4086,15 @@ components:
           type: string
           minLength: 1
           format: uuid
+        membership_id:
+          $ref: '#/components/schemas/MembershipId'
+        membership_version:
+          type: integer
+          minimum: 1
+          maximum: 9007199254740991
         tenant_fallback:
           type: boolean
-          description: 业务 Web 必填。仅兑换时因历史租户失效而自动改选才为 true，刷新固定为 false。
+          description: 业务 Web 必填。仅兑换时因上次入企关系失效而自动回退才为 true，刷新固定为 false。
         id_token:
           type: string
           minLength: 1
@@ -4055,6 +4113,8 @@ components:
       - token_type
       - tenant_id
       - tenant_fallback
+      - membership_id
+      - membership_version
       properties:
         access_token:
           type: string
@@ -4076,6 +4136,12 @@ components:
           type: string
           minLength: 1
           format: uuid
+        membership_id:
+          $ref: '#/components/schemas/MembershipId'
+        membership_version:
+          type: integer
+          minimum: 1
+          maximum: 9007199254740991
         tenant_fallback:
           type: boolean
           description: 业务会话必填。历史偏好失效回退时为 true，刷新及主动切换为 false
@@ -4220,6 +4286,70 @@ components:
           - ACTIVE
           - DISABLED
           - REMOVED
+    AdminMembership:
+      type: object
+      additionalProperties: false
+      required:
+      - membership_id
+      - membership_version
+      - admin_candidate
+      - account_id
+      - display_name
+      - phone_masked
+      - member_status
+      - member_name
+      - iam_role
+      - joined_at
+      properties:
+        membership_id:
+          type: string
+          format: uuid
+          pattern: '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+        membership_version:
+          type: integer
+          minimum: 1
+          maximum: 9007199254740991
+        admin_candidate:
+          type: boolean
+          description: 当前启用且未处于保护中的在职个人，历史行一律为 false。
+        account_id:
+          type: string
+          minLength: 1
+          format: uuid
+          pattern: '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+        display_name:
+          type: string
+          minLength: 1
+          pattern: '\S'
+          description: 优先显示本租户的 member_name，再用全局展示名，无姓名的个人账号显示脱敏手机号。
+        phone_masked:
+          anyOf:
+          - type: string
+            minLength: 1
+            description: 脱敏手机号，例如 138****1234。无手机号的专用账号返回 null。
+          - type: 'null'
+        member_status:
+          type: string
+          enum:
+          - ACTIVE
+          - DISABLED
+          - REMOVED
+        member_name:
+          anyOf:
+          - type: string
+            minLength: 1
+            pattern: '\S'
+            description: 本租户内的称呼，未设置时使用全局展示名。
+          - type: 'null'
+        iam_role:
+          type: string
+          readOnly: true
+          description: 仅建租事务创建的唯一专用管理员具有租户管理权限。PERSONAL 账号仅作为 MEMBER 加入，历史角色值不授予管理权限。
+          enum: [MEMBER, TENANT_ADMIN]
+        joined_at:
+          type: integer
+          minimum: 0
+          maximum: 9007199254740991
     Membership:
       type: object
       additionalProperties: false
@@ -4652,6 +4782,10 @@ components:
             type: string
             minLength: 1
             format: uuid
+    MembershipId:
+      type: string
+      format: uuid
+      pattern: '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
     MembershipState:
       oneOf:
       - type: object
@@ -4659,7 +4793,10 @@ components:
         required:
         - status
         - version
+        - membershipId
         properties:
+          membershipId:
+            $ref: '#/components/schemas/MembershipId'
           status:
             type: string
             enum:
@@ -4734,7 +4871,10 @@ components:
       - status
       - idleExpiresAt
       - absoluteExpiresAt
+      - membershipId
       properties:
+        membershipId:
+          $ref: '#/components/schemas/MembershipId'
         status:
           type: string
           enum:
@@ -4777,6 +4917,14 @@ components:
           member_status:
             type: string
             const: ACTIVE
+    InvitationProductIds:
+      type: array
+      description: 本次受邀产品，按选择顺序排列。空数组表示仅加入企业。
+      uniqueItems: true
+      items:
+        type: string
+        format: uuid
+        pattern: '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
   responses:
     Error400:
       description: INVALID_REQUEST INVALID_REDIRECT_URI INVALID_PKCE INVALID_AUTH_STATE_REQUEST

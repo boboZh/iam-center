@@ -3,7 +3,7 @@ iam:
 
 spring:
   config:
-    import: "file:../.env[.properties]"
+    import: "file:../.env[.iamenv]"
   datasource:
     url: jdbc:postgresql://127.0.0.1:${DB_PORT:15432}/iam_center
     username: iam

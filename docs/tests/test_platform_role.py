@@ -18,7 +18,7 @@ class PlatformRole(unittest.TestCase):
         scope = tenants + "/{tenant_id}"
         requests = [
             (tenants, "post", {"tenant_name": "门店", "tenant_code": "shop"}),
-            (scope + "/members/{account_id}", "patch", {"member_name": "员工"}),
+            (scope + "/memberships/{membership_id}", "patch", {"member_name": "员工"}),
             (scope + "/invitations", "post", {"phone": "13800000000"}),
             ("/api/invitations/accept", "post", {"invitation_token": "example", "confirm": True}),
         ]
@@ -40,7 +40,7 @@ class PlatformRole(unittest.TestCase):
     def test_super_admin_is_readable_but_not_assignable(self):
         spec = yaml.safe_load((Path(__file__).resolve().parents[1] / "openapi-v1.yaml").read_text())
         self.assertNotIn("/api/admin/accounts/{account_id}/platform-role", spec["paths"])
-        operation = spec["paths"]["/api/admin/tenants/{tenant_id}/members/{account_id}"]["patch"]
+        operation = spec["paths"]["/api/admin/tenants/{tenant_id}/memberships/{membership_id}"]["patch"]
         request = Draft202012Validator(operation["requestBody"]["content"]["application/json"]["schema"])
         self.assertTrue(request.is_valid({"status": "ACTIVE"}))
         self.assertFalse(request.is_valid({"status": "ACTIVE", "iam_role": "TENANT_ADMIN"}))

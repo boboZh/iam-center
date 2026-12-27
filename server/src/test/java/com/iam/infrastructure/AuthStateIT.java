@@ -27,6 +27,7 @@ import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 
+import static com.iam.support.Memberships.stateKey;
 import static org.assertj.core.api.Assertions.*;
 
 class AuthStateIT extends ContainerIntegrationTest {
@@ -153,7 +154,7 @@ class AuthStateIT extends ContainerIntegrationTest {
                 """, tenantId, productId);
         var subscription = new AuthStateKey("iam:entitlement:" + tenantId + ":FORM");
         var keys = List.of(tenant, subscription, new AuthStateKey("iam:account:ver:" + accountId),
-                new AuthStateKey("iam:membership:" + accountId + ":" + tenantId));
+                new AuthStateKey(stateKey(jdbc, accountId, tenantId)));
         assertThat(service.change(keys, () -> {}, () -> {
             for (var key : keys) {
                 assertRows(key, 1, 0);
@@ -237,13 +238,24 @@ class AuthStateIT extends ContainerIntegrationTest {
     }
 
     @Test
+    void oldMemberKeysAndMismatchedTriplesCannotResolve() {
+        UUID tenantId = UUID.fromString(tenant().value().substring("iam:tenant:".length()));
+        UUID account = addMember(tenantId, "13810000004", "MEMBER");
+        assertThatThrownBy(() -> new AuthStateKey("iam:membership:" + account + ":" + tenantId))
+                .isInstanceOf(IllegalArgumentException.class);
+        var wrong = AuthStateKey.membership(account, tenantId, UUID.randomUUID());
+        assertThat(wrong.readUnguardedSnapshot(jdbc)).isEmpty();
+        assertThat(AuthStateKey.readSnapshots(jdbc, List.of(wrong))).isEmpty();
+    }
+
+    @Test
     void actorDemotedBetweenChecksDoesNotBlockTargetMembership() {
         UUID tenantId = UUID.fromString(tenant().value().substring("iam:tenant:".length()));
         UUID actor = addMember(tenantId, "13810000001", "TENANT_ADMIN");
         addMember(tenantId, "13810000002", "TENANT_ADMIN");
         UUID target = addMember(tenantId, "13810000003", "MEMBER");
-        var actorKey = new AuthStateKey("iam:membership:" + actor + ":" + tenantId);
-        var targetKey = new AuthStateKey("iam:membership:" + target + ":" + tenantId);
+        var actorKey = new AuthStateKey(stateKey(jdbc, actor, tenantId));
+        var targetKey = new AuthStateKey(stateKey(jdbc, target, tenantId));
 
         // 在目标已保护、第二次校验尚未开始时，独立提交操作者的降级。
         var cache = new AuthStateCache(redis) {

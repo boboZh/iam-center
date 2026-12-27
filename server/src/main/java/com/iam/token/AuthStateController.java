@@ -36,7 +36,7 @@ final class AuthStateController {
     private static final JsonFactory REQUEST_JSON = JsonFactory.builder()
             .enable(StreamReadFeature.STRICT_DUPLICATE_DETECTION)
             .streamReadConstraints(StreamReadConstraints.builder()
-                    .maxNestingDepth(1).maxNameLength("productCode".length()).maxStringLength(36).build())
+                    .maxNestingDepth(1).maxNameLength("membershipId".length()).maxStringLength(36).build())
             .build();
     private static final ObjectReader RESPONSE_JSON = JsonMapper.builder()
             .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS, DeserializationFeature.FAIL_ON_READING_DUP_TREE_KEY)
@@ -51,6 +51,7 @@ final class AuthStateController {
 
     @ModelAttribute
     void prepareJson(ServletWebRequest request, HttpServletResponse response) throws HttpMediaTypeNotAcceptableException {
+        response.setHeader(HttpHeaders.CACHE_CONTROL, "no-store");
         InternalJson.prepareResponse(negotiation, request, response);
     }
 
@@ -89,6 +90,7 @@ final class AuthStateController {
             }
             UUID account = null;
             UUID tenant = null;
+            UUID membership = null;
             UUID sid = null;
             String code = null;
             while (input.nextToken() != JsonToken.END_OBJECT) {
@@ -98,6 +100,7 @@ final class AuthStateController {
                 switch (input.currentName()) {
                     case "accountId" -> account = id(input.getText());
                     case "tenantId" -> tenant = id(input.getText());
+                    case "membershipId" -> membership = id(input.getText());
                     case "sid" -> sid = id(input.getText());
                     case "productCode" -> {
                         code = input.getText();
@@ -108,10 +111,10 @@ final class AuthStateController {
                     default -> throw malformed();
                 }
             }
-            if (account == null || tenant == null || sid == null || code == null || input.nextToken() != null) {
+            if (account == null || tenant == null || membership == null || sid == null || code == null || input.nextToken() != null) {
                 throw malformed();
             }
-            return new AuthStateLookup.Context(account, tenant, code, sid);
+            return new AuthStateLookup.Context(account, tenant, membership, code, sid);
         } catch (IOException invalid) {
             throw malformed();
         }

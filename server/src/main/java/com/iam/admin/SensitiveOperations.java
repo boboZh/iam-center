@@ -127,9 +127,9 @@ class SensitiveOperations {
                 new Limit("remove:" + tenant + ":" + actor, policy.perActor()));
     }
 
-    void memberRemoved(UUID tenant, UUID account) {
+    void memberRemoved(UUID tenant, UUID membership) {
         var policy = settings.memberRemoval();
-        success(SensitiveAction.MEMBER_REMOVE, tenant, account, policy.alertMembers(), policy.alertSeconds());
+        success(SensitiveAction.MEMBER_REMOVE, tenant, membership, policy.alertMembers(), policy.alertSeconds());
     }
 
     void checkSubscriptionDisable(UUID actor) {

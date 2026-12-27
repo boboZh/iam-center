@@ -7,13 +7,11 @@ import org.springframework.context.annotation.Condition;
 import org.springframework.context.annotation.ConditionContext;
 import org.springframework.context.annotation.Conditional;
 import org.springframework.context.annotation.Configuration;
-import org.springframework.context.annotation.Profile;
 import org.springframework.core.env.Environment;
 import org.springframework.core.type.AnnotatedTypeMetadata;
 import org.springframework.util.StringUtils;
 
 @Configuration(proxyBeanMethods = false)
-@Profile("!local & !dev & !test")
 @Conditional(AliyunSmsConfiguration.Enabled.class)
 class AliyunSmsConfiguration {
     private static final String ENDPOINT = "dysmsapi.aliyuncs.com";
@@ -23,7 +21,7 @@ class AliyunSmsConfiguration {
         @Override
         public boolean matches(ConditionContext context, AnnotatedTypeMetadata metadata) {
             Environment env = context.getEnvironment();
-            return "true".equalsIgnoreCase(env.getProperty("IAM_SMS_ALIYUN_ENABLED"))
+            return SmsGatewayMode.select(env) == SmsGatewayMode.ALIYUN
                     && ENDPOINT.equals(env.getProperty("IAM_SMS_ALIYUN_ENDPOINT"))
                     && StringUtils.hasText(env.getProperty("IAM_SMS_ALIYUN_ACCESS_KEY_ID"))
                     && StringUtils.hasText(env.getProperty("IAM_SMS_ALIYUN_ACCESS_KEY_SECRET"))

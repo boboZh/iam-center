@@ -157,3 +157,16 @@ export async function invitationProducts(): Promise<Product[]> {
   if (user.value?.role !== 'TENANT_ADMIN') throw new Error()
   return (await request('invitation-products')).json()
 }
+
+export interface AdminMembership {
+  membership_id: string
+  membership_version: number
+  admin_candidate: boolean
+  account_id: string
+  member_name: string | null
+  display_name: string
+  phone_masked: string | null
+  member_status: Status | 'REMOVED'
+  iam_role: 'TENANT_ADMIN' | 'MEMBER'
+  joined_at: number
+}

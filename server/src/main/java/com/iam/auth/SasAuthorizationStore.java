@@ -8,6 +8,7 @@ import java.util.UUID;
 import com.iam.audit.SecurityAudit;
 import com.iam.common.BusinessException;
 import com.iam.common.ErrorCode;
+import com.iam.infrastructure.AuthStateKey;
 import com.iam.infrastructure.AuthStateTransactions;
 import jakarta.servlet.http.HttpServletRequest;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -94,18 +95,24 @@ final class SasAuthorizationStore implements OAuth2AuthorizationService {
         portal.requireCurrent(context.identity());
         var selection = flow.select(context.identity().account(), context.identity().version(), current, context.selection().tenant());
         requirePasswordReady(context.identity().account(), current);
-        if (!java.util.Objects.equals(selection.tenant(), context.selection().tenant())) throw new BusinessException(ErrorCode.ACCESS_DENIED);
+        if (!java.util.Objects.equals(selection.tenant(), context.selection().tenant())
+                || !java.util.Objects.equals(selection.membership(), context.selection().membership())) {
+            throw new BusinessException(ErrorCode.ACCESS_DENIED);
+        }
         var builder = OAuth2Authorization.from(authorization)
                 .attribute("sid", context.sid().toString()).attribute("account_id", context.identity().account().toString())
                 .attribute("account_version", Long.toString(context.identity().version())).attribute("sso_hash", context.identity().hash())
                 .attribute("device_info", device).attribute("tenant_fallback", context.selection().fallback());
         if (context.invitation() != null) {
-            if (!flow.invitedTenant(context.identity().account(), current.product(), context.invitation()).equals(selection.tenant())) {
-                throw new BusinessException(ErrorCode.ACCESS_DENIED);
-            }
+            flow.requireInvitedMembership(context.identity().account(), current.product(), context.invitation(),
+                    selection.tenant(), selection.membership().id());
             builder.attribute("join_invitation_id", context.invitation().toString());
         }
-        if (selection.tenant() != null) builder.attribute("tenant_id", selection.tenant().toString());
+        if (selection.tenant() != null) {
+            builder.attribute("tenant_id", selection.tenant().toString())
+                    .attribute("membership_id", selection.membership().id().toString())
+                    .attribute("membership_version", Long.toString(selection.membership().version()));
+        }
         delegate().save(withoutRefresh(builder.build()));
     }
 
@@ -121,7 +128,7 @@ final class SasAuthorizationStore implements OAuth2AuthorizationService {
         UUID tenant = context.selection().tenant();
         if (tenant != null) {
             keys.add("iam:tenant:" + tenant);
-            keys.add("iam:membership:" + context.identity().account() + ":" + tenant);
+            keys.add(AuthStateKey.membership(context.identity().account(), tenant, context.selection().membership().id()).value());
             if (context.client().entry() == TenantAuthorizationFlow.Entry.BUSINESS) keys.add("iam:entitlement:" + tenant + ":" + context.client().audience());
         }
         return keys;

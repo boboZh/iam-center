@@ -460,7 +460,7 @@ class WebLoginIT extends WebAuthFixture {
         UUID first = tenant("MEMBER", 0);
         var client = authorization.request(parameters("business"));
         assertThat(authorization.select(account, 1, client, null).tenant()).isEqualTo(first);
-        jdbc.update("INSERT INTO iam_recent_tenant(account_id,product_id,tenant_id) VALUES (?,?,?)", account, product, later);
+        insertPreference(product, later);
         assertThat(authorization.select(account, 1, client, null).tenant()).isEqualTo(later);
         jdbc.update("UPDATE iam_tenant SET status='DISABLED' WHERE tenant_id=?", later);
         var fallback = authorization.select(account, 1, client, null);

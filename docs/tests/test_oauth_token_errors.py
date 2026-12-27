@@ -1,5 +1,6 @@
 """运行 uv run --with pyyaml --with jsonschema docs/tests/test_oauth_token_errors.py"""
 
+import json
 import unittest
 from pathlib import Path
 
@@ -17,6 +18,30 @@ def token_validator(status):
 
 
 class TokenErrors(unittest.TestCase):
+    def test_success_fields_cannot_appear_in_oauth_errors(self):
+        root = Path(__file__).resolve().parents[2]
+        samples = json.loads((root / "deploy/clients/store-copilot/identity.example.json").read_text())
+        spec = yaml.safe_load((root / "docs/openapi-v1.yaml").read_text())
+        for kind in ("AuthorizationCodeTokens", "RefreshTokens"):
+            validator = Draft202012Validator({**spec["components"]["schemas"][kind], "components": spec["components"]})
+            for entry in ("web", "platform", "tenantAdmin"):
+                sample = dict(samples[entry])
+                if kind == "RefreshTokens":
+                    del sample["id_token"]
+                validator.validate(sample)
+                for field in ("membership_id", "membership_version"):
+                    invalid = dict(sample)
+                    if entry == "web":
+                        del invalid[field]
+                    else:
+                        invalid[field] = samples["web"][field]
+                    self.assertFalse(validator.is_valid(invalid))
+        for status, error, code in (("401", "invalid_client", "INVALID_CREDENTIALS"),
+                                    ("400", "invalid_grant", "REFRESH_REPLAY_DETECTED")):
+            reject = token_validator(status)
+            for field in ("membership_id", "membership_version"):
+                self.assertFalse(reject.is_valid({"error": error, "code": code, field: samples["web"][field]}))
+
     def test_client_authentication(self):
         validator = token_validator("401")
         validator.validate({"error": "invalid_client", "code": "INVALID_CREDENTIALS"})

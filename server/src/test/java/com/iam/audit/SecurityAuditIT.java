@@ -19,6 +19,27 @@ class SecurityAuditIT extends ContainerIntegrationTest {
     @Autowired TransactionTemplate transaction;
 
     @Test
+    void membershipChangesRequireBusinessCommit(@Autowired MembershipAudit changes) {
+        UUID actor = UUID.randomUUID();
+        UUID tenant = UUID.randomUUID();
+        UUID membership = UUID.randomUUID();
+        UUID invitation = UUID.randomUUID();
+        Runnable join = () -> changes.append(actor, tenant, membership, actor,
+                MembershipAudit.Change.JOIN, null, 1, invitation);
+        assertThatThrownBy(join::run).isInstanceOf(org.springframework.transaction.IllegalTransactionStateException.class);
+        transaction.executeWithoutResult(tx -> {
+            join.run();
+            tx.setRollbackOnly();
+        });
+        assertThat(jdbc.queryForList("SELECT id FROM iam_audit_log WHERE membership_id=?", membership)).isEmpty();
+        transaction.executeWithoutResult(tx -> join.run());
+        assertThat(jdbc.queryForMap("SELECT * FROM iam_audit_log WHERE membership_id=?", membership))
+                .containsEntry("subject_account_id", actor).containsEntry("target", membership.toString())
+                .containsEntry("tenant_id", tenant).containsEntry("action", "MEMBERSHIP_JOIN")
+                .containsEntry("summary", "invitation_id=" + invitation).containsEntry("after_version", 1L);
+    }
+
+    @Test
     void replaySurvivesOuterRollbackWithoutRawHeaders() {
         var request = new MockHttpServletRequest();
         request.addHeader("User-Agent", "Android sensitive");

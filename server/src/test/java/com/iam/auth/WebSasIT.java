@@ -23,10 +23,11 @@ import org.springframework.test.context.ActiveProfiles;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
+import static com.iam.support.Memberships.current;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.awaitility.Awaitility.await;
 
-@ActiveProfiles("test")
+@ActiveProfiles("dev")
 class WebSasIT extends WebAuthFixture {
     @Autowired MockSmsGateway gateway;
     @Autowired SasAuthorizationStore authorizations;
@@ -480,6 +481,10 @@ class WebSasIT extends WebAuthFixture {
         assertThat(rotation.statusCode()).isEqualTo(200);
         var rotated = json.readTree(rotation.body());
         assertThat(rotated.get("refresh_token")).isNotEqualTo(body.get("refresh_token"));
+        for (var response : java.util.List.of(body, rotated)) {
+            assertThat(response.path("membership_id").asText()).isEqualTo(current(jdbc, account, tenant).id().toString());
+            assertThat(response.path("membership_version").asLong()).isOne();
+        }
         var other = token(grant(code(params(), cookie(login)), verifier), clientSecret);
         assertThat(other.statusCode()).isEqualTo(200);
         assertThat(portalWrite(login, "/api/auth/logout-all", Map.of()).statusCode()).isEqualTo(204);
@@ -498,7 +503,7 @@ class WebSasIT extends WebAuthFixture {
     void unavailablePreferenceFallsBackAtExchangeAndFailedSwitchPreservesContext(String method) throws Exception {
         var first = tenant("MEMBER", 0);
         var previous = tenant("MEMBER", 1);
-        jdbc.update("INSERT INTO iam_recent_tenant(account_id,product_id,tenant_id) VALUES (?,?,?)", account, product, previous);
+        insertPreference(product, previous);
         jdbc.update("UPDATE iam_tenant_subscription SET status='DISABLED' WHERE tenant_id=?", previous);
         var request = params();
         var login = businessLogin(request, method);
@@ -534,6 +539,7 @@ class WebSasIT extends WebAuthFixture {
         var body = json.readTree(exchange.body());
         assertThat(body.get("tenant_id").asText()).isEqualTo(selected.toString());
         assertThat(body.has("tenant_fallback")).isFalse();
+        assertThat(body.has("membership_id") || body.has("membership_version")).isFalse();
         assertThat(jdbc.queryForObject("SELECT count(*) FROM iam_recent_tenant WHERE account_id=?", Integer.class, account)).isZero();
     }
 
@@ -686,6 +692,19 @@ class WebSasIT extends WebAuthFixture {
         assertThat(rejected.statusCode()).as(rejected.body()).isEqualTo(400);
         assertThat(json.readTree(rejected.body()).path("error").asText()).isEqualTo("unauthorized_client");
         assertThat(jdbc.queryForObject("SELECT count(*) FROM iam_refresh_session WHERE account_id=?", Integer.class, account)).isZero();
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"membership_version=2", "id=gen_random_uuid()"})
+    void activeButChangedMembershipCannotRedeemPriorCode(String change) throws Exception {
+        var tenant = tenant("MEMBER", 0);
+        String code = code(params(), portal.create(account, 1).cookie());
+        jdbc.update("UPDATE iam_account_tenant SET " + change + " WHERE account_id=? AND tenant_id=?", account, tenant);
+        var rejected = token(grant(code, verifier), clientSecret);
+        assertThat(rejected.statusCode()).isEqualTo(400);
+        assertThat(rejected.body()).contains("invalid_grant");
+        assertThat(jdbc.queryForList("SELECT session_id FROM iam_refresh_session WHERE account_id=?", account)).isEmpty();
+        assertThat(jdbc.queryForList("SELECT tenant_id FROM iam_recent_tenant WHERE account_id=?", account)).isEmpty();
     }
 
     @Test

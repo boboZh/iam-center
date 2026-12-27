@@ -20,7 +20,7 @@ import org.springframework.test.context.TestPropertySource;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
-@ActiveProfiles("test")
+@ActiveProfiles("dev")
 @TestPropertySource(properties = "iam.sms.resend-seconds=1")
 class SmsPasswordIT extends WebAuthFixture {
     private static final String SEND = "/api/auth/sms/send";

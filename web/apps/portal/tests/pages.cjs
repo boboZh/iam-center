@@ -135,10 +135,10 @@ async function exercise(browser) {
   console.log('PASS 本人密码状态、首次设密与旧密码修改')
   const invitation_token = 'i'.repeat(43)
   const invite = origin + '/invite#invitation_token=' + invitation_token
-  const preview = { tenant_name: '测试企业', phone_masked: '138****0000', product_name: null, expires_at: 1900000000 }
-  async function open(signed = false, product_name = null) {
+  const preview = { identity_status: 'ANONYMOUS', tenant_name: '测试企业', phone_masked: '138****0000', products: [], expires_at: 1900000000 }
+  async function open(signed = false, products = [], identity = {}) {
     flow = { next: signed ? 'SIGNED_IN' : 'ANONYMOUS' }
-    reply = { json: { ...preview, product_name } }
+    reply = { json: { ...preview, products, identity_status: signed ? 'MATCH' : 'ANONYMOUS', ...identity } }
     const count = writes.length
     await page.goto(invite)
     await see('加入测试企业')
@@ -157,42 +157,70 @@ async function exercise(browser) {
   await see('秒后重发')
   last('auth/sms/send', { purpose: 'ACCEPT_INVITATION', invitation_token })
   await fill('短信验证码', code)
-  reply = { json: { next: 'JOINED', tenant_id: crypto.randomUUID() } }
+  reply = { json: { next: 'JOINED', tenant_id: crypto.randomUUID(), products: [] } }
   await button('确认加入').click()
   await see('已加入测试企业')
   last('invitations/accept', { invitation_token, confirm: true, code })
   await open(true)
   reply = { status: 403, json: { code: 'ACCESS_DENIED' } }
   await button('确认加入').click()
-  await see('不匹配')
+  await see('账号或成员暂时不能加入')
   last('invitations/accept', { invitation_token, confirm: true })
+  const switchButton = button('退出当前账号，以受邀手机号验证加入')
+  assert.equal(await switchButton.count(), 0)
+  await open(true, [], { identity_status: 'MEMBER_DISABLED' })
+  await see('成员资格已停用')
+  assert.equal(await button('确认加入').count(), 0)
+  await open(true, [], { identity_status: 'NO_PHONE' })
+  await see('未绑定手机号')
+  await switchButton.waitFor()
+  await open(true, [], { identity_status: 'MISMATCH', current_phone_masked: '139****1234' })
+  await see('当前浏览器已登录账号 139****1234，与受邀手机号 138****0000 不一致。')
+  assert.equal(await button('确认加入').count(), 0)
+  assert.equal(await button('获取验证码').count(), 0)
   flow = { next: 'ANONYMOUS' }
   await page.route('**/api/auth/logout', route => route.fulfill({ status: 204 }))
   reply = { json: preview }
-  await button('退出统一登录并切换身份').click()
+  await switchButton.click()
   await button('获取验证码').waitFor()
+  last('invitations/preview', { invitation_token })
+  assert.equal(await switchButton.count(), 0)
   await page.goto(origin + '/login')
   reply = { status: 401, json: { code: 'INVALID_CREDENTIALS' } }
   await page.goto(invite)
   await see('邀请链接已失效')
   assert.equal(await button('确认加入').count(), 0)
-  const invitation_context = 'c'.repeat(43)
-  for (const reason of ['PRODUCT_NOT_SUBSCRIBED', 'ACCESS_DENIED', 'bad-url', 'ok']) {
-    await page.goto(origin + '/login')
-    await open(true, '产品')
-    const result = { tenant_id: crypto.randomUUID(), target_product_id: crypto.randomUUID() }
-    if (reason === 'ok' || reason === 'bad-url') {
-      Object.assign(result, { next: 'OPEN_PRODUCT', invitation_context,
-        entry_url: reason === 'ok' ? 'https://app.test/start' : 'https://app.test/start?other' })
-    } else Object.assign(result, { next: 'UNAVAILABLE', reason })
-    reply = { json: result }
-    await button('确认加入').click()
-    if (reason === 'ok') await page.waitForURL('https://app.test/start#invitation_context=' + invitation_context)
-    else {
-      await see('成员关系已保留')
-      assert.equal(page.url(), origin + '/invite')
-    }
+  await page.goto(origin + '/login')
+  await page.context().route('https://app.test/**', route => route.fulfill({ body: '进入产品' }))
+  const products = ['FORM', 'POS', 'BAD', 'OFF'].map(product_code =>
+    ({ product_code, product_name: '产品', available: product_code !== 'OFF' }))
+  await open(true, products)
+  await see('产品 · FORM')
+  await see('入口暂不可用')
+  assert.equal(await page.getByRole('link').count(), 0)
+  const entries = products.map(({ product_code, product_name }) => ({
+    product_code, product_name, next: 'OPEN_PRODUCT',
+    invitation_context: product_code[0].repeat(43), entry_url: 'https://app.test/' + product_code,
+  }))
+  entries[2].entry_url += '?other'
+  entries[3] = { product_code: 'OFF', product_name: '产品', next: 'UNAVAILABLE', reason: 'PRODUCT_NOT_SUBSCRIBED' }
+  reply = { json: { next: 'JOINED', tenant_id: crypto.randomUUID(), products: entries } }
+  await button('确认加入').click()
+  await see('已加入测试企业')
+  await see('产品或订阅暂不可用')
+  await see('入口暂不可用，请联系管理员')
+  await fits()
+  assert.equal(await page.getByRole('link').count(), 2)
+  for (const item of [entries[1], entries[0]]) {
+    const opened = page.context().waitForEvent('page', { timeout: 4000 })
+    await page.getByRole('link', { name: new RegExp(item.product_code) }).click()
+    const tab = await opened
+    await tab.waitForURL(item.entry_url + '#invitation_context=' + item.invitation_context, { timeout: 3500 })
+    await tab.close()
+    assert.equal(page.url(), origin + '/invite')
   }
+  assert.equal(await page.getByRole('link').count(), 0)
+  await see('企业成员关系已保留')
   console.log('PASS 预览、匿名加入、切换身份、失效、产品不可用及定向跳转')
   assert.deepEqual(errors, [])
 }

@@ -20,6 +20,8 @@ import org.springframework.security.oauth2.server.authorization.client.Registere
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
+import static com.iam.support.Memberships.stateKey;
+import static com.iam.support.Memberships.current;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.awaitility.Awaitility.await;
 
@@ -33,7 +35,7 @@ class SwitchTenantIT extends WebAuthFixture {
     }
 
     private void remember(UUID tenant) {
-        jdbc.update("INSERT INTO iam_recent_tenant(account_id,product_id,tenant_id) VALUES (?,?,?)", account, product, tenant);
+        insertPreference(product, tenant);
     }
 
     private void onlySource(UUID source) {
@@ -70,13 +72,18 @@ class SwitchTenantIT extends WebAuthFixture {
         assertThat(response.statusCode()).isEqualTo(200);
         assertThat(response.headers().firstValue("Cache-Control")).contains("no-store");
         var body = json.readTree(response.body());
-        assertThat(body.size()).isEqualTo(6);
+        assertThat(body.size()).isEqualTo(8);
         assertThat(body.get("tenant_fallback").booleanValue()).isFalse();
         assertThat(body.get("tenant_id").asText()).isEqualTo(target.toString());
         assertThat(body.get("token_type").asText()).isEqualTo("Bearer");
         assertThat(body.get("expires_in").asInt()).isEqualTo(80);
         var after = verifier.verify(body.get("access_token").asText(), before.audience());
         assertThat(after.actor()).isEqualTo(account);
+        assertThat(after.membership()).isEqualTo(current(jdbc, account, target).id());
+        assertThat(body.get("membership_id").asText()).isEqualTo(after.membership().toString());
+        assertThat(body.get("membership_version").asLong()).isEqualTo(3);
+        assertThat(jdbc.queryForObject("SELECT membership_id FROM iam_recent_tenant WHERE account_id=? AND product_id=?",
+                UUID.class, account, product)).isEqualTo(after.membership());
         assertThat(after.clientId()).isEqualTo(web.getClientId());
         assertThat(after.sid()).isNotEqualTo(before.sid());
         assertThat(after.tenant()).isEqualTo(target);
@@ -137,7 +144,7 @@ class SwitchTenantIT extends WebAuthFixture {
         UUID other = jdbc.queryForObject("INSERT INTO iam_product(product_code,product_name) VALUES (?,'other') RETURNING id",
                 UUID.class, "OTHER" + phone);
         jdbc.update("UPDATE iam_tenant_subscription SET product_id=? WHERE tenant_id=?", other, target);
-        jdbc.update("INSERT INTO iam_recent_tenant(account_id,product_id,tenant_id) VALUES (?,?,?)", account, other, source);
+        insertPreference(other, source);
         String at = businessSession(source).accessToken().getTokenValue();
         assertThat(switchTenant(at, target).statusCode()).isEqualTo(403);
         jdbc.update("INSERT INTO iam_tenant_subscription(tenant_id,product_id,starts_at) VALUES (?,?,?)",
@@ -154,7 +161,7 @@ class SwitchTenantIT extends WebAuthFixture {
         UUID target = tenant("MEMBER", 1);
         String at = businessSession(source).accessToken().getTokenValue();
         remember(source);
-        String key = "iam:membership:" + account + ":" + target;
+        String key = stateKey(jdbc, account, target);
         jdbc.update("INSERT INTO iam_auth_state_guard(state_key,operation_id) VALUES (?,?)", key, UUID.randomUUID());
         try {
             assertThat(switchTenant(at, target).statusCode()).isEqualTo(403);
@@ -224,7 +231,8 @@ class SwitchTenantIT extends WebAuthFixture {
                 VALUES (?,'WECHAT_MINI',?,?,repeat('x',40),1)
                 """, mini.getId(), product, "app" + phone);
         String audience = jdbc.queryForObject("SELECT product_code FROM iam_product WHERE id=?", String.class, product);
-        var original = sessions.create(new RefreshTokenStore.NewSession(UUID.randomUUID(), account, 1, source, audience,
+        var original = sessions.create(new RefreshTokenStore.NewSession(UUID.randomUUID(), account, 1, source,
+                current(jdbc, account, source), audience,
                 mini, "WECHAT_MINI", Set.of(), "Android"), jwt -> {});
         var response = switchTenant(original.accessToken().getTokenValue(), target);
         assertThat(response.statusCode()).isEqualTo(200);

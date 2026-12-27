@@ -24,6 +24,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
+import static com.iam.support.Memberships.stateKey;
 import static org.assertj.core.api.Assertions.assertThat;
 
 class AdminBffIT extends WebAuthFixture {
@@ -189,7 +190,12 @@ class AdminBffIT extends WebAuthFixture {
         else tenantAdmin();
         var browser = authenticated(entry);
         String encoded = redis.opsForValue().get(browser.key());
-        assertThat(encoded).startsWith("session:").doesNotContain("eyJ", "access", "refresh", account.toString(), browser.cookie());
+        // 随机密文的 Base64URL 文本可能碰巧包含 eyJ，检查整体格式和解码后的明文字段。
+        assertThat(encoded).matches("session:[A-Za-z0-9_-]+").doesNotContain(account.toString(), browser.cookie());
+        byte[] sealed = java.util.Base64.getUrlDecoder().decode(encoded.substring("session:".length()));
+        assertThat(new String(sealed, java.nio.charset.StandardCharsets.ISO_8859_1))
+                .doesNotContain("\"access\"", "\"refresh\"", account.toString(), browser.cookie())
+                .doesNotMatch("(?s).*eyJ[A-Za-z0-9_-]+[.]eyJ[A-Za-z0-9_-]+[.][A-Za-z0-9_-]+.*");
         assertThat(jdbc.queryForObject("SELECT count(*) FROM iam_refresh_session WHERE account_id=? AND audience='IAM_ADMIN'",
                 Integer.class, account)).isOne();
         var other = start();
@@ -442,7 +448,7 @@ class AdminBffIT extends WebAuthFixture {
         var tenant = tenantAdmin();
         var browser = authenticated("tenant");
         for (var key : List.of("iam:account:ver:" + account, "iam:tenant:" + tenant,
-                "iam:membership:" + account + ":" + tenant)) {
+                stateKey(jdbc, account, tenant))) {
             var operation = java.util.UUID.randomUUID();
             jdbc.update("INSERT INTO iam_auth_state_guard(state_key,operation_id) VALUES (?,?)", key, operation);
             try {

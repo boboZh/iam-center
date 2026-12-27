@@ -90,7 +90,7 @@ final class WechatLoginService {
                 mapping.productCode(), TenantAuthorizationFlow.Entry.BUSINESS, Set.of());
         var selected = flow.select(account, version, business, null);
         var input = new RefreshTokenStore.NewSession(UUID.randomUUID(), account, version, selected.tenant(),
-                mapping.productCode(), client.registration(), "WECHAT_MINI", Set.of(), agent);
+                selected.membership(), mapping.productCode(), client.registration(), "WECHAT_MINI", Set.of(), agent);
         return audit.execute(account, selected.tenant(), action, account.toString(), () -> {
             try {
                 var tokens = sessions.createMini(input, () -> {
@@ -105,7 +105,8 @@ final class WechatLoginService {
                     verifyIdentity.run();
                     // 锁集合来自预选租户。等待期间若默认租户已变，不能按旧锁签发或覆盖新偏好。
                     var current = flow.select(account, version, business, null);
-                    if (!current.tenant().equals(selected.tenant()) || current.fallback() != selected.fallback()) {
+                    if (!current.tenant().equals(selected.tenant()) || !current.membership().equals(selected.membership())
+                            || current.fallback() != selected.fallback()) {
                         throw new BusinessException(ErrorCode.ACCESS_DENIED);
                     }
                 });

@@ -41,17 +41,31 @@ public class AuthStateService {
     public boolean publishSession(UUID sessionId) {
         AuthStateTransactions.requireOutsideTransaction();
         Assert.notNull(sessionId, "Missing session id");
+        // V12 之前的租户会话已永久撤销。平台会话也没有关系，但仍需正常发布。
+        boolean retired = jdbc.queryForObject("""
+                SELECT tenant_id IS NOT NULL AND membership_id IS NULL AND status='REVOKED'
+                FROM iam_refresh_session WHERE session_id=?
+                """, Boolean.class, sessionId);
+        if (retired) {
+            return cache.clearRetiredSession(sessionId);
+        }
         return cache.publishSession(sessionId, () -> sessionSnapshot(jdbc, sessionId));
     }
 
     static String sessionSnapshot(JdbcTemplate jdbc, UUID sessionId) {
-        return jdbc.queryForObject("""
-                SELECT json_build_object(
+        String snapshot = jdbc.queryForObject("""
+                SELECT CASE WHEN tenant_id IS NOT NULL AND membership_id IS NULL
+                    THEN NULL ELSE json_strip_nulls(json_build_object(
+                    'membershipId', membership_id,
                     'status', status,
                     'idleExpiresAt', floor(extract(epoch FROM idle_expires_at))::bigint,
-                    'absoluteExpiresAt', floor(extract(epoch FROM absolute_expires_at))::bigint)::text
+                    'absoluteExpiresAt', floor(extract(epoch FROM absolute_expires_at))::bigint))::text END
                 FROM iam_refresh_session WHERE session_id = ?
                 """, String.class, sessionId);
+        if (snapshot == null) {
+            throw new BusinessException(ErrorCode.AUTH_CONTEXT_NOT_FOUND);
+        }
+        return snapshot;
     }
 
     /** 仅在缺键时调用。若 Redis 丢失保护记录，也不能把受保护的数据库快照写回。 */
@@ -88,7 +102,8 @@ public class AuthStateService {
                         WHEN 'membership' THEN EXISTS (
                             SELECT FROM iam_account_tenant
                             WHERE account_id=split_part(k.name, ':', 3)::uuid
-                              AND tenant_id=split_part(k.name, ':', 4)::uuid)
+                              AND tenant_id=split_part(k.name, ':', 4)::uuid
+                              AND id=split_part(k.name, ':', 5)::uuid)
                         WHEN 'entitlement' THEN EXISTS (
                             SELECT FROM iam_tenant_subscription s JOIN iam_product p ON p.id=s.product_id
                             WHERE s.tenant_id=split_part(k.name, ':', 3)::uuid

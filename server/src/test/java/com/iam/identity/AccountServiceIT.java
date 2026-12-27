@@ -371,11 +371,12 @@ class AccountServiceIT extends ContainerIntegrationTest {
         UUID sid = UUID.randomUUID();
         Integer scopeVersion = admin ? null : 1;
         jdbc.update("""
-                INSERT INTO iam_refresh_session(session_id,account_id,tenant_id,client_id,client_type,audience,
+                INSERT INTO iam_refresh_session(session_id,account_id,tenant_id,membership_id,client_id,client_type,audience,
                     account_token_version,tenant_version,membership_version,entitlement_version,
                     idle_expires_at,absolute_expires_at)
-                VALUES (?,?,?,?,'WEB',?,?,?,?,?,now()+interval '1 hour',now()+interval '2 hours')
-                """, sid, id, tenant, admin ? "iam-admin-web" : "app", admin ? "IAM_ADMIN" : "FORM",
+                VALUES (?,?,?,?,?,'WEB',?,?,?,?,?,now()+interval '1 hour',now()+interval '2 hours')
+                """, sid, id, tenant, admin ? null : com.iam.support.Memberships.current(jdbc, id, tenant).id(),
+                admin ? "iam-admin-web" : "app", admin ? "IAM_ADMIN" : "FORM",
                 version(id), scopeVersion, scopeVersion, scopeVersion);
         jdbc.update("""
                 INSERT INTO iam_refresh_token(token_hash,session_id,issued_at,expires_at)

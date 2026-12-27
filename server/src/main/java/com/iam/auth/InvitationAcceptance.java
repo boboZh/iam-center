@@ -2,16 +2,14 @@ package com.iam.auth;
 
 import java.sql.Timestamp;
 import java.time.Clock;
-import java.util.List;
 import java.util.UUID;
-import java.util.concurrent.atomic.AtomicReference;
 
+import com.iam.audit.MembershipAudit;
 import com.iam.common.BusinessException;
 import com.iam.common.ErrorCode;
 import com.iam.identity.AccountService;
-import com.iam.infrastructure.AuthStateKey;
-import com.iam.token.AuthStateService;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.support.SqlArrayValue;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.support.TransactionTemplate;
 
@@ -20,13 +18,13 @@ final class InvitationAcceptance {
     private final AccountService accounts;
     private final PortalSession portal;
     private final JdbcTemplate jdbc;
-    private final AuthStateService states;
+    private final MembershipAudit audit;
     private final TransactionTemplate tx;
     private final Clock clock;
 
     InvitationAcceptance(AccountService accounts, PortalSession portal, JdbcTemplate jdbc,
-                         TransactionTemplate tx, Clock clock, AuthStateService states) {
-        this.states = states;
+                         TransactionTemplate tx, Clock clock, MembershipAudit audit) {
+        this.audit = audit;
         this.tx = tx;
         this.clock = clock;
         this.accounts = accounts;
@@ -36,81 +34,34 @@ final class InvitationAcceptance {
 
     record Person(UUID account, long version) {}
 
-    Person accept(InvitationFlow.Verified verified) {
+    record Joined(UUID account, long version, UUID membership) {}
+
+    Joined accept(InvitationFlow.Verified verified) {
         var invitation = verified.invitation();
-        // 预读只决定是否走已有版本的保护协议。真正的判断在事务内重新执行。
-        var removed = jdbc.queryForList("""
-                SELECT account_id FROM iam_account JOIN iam_account_tenant m USING(account_id)
-                WHERE account_type='PERSONAL' AND phone=? AND tenant_id=? AND m.status='REMOVED'
-                """, UUID.class, invitation.phone(), invitation.tenant());
-        if (!removed.isEmpty()) return restore(verified, removed.getFirst());
         return tx.execute(status -> {
             var person = resolve(verified);
-            String name = lockInvitation(invitation).name();
+            String name = lockInvitation(invitation);
+            checkIdentity(verified, person.account(), person.version());
             if (Boolean.TRUE.equals(jdbc.queryForObject("""
                     SELECT EXISTS (SELECT FROM iam_account_tenant WHERE account_id=? AND tenant_id=? AND status='DISABLED')
                     """, Boolean.class, person.account(), invitation.tenant()))) {
                 throw new BusinessException(ErrorCode.ACCESS_DENIED);
             }
-            int inserted = jdbc.update("""
+            var inserted = jdbc.queryForList("""
                     INSERT INTO iam_account_tenant(account_id,tenant_id,member_name,iam_role,join_invitation_id)
-                    VALUES (?,?,?,'MEMBER',?) ON CONFLICT DO NOTHING
-                    """, person.account(), invitation.tenant(), name, invitation.id());
-            if (inserted != 1) throw new BusinessException(ErrorCode.RESOURCE_CONFLICT);
+                    VALUES (?,?,?,'MEMBER',?) ON CONFLICT DO NOTHING RETURNING id
+                    """, UUID.class, person.account(), invitation.tenant(), name, invitation.id());
+            if (inserted.size() != 1) throw new BusinessException(ErrorCode.RESOURCE_CONFLICT);
             markAccepted(invitation, person.account(), Timestamp.from(clock.instant()));
-            return person;
+            UUID membership = inserted.getFirst();
+            audit.append(person.account(), invitation.tenant(), membership, person.account(),
+                    MembershipAudit.Change.JOIN, null, 1, invitation.id());
+            return new Joined(person.account(), person.version(), membership);
         });
-    }
-
-    private record Restoration(Person person, String name, Timestamp acceptedAt) {}
-
-    private Person restore(InvitationFlow.Verified verified, UUID account) {
-        var invitation = verified.invitation();
-        var key = new AuthStateKey("iam:membership:" + account + ":" + invitation.tenant());
-        var current = new AtomicReference<Restoration>();
-        states.change(List.of(key), () -> {
-            // 准备与提交两次校验均只读，不能在保护协议的准备事务中尝试建号。
-            var versions = jdbc.queryForList("""
-                    SELECT account_token_version FROM iam_account WHERE account_id=? AND phone=?
-                    AND account_type='PERSONAL' AND status='ACTIVE' FOR SHARE
-                    """, Long.class, account, invitation.phone());
-            if (versions.isEmpty()) throw new BusinessException(ErrorCode.ACCESS_DENIED);
-            try {
-                var person = checkIdentity(verified, account, versions.getFirst());
-                var locked = lockInvitation(invitation);
-                if (jdbc.queryForList("""
-                        SELECT id FROM iam_account_tenant WHERE account_id=? AND tenant_id=? AND status='REMOVED'
-                        AND membership_version<9007199254740991 FOR UPDATE
-                        """, UUID.class, account, invitation.tenant()).isEmpty()) {
-                    throw new BusinessException(ErrorCode.RESOURCE_CONFLICT);
-                }
-                var now = Timestamp.from(clock.instant());
-                if (!now.before(locked.deadline())) throw new BusinessException(ErrorCode.RESOURCE_CONFLICT);
-                current.set(new Restoration(person, locked.name(), now));
-            } catch (BusinessException failure) {
-                // 等待保护锁期间的状态变化按可补偿的业务拒绝处理。
-                if (failure.code() == ErrorCode.INVALID_CREDENTIALS) throw new BusinessException(ErrorCode.RESOURCE_CONFLICT);
-                if (failure.code() == ErrorCode.AUTH_STATE_UNAVAILABLE) throw new BusinessException(ErrorCode.ACCESS_DENIED);
-                throw failure;
-            }
-        }, () -> {
-            var locked = current.get();
-            markAccepted(invitation, account, locked.acceptedAt());
-            if (jdbc.update("""
-                    UPDATE iam_account_tenant SET status='ACTIVE',removed_at=NULL,iam_role='MEMBER',member_name=?,
-                        membership_version=membership_version+1,join_invitation_id=?
-                    WHERE account_id=? AND tenant_id=? AND status='REMOVED'
-                    """, locked.name(), invitation.id(), account, invitation.tenant()) != 1) {
-                throw new BusinessException(ErrorCode.RESOURCE_CONFLICT);
-            }
-        });
-        return current.get().person();
     }
 
     // 与管理端保持账号、租户、邀请的锁顺序。等待锁之后重新取时，防止跨过截止时间。
-    private record Locked(String name, Timestamp deadline) {}
-
-    private Locked lockInvitation(InvitationFlow.Pending invitation) {
+    private String lockInvitation(InvitationFlow.Pending invitation) {
         if (jdbc.queryForList("SELECT tenant_id FROM iam_tenant WHERE tenant_id=? AND status='ACTIVE' FOR SHARE",
                 UUID.class, invitation.tenant()).isEmpty()) {
             throw new BusinessException(ErrorCode.ACCESS_DENIED);
@@ -120,8 +71,10 @@ final class InvitationAcceptance {
             throw new BusinessException(ErrorCode.AUTH_STATE_UNAVAILABLE);
         }
         return jdbc.query("""
-                SELECT member_name,status,expires_at FROM iam_tenant_invitation
-                WHERE invitation_id=? AND tenant_id=? AND phone=? AND target_product_id IS NOT DISTINCT FROM ? FOR UPDATE
+                SELECT member_name,status,expires_at FROM iam_tenant_invitation i
+                WHERE invitation_id=? AND tenant_id=? AND phone=?
+                  AND ARRAY(SELECT product_id FROM iam_invitation_product WHERE invitation_id=i.invitation_id
+                            ORDER BY position)=?::uuid[] FOR UPDATE
                 """, rows -> {
             if (!rows.next()) throw new BusinessException(ErrorCode.INVALID_CREDENTIALS);
             if ("ACCEPTED".equals(rows.getString("status"))) throw new BusinessException(ErrorCode.RESOURCE_CONFLICT);
@@ -129,8 +82,9 @@ final class InvitationAcceptance {
                     || !clock.instant().isBefore(rows.getTimestamp("expires_at").toInstant())) {
                 throw new BusinessException(ErrorCode.INVALID_CREDENTIALS);
             }
-            return new Locked(rows.getString("member_name"), rows.getTimestamp("expires_at"));
-        }, invitation.id(), invitation.tenant(), invitation.phone(), invitation.product());
+            return rows.getString("member_name");
+        }, invitation.id(), invitation.tenant(), invitation.phone(),
+                new SqlArrayValue("uuid", invitation.products().stream().map(InvitationFlow.Product::id).toArray()));
     }
 
     private void markAccepted(InvitationFlow.Pending invitation, UUID account, Timestamp now) {

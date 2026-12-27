@@ -2,8 +2,11 @@ package com.iam.admin;
 
 import java.sql.Timestamp;
 import java.time.Clock;
+import java.util.LinkedHashSet;
+import java.util.List;
 import java.util.UUID;
 
+import com.fasterxml.jackson.databind.JsonNode;
 import com.iam.audit.SecurityAudit;
 import com.iam.tenant.InvitationService;
 import com.iam.tenant.MemberService;
@@ -43,12 +46,27 @@ class InvitationController {
     ResponseEntity<InvitationService.Link> create(@AuthenticationPrincipal AdminAccess.Identity user,
             @PathVariable UUID tenant, @RequestBody AdminInput input, HttpServletRequest request) {
         var body = input.body();
-        AdminInput.fields(body, "phone", "member_name", "target_product_id");
+        AdminInput.fields(body, "phone", "member_name", "target_product_id", "target_product_ids");
         String name = body.has("member_name") ? AdminInput.text(body, "member_name") : null;
-        UUID product = body.has("target_product_id") ? AdminInput.id(AdminInput.text(body, "target_product_id")) : null;
-        var link = invitations.create(actor(user), tenant, AdminInput.text(body, "phone"), name, product);
+        var link = invitations.create(actor(user), tenant, AdminInput.text(body, "phone"), name, targets(body));
         CreationAudit.record(audit, request, user.actor(), tenant, "INVITATION_CREATE", link.invitation().invitation_id());
         return AdminJson.ok(link);
+    }
+
+    private static List<UUID> targets(JsonNode body) {
+        // 兼容旧版单选请求，禁止两套字段同时出现。
+        if (body.has("target_product_id")) {
+            if (body.has("target_product_ids")) throw AdminInput.invalid();
+            return List.of(AdminInput.id(AdminInput.text(body, "target_product_id")));
+        }
+        if (!body.has("target_product_ids")) return List.of();
+        var ids = body.get("target_product_ids");
+        if (!ids.isArray()) throw AdminInput.invalid();
+        var products = new LinkedHashSet<UUID>();
+        for (var id : ids) {
+            if (!id.isTextual() || !products.add(AdminInput.id(id.textValue()))) throw AdminInput.invalid();
+        }
+        return List.copyOf(products);
     }
 
     @PostMapping("/{id}/revoke")
@@ -85,14 +103,17 @@ class InvitationController {
         return AdminJson.ok(audit.execute(user.actor(), user.tenant(), "INVITATION_LIST", "iam_tenant_invitation",
                 () -> jdbc.query("""
                 WITH history AS (
-                    SELECT invitation_id AS entry_id, invitation_id, tenant_id, phone, member_name, target_product_id,
+                    SELECT invitation_id AS entry_id, invitation_id, tenant_id, phone, member_name,
                         inviter_account_id, created_at, expires_at, accepted_at, revoked_at,
                         CASE WHEN status='PENDING' AND expires_at<=? THEN 'EXPIRED' ELSE status END AS effective_status
                     FROM iam_tenant_invitation WHERE tenant_id=?
                 ), matching AS NOT MATERIALIZED (
                     SELECT * FROM history WHERE ?::text IS NULL OR effective_status=?
                 )
-                SELECT counts.total, entries.* FROM (SELECT count(*) AS total FROM matching) counts
+                SELECT counts.total, entries.*,
+                    ARRAY(SELECT product_id FROM iam_invitation_product
+                          WHERE invitation_id=entries.invitation_id ORDER BY position) AS target_product_ids
+                FROM (SELECT count(*) AS total FROM matching) counts
                 LEFT JOIN (SELECT * FROM matching ORDER BY created_at DESC, entry_id LIMIT ? OFFSET ?) entries ON true
                 ORDER BY created_at DESC, entry_id
                 """, rows -> {

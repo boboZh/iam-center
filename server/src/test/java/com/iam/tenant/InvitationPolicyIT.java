@@ -1,5 +1,6 @@
 package com.iam.tenant;
 
+import java.util.List;
 import java.util.UUID;
 
 import com.iam.common.BusinessException;
@@ -29,16 +30,16 @@ class InvitationPolicyIT extends ContainerIntegrationTest {
         UUID tenant = created.tenant().tenantId();
         var admin = new MemberService.Actor(created.accountId(), tenant);
         String phone = " +86 138 0000 1234 ";
-        denied(() -> policy.validate(admin, tenant, phone, null, null), ErrorCode.FORBIDDEN_ADMIN_SCOPE);
+        denied(() -> policy.validate(admin, tenant, phone, null, List.of()), ErrorCode.FORBIDDEN_ADMIN_SCOPE);
         jdbc.update("UPDATE iam_account SET must_change_password=false WHERE account_id=?", admin.accountId());
-        denied(() -> policy.validate(admin, UUID.randomUUID(), phone, null, null), ErrorCode.FORBIDDEN_ADMIN_SCOPE);
-        denied(() -> policy.validate(new MemberService.Actor(platform, tenant), tenant, phone, null, null),
+        denied(() -> policy.validate(admin, UUID.randomUUID(), phone, null, List.of()), ErrorCode.FORBIDDEN_ADMIN_SCOPE);
+        denied(() -> policy.validate(new MemberService.Actor(platform, tenant), tenant, phone, null, List.of()),
                 ErrorCode.FORBIDDEN_ADMIN_SCOPE);
-        denied(() -> policy.validate(admin, tenant, "123", null, null), ErrorCode.INVALID_REQUEST);
-        denied(() -> policy.validate(admin, tenant, phone, "  ", null), ErrorCode.INVALID_REQUEST);
-        tx.executeWithoutResult(s -> assertThat(policy.validate(admin, tenant, phone, null, null)).isEqualTo("13800001234"));
+        denied(() -> policy.validate(admin, tenant, "123", null, List.of()), ErrorCode.INVALID_REQUEST);
+        denied(() -> policy.validate(admin, tenant, phone, "  ", List.of()), ErrorCode.INVALID_REQUEST);
+        tx.executeWithoutResult(s -> assertThat(policy.validate(admin, tenant, phone, null, List.of())).isEqualTo("13800001234"));
         UUID product = jdbc.queryForObject("INSERT INTO iam_product(product_code,product_name) VALUES ('INV','INV') RETURNING id", UUID.class);
-        Runnable validate = () -> policy.validate(admin, tenant, phone, "Li", product);
+        Runnable validate = () -> policy.validate(admin, tenant, phone, "Li", List.of(product));
         denied(validate, ErrorCode.PRODUCT_NOT_SUBSCRIBED);
         jdbc.update("""
                 INSERT INTO iam_tenant_subscription(tenant_id,product_id,starts_at) VALUES (?,?,now()+interval '1 day')

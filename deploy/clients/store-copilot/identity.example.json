@@ -1,0 +1,85 @@
+{
+  "business": {
+    "access_token": "AT",
+    "refresh_token": "RT",
+    "expires_in": 1800,
+    "token_type": "Bearer",
+    "tenant_id": "22222222-2222-4222-8222-222222222222",
+    "tenant_fallback": false,
+    "membership_id": "44444444-4444-4444-8444-444444444444",
+    "membership_version": 4
+  },
+  "web": {
+    "access_token": "AT",
+    "refresh_token": "RT",
+    "expires_in": 1800,
+    "token_type": "Bearer",
+    "tenant_id": "22222222-2222-4222-8222-222222222222",
+    "tenant_fallback": false,
+    "membership_id": "44444444-4444-4444-8444-444444444444",
+    "membership_version": 4,
+    "id_token": "ID",
+    "scope": "openid"
+  },
+  "platform": {
+    "access_token": "AT",
+    "refresh_token": "RT",
+    "expires_in": 1800,
+    "token_type": "Bearer",
+    "id_token": "ID",
+    "scope": "openid platform"
+  },
+  "tenantAdmin": {
+    "access_token": "AT",
+    "refresh_token": "RT",
+    "expires_in": 1800,
+    "token_type": "Bearer",
+    "tenant_id": "22222222-2222-4222-8222-222222222222",
+    "id_token": "ID",
+    "scope": "openid tenant"
+  },
+  "authStateRequest": {
+    "accountId": "11111111-1111-4111-8111-111111111111",
+    "tenantId": "22222222-2222-4222-8222-222222222222",
+    "membershipId": "44444444-4444-4444-8444-444444444444",
+    "productCode": "FORM",
+    "sid": "33333333-3333-4333-8333-333333333333"
+  },
+  "authStateResponse": {
+    "account": {
+      "status": "ACTIVE",
+      "version": 2
+    },
+    "tenant": {
+      "status": "ACTIVE",
+      "version": 1
+    },
+    "membership": {
+      "status": "ACTIVE",
+      "version": 4,
+      "membershipId": "44444444-4444-4444-8444-444444444444"
+    },
+    "entitlement": {
+      "status": "ACTIVE",
+      "version": 7,
+      "startsAt": 1800000000,
+      "expiresAt": null
+    },
+    "session": {
+      "status": "ACTIVE",
+      "idleExpiresAt": 1800604800,
+      "absoluteExpiresAt": 1802592000,
+      "membershipId": "44444444-4444-4444-8444-444444444444"
+    }
+  },
+  "blockedMembership": {
+    "status": "BLOCKED",
+    "operationId": "55555555-5555-4555-8555-555555555555"
+  },
+  "revokedSession": {
+    "status": "REVOKED",
+    "idleExpiresAt": 1800604800,
+    "absoluteExpiresAt": 1802592000,
+    "membershipId": "44444444-4444-4444-8444-444444444444"
+  }
+}

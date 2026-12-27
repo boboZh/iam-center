@@ -37,6 +37,7 @@ import org.springframework.security.oauth2.server.authorization.token.JwtGenerat
 import org.springframework.test.context.TestPropertySource;
 import org.springframework.transaction.annotation.Transactional;
 
+import static com.iam.support.Memberships.current;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
@@ -90,11 +91,11 @@ class AccessTokenIT extends ContainerIntegrationTest {
                 VALUES (?,'WEB',?)
                 """, registered.getId(), product);
         jdbc.update("""
-                INSERT INTO iam_refresh_session(session_id,account_id,tenant_id,client_id,client_type,audience,
+                INSERT INTO iam_refresh_session(session_id,account_id,tenant_id,membership_id,client_id,client_type,audience,
                     account_token_version,tenant_version,membership_version,entitlement_version,
                     idle_expires_at,absolute_expires_at)
-                VALUES (?,?,?,?,'WEB','FORM',2,3,4,5,?,?)
-                """, sid, account, tenant, client, Timestamp.from(now.plusSeconds(3600)),
+                VALUES (?,?,?,?,?,'WEB','FORM',2,3,4,5,?,?)
+                """, sid, account, tenant, current(jdbc, account, tenant).id(), client, Timestamp.from(now.plusSeconds(3600)),
                 Timestamp.from(now.plusSeconds(7200)));
     }
 
@@ -119,7 +120,7 @@ class AccessTokenIT extends ContainerIntegrationTest {
         assertThat(signed.getHeader().getAlgorithm()).isEqualTo(JWSAlgorithm.RS256);
         assertThat(signed.getHeader().getKeyID()).isEqualTo(keys.current().active().getKeyID());
         var json = signed.getPayload().toJSONObject();
-        assertThat(json).hasSize(14).containsEntry("iss", "https://iam.test")
+        assertThat(json).hasSize(15).containsEntry("iss", "https://iam.test")
                 .containsEntry("sub", account.toString()).containsEntry("aud", List.of("FORM"))
                 .containsEntry("client_id", client).containsEntry("client_type", "WEB")
                 .containsEntry("sid", sid.toString()).containsEntry("tenant_id", tenant.toString())
@@ -128,11 +129,20 @@ class AccessTokenIT extends ContainerIntegrationTest {
         var claims = verifier.verify(token.getTokenValue(), "FORM");
         assertThat(claims.version()).isEqualTo(2);
         assertThat(claims.tenantVersion()).isEqualTo(3);
+        assertThat(claims.membership()).isEqualTo(current(jdbc, account, tenant).id());
         assertThat(claims.membershipVersion()).isEqualTo(4);
         assertThat(claims.entitlementVersion()).isEqualTo(5);
         assertThat(issue().getId()).isNotEqualTo(token.getId());
         assertThatThrownBy(() -> verifier.verify(token.getTokenValue(), "OTHER")).hasMessage("INVALID_TOKEN");
         assertThatThrownBy(() -> verifier.verify(token.getTokenValue(), "IAM_ADMIN")).hasMessage("INVALID_TOKEN");
+    }
+
+    @Test
+    void matchingVersionOfAnotherMembershipCannotValidateSession(@Autowired SessionAuthority authority) throws Exception {
+        var payload = SignedJWT.parse(issue().getTokenValue()).getPayload().toJSONObject();
+        payload.put("membership_id", UUID.randomUUID().toString());
+        var mismatched = verifier.validate(payload);
+        assertThatThrownBy(() -> authority.require(mismatched, now, false)).hasMessage("INVALID_TOKEN");
     }
 
     @Test
@@ -179,7 +189,7 @@ class AccessTokenIT extends ContainerIntegrationTest {
         jdbc.update("UPDATE iam_account SET account_type='TENANT_ADMIN',phone=NULL,username='dedicated' WHERE account_id=?", account);
         var token = SasTokens.generate(generator, registered, "dedicated", sid, tenant, scopes);
         assertThat(SignedJWT.parse(token.getTokenValue()).getPayload().toJSONObject())
-                .containsEntry("aud", List.of("IAM_ADMIN")).doesNotContainKey("entitlement_version");
+                .containsEntry("aud", List.of("IAM_ADMIN")).doesNotContainKeys("membership_id", "entitlement_version");
         assertThat(verifier.verify(token.getTokenValue(), "IAM_ADMIN").tenant()).isEqualTo(tenant);
         assertThatThrownBy(() -> SasTokens.generate(generator, registered, "dedicated", sid, tenant, Set.of("openid","platform")))
                 .isInstanceOf(OAuth2AuthenticationException.class);
@@ -240,6 +250,8 @@ class AccessTokenIT extends ContainerIntegrationTest {
         reject(token, claims -> claims.put("sub", "invalid-uuid"));
         reject(token, claims -> claims.put("nbf", now.plusSeconds(60).getEpochSecond()));
         reject(token, claims -> claims.put("iat", now.plusSeconds(60).getEpochSecond()));
+        reject(token, claims -> claims.remove("membership_id"));
+        reject(token, claims -> claims.put("membership_id", "bad"));
         reject(token, claims -> claims.remove("entitlement_version"));
         reject(token, claims -> claims.remove("client_id"));
         reject(token, claims -> claims.put("exp", now.plusSeconds(3600).getEpochSecond()));

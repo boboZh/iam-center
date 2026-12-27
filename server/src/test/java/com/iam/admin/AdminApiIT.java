@@ -16,6 +16,7 @@ import com.nimbusds.jose.JWSHeader;
 import com.nimbusds.jose.crypto.RSASSASigner;
 import com.nimbusds.jose.jwk.gen.RSAKeyGenerator;
 import com.nimbusds.jwt.JWTClaimsSet;
+import org.apache.catalina.Globals;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -40,6 +41,7 @@ import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.TransactionSystemException;
 import org.springframework.transaction.support.TransactionTemplate;
 
+import static com.iam.support.Memberships.stateKey;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.*;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*;
@@ -60,6 +62,14 @@ class AdminApiIT extends ContainerIntegrationTest {
     final UUID tenant = UUID.randomUUID();
     final UUID sid = UUID.randomUUID();
     final String members = "/api/admin/tenants/" + tenant + "/members";
+
+    private UUID membership(UUID account, UUID scope) {
+        return com.iam.support.Memberships.current(jdbc, account, scope).id();
+    }
+
+    private String membershipPath(UUID account, UUID scope, long version) {
+        return TENANTS + "/" + scope + "/memberships/" + membership(account, scope) + "?expected_version=" + version;
+    }
     RSASSASigner signer;
     String platform;
     String local;
@@ -83,10 +93,11 @@ class AdminApiIT extends ContainerIntegrationTest {
     private String bearer(UUID account, UUID session, UUID scope) throws Exception {
         Integer version = scope == null ? null : 1;
         jdbc.update("""
-                INSERT INTO iam_refresh_session(session_id,account_id,tenant_id,client_id,client_type,audience,
+                INSERT INTO iam_refresh_session(session_id,account_id,tenant_id,membership_id,client_id,client_type,audience,
                   account_token_version,tenant_version,membership_version,idle_expires_at,absolute_expires_at)
-                VALUES (?,?,?,'iam-admin-web','WEB','IAM_ADMIN',1,?,?,now()+interval '1 day',now()+interval '2 days')
-                """, session, account, scope, version, version);
+                VALUES (?,?,?,?,'iam-admin-web','WEB','IAM_ADMIN',1,?,?,now()+interval '1 day',now()+interval '2 days')
+                """, session, account, scope, scope == null ? null : com.iam.support.Memberships.current(jdbc, account, scope).id(),
+                version, version);
         var claims = new JWTClaimsSet.Builder().issuer("https://iam.test").subject(account.toString())
                 .issueTime(Date.from(clock.instant().minusSeconds(10)))
                 .expirationTime(Date.from(clock.instant().plusSeconds(600)))
@@ -214,7 +225,7 @@ class AdminApiIT extends ContainerIntegrationTest {
         jdbc.update("UPDATE iam_tenant SET status='DISABLED' WHERE tenant_id=?", tenant);
         denied("TENANT_DISABLED");
         jdbc.update("INSERT INTO iam_auth_state_guard(state_key,operation_id) VALUES (?,?)",
-                "iam:membership:" + localActor + ":" + tenant, UUID.randomUUID());
+                stateKey(jdbc, localActor, tenant), UUID.randomUUID());
         mvc.perform(get(members).header("Authorization", local)).andExpect(status().isServiceUnavailable());
         jdbc.update("UPDATE iam_account SET account_token_version=2 WHERE account_id=?", actor);
         mvc.perform(get("/api/admin/accounts").header("Authorization", platform))
@@ -728,7 +739,7 @@ class AdminApiIT extends ContainerIntegrationTest {
         String base = "/api/admin/accounts/";
         mvc.perform(post(base + actor + "/reset-password").header("Authorization", local))
                 .andExpect(status().isForbidden());
-        mvc.perform(delete(TENANTS + "/" + actor + "/members/" + actor).header("Authorization", local))
+        mvc.perform(delete(TENANTS + "/" + actor + "/memberships/" + actor + "?expected_version=1").header("Authorization", local))
                 .andExpect(status().isForbidden());
         mvc.perform(post(base + "untrusted-value/reset-password").header("Authorization", local))
                 .andExpect(status().isForbidden());
@@ -888,24 +899,24 @@ class AdminApiIT extends ContainerIntegrationTest {
         String alert = "iam:alert:MEMBER_REMOVE:" + tenant + ":SUCCESS_THRESHOLD:sent";
         UUID last = personal();
         jdbc.update("INSERT INTO iam_account_tenant(account_id,tenant_id) VALUES (?,?)", last, tenant);
-        String path = members + "/" + last;
+        String path = membershipPath(last, tenant, 1);
         mvc.perform(delete(path).header("Authorization", platform)).andExpect(status().isForbidden());
         for (int i = 0; i < 19; i++) {
             UUID target = personal();
             jdbc.update("INSERT INTO iam_account_tenant(account_id,tenant_id) VALUES (?,?)", target, tenant);
-            mvc.perform(delete(members + "/" + target).header("Authorization", i < 10 ? local : otherAdmin))
+            mvc.perform(delete(membershipPath(target, tenant, 1)).header("Authorization", i < 10 ? local : otherAdmin))
                     .andExpect(status().isNoContent());
         }
-        assertLimited(delete(path).header("Authorization", local), "MEMBER_REMOVE", last, tenant, 60);
+        assertLimited(delete(path).header("Authorization", local), "MEMBER_REMOVE", membership(last, tenant), tenant, 60);
         assertThat(jdbc.queryForObject("""
                 SELECT status='ACTIVE' AND membership_version=1 AND removed_at IS NULL
                 FROM iam_account_tenant WHERE tenant_id=? AND account_id=?
                 """, Boolean.class, tenant, last)).isTrue();
-        assertThat(redis.hasKey("iam:membership:" + last + ":" + tenant)).isFalse();
+        assertThat(redis.hasKey(stateKey(jdbc, last, tenant))).isFalse();
         UUID otherTenant = anotherTenant();
         String otherScope = tenantAdmin(UUID.randomUUID(), otherTenant);
         jdbc.update("INSERT INTO iam_account_tenant(account_id,tenant_id) VALUES (?,?)", last, otherTenant);
-        mvc.perform(delete(TENANTS + "/" + otherTenant + "/members/" + last).header("Authorization", otherScope))
+        mvc.perform(delete(membershipPath(last, otherTenant, 1)).header("Authorization", otherScope))
                 .andExpect(status().isNoContent());
         assertThat(redis.hasKey(alert)).isFalse();
         mvc.perform(delete(path).header("Authorization", otherAdmin)).andExpect(status().isNoContent());
@@ -919,21 +930,112 @@ class AdminApiIT extends ContainerIntegrationTest {
     @Test
     void invalidMemberIdsConsumeTheAuthorizedTenantQuota() throws Exception {
         for (int i = 0; i < 10; i++) {
-            mvc.perform(delete(members + "/invalid").header("Authorization", local))
+            mvc.perform(delete(TENANTS + "/" + tenant + "/memberships/invalid?expected_version=1").header("Authorization", local))
                     .andExpect(status().isBadRequest());
         }
         UUID target = personal();
         jdbc.update("INSERT INTO iam_account_tenant(account_id,tenant_id) VALUES (?,?)", target, tenant);
-        assertLimited(delete(members + "/" + target).header("Authorization", local),
-                "MEMBER_REMOVE", target, tenant, 60);
+        assertLimited(delete(membershipPath(target, tenant, 1)).header("Authorization", local),
+                "MEMBER_REMOVE", membership(target, tenant), tenant, 60);
     }
 
     @Test
     void missingMemberConsumesQuotaWithoutSuccessfulRemoval() throws Exception {
-        mvc.perform(delete(members + "/" + UUID.randomUUID()).header("Authorization", local))
+        mvc.perform(delete(TENANTS + "/" + tenant + "/memberships/" + UUID.randomUUID() + "?expected_version=1").header("Authorization", local))
                 .andExpect(status().isNotFound());
         assertThat(redis.opsForValue().get("iam:limit:remove:" + tenant + ":" + localActor)).isEqualTo("1");
         assertThat(redis.hasKey("iam:alert:MEMBER_REMOVE:" + tenant + ":SUCCESS_THRESHOLD")).isFalse();
+    }
+
+    @Test
+    void incompleteMemberQueryIsRejectedEvenWhenRemainingParametersAreValid() throws Exception {
+        UUID target = personal();
+        jdbc.update("INSERT INTO iam_account_tenant(account_id,tenant_id) VALUES (?,?)", target, tenant);
+        String path = membershipPath(target, tenant, 1);
+        for (var request : List.of(get(members),
+                patch(path).contentType("application/json").content("{\"member_name\":\"new\"}"),
+                delete(path))) {
+            mvc.perform(request.header("Authorization", local).requestAttr(Globals.PARAMETER_PARSE_FAILED_ATTR, true))
+                    .andExpect(status().isBadRequest()).andExpect(jsonPath("$.code").value("INVALID_REQUEST"));
+        }
+        assertMemberUnchanged(target);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"owner", "member", "session"})
+    void memberAuthorizationTimeoutPreventsWrites(String stage) throws Exception {
+        UUID target = personal();
+        jdbc.update("INSERT INTO iam_account_tenant(account_id,tenant_id) VALUES (?,?)", target, tenant);
+        UUID id = membership(target, tenant);
+        String path = membershipPath(target, tenant, 1);
+        var timeout = new QueryTimeoutException("membership authorization timeout");
+        switch (stage) {
+            case "owner" -> doThrow(timeout).when(jdbc).queryForList(
+                    contains("SELECT account_id FROM iam_account_tenant WHERE id=? AND tenant_id=?"),
+                    eq(UUID.class), eq(id), eq(tenant));
+            case "member" -> doThrow(timeout).when(jdbc).query(contains("FOR UPDATE OF m"),
+                    ArgumentMatchers.<RowMapper<Object>>any(), eq(id), eq(target), eq(tenant), eq(1L));
+            case "session" -> doThrow(timeout).when(jdbc).query(contains("FOR SHARE OF s"),
+                    ArgumentMatchers.<RowMapper<Object>>any(), any(UUID.class), eq(localActor), eq(tenant));
+            default -> throw new IllegalArgumentException(stage);
+        }
+        for (var request : List.of(
+                patch(path).contentType("application/json").content("{\"member_name\":\"new\"}"),
+                patch(path).contentType("application/json").content("{\"status\":\"DISABLED\"}"),
+                delete(path))) {
+            mvc.perform(request.header("Authorization", local))
+                    .andExpect(status().isServiceUnavailable())
+                    .andExpect(jsonPath("$.code").value("AUTH_STATE_UNAVAILABLE"));
+            assertMemberUnchanged(target);
+        }
+    }
+
+    @Test
+    void memberWriteTimeoutIsNotAnAuthorizationFailure() throws Exception {
+        UUID target = personal();
+        jdbc.update("INSERT INTO iam_account_tenant(account_id,tenant_id) VALUES (?,?)", target, tenant);
+        UUID id = membership(target, tenant);
+        doThrow(new QueryTimeoutException("member write timeout")).when(jdbc)
+                .update(startsWith("UPDATE iam_account_tenant SET member_name="), eq("new"),
+                        eq(id), eq(target), eq(tenant), eq(1L));
+        mvc.perform(patch(membershipPath(target, tenant, 1)).header("Authorization", local)
+                        .contentType("application/json").content("{\"member_name\":\"new\"}"))
+                .andExpect(status().isInternalServerError()).andExpect(jsonPath("$.code").value("INTERNAL_ERROR"))
+                .andExpect(header().doesNotExist("Retry-After"));
+        assertMemberUnchanged(target);
+    }
+
+    private void assertMemberUnchanged(UUID target) {
+        assertThat(jdbc.queryForObject("""
+                SELECT status='ACTIVE' AND membership_version=1 AND member_name IS NULL AND removed_at IS NULL
+                FROM iam_account_tenant WHERE tenant_id=? AND account_id=?
+                """, Boolean.class, tenant, target)).isTrue();
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM iam_auth_state_guard WHERE state_key=?",
+                Integer.class, stateKey(jdbc, target, tenant))).isZero();
+    }
+
+    @Test
+    void membershipWritesRequireOneSafeVersionAndNeverAcceptAccountPaths() throws Exception {
+        UUID target = personal();
+        jdbc.update("INSERT INTO iam_account_tenant(account_id,tenant_id) VALUES (?,?)", target, tenant);
+        String path = TENANTS + "/" + tenant + "/memberships/" + membership(target, tenant);
+        for (String query : java.util.List.of("", "?expected_version=0", "?expected_version=9007199254740992",
+                "?expected_version=1&expected_version=1", "?expected_version=1&other=1", "?expected_version=1.0")) {
+            mvc.perform(patch(path + query).header("Authorization", local).contentType("application/json")
+                    .content("{\"status\":\"DISABLED\"}")).andExpect(status().isBadRequest());
+        }
+        mvc.perform(delete(path).header("Authorization", local)).andExpect(status().isBadRequest());
+        mvc.perform(delete(path + "?expected_version=1").header("Authorization", local).content("{}"))
+                .andExpect(status().isBadRequest());
+        mvc.perform(delete(members + "/" + target).header("Authorization", local)).andExpect(status().is4xxClientError());
+        mvc.perform(get(members + "?page=1&page=1").header("Authorization", local)).andExpect(status().isBadRequest());
+        mvc.perform(get(members + "?other=1").header("Authorization", local)).andExpect(status().isBadRequest());
+        assertThat(com.iam.support.Memberships.current(jdbc, target, tenant).version()).isOne();
+        String key = stateKey(jdbc, target, tenant);
+        jdbc.update("INSERT INTO iam_auth_state_guard(state_key,operation_id) VALUES (?,?)", key, UUID.randomUUID());
+        mvc.perform(get(members).header("Authorization", local)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.items[?(@.admin_candidate == true)]").isEmpty());
+        jdbc.update("DELETE FROM iam_auth_state_guard WHERE state_key=?", key);
     }
 
     @Test
@@ -948,7 +1050,7 @@ class AdminApiIT extends ContainerIntegrationTest {
                 """, UUID.class);
         jdbc.update("INSERT INTO iam_account_tenant(account_id,tenant_id,member_name) VALUES (?,?,'本租户员工')",
                 target, tenant);
-        String path = members + "/" + target;
+        String path = membershipPath(target, tenant, 1);
         mvc.perform(patch(path).header("Authorization", local).contentType("application/json")
                 .content("{\"iam_role\":\"TENANT_ADMIN\"}")).andExpect(status().isBadRequest());
         mvc.perform(patch(path).header("Authorization", local).contentType("application/json")
@@ -959,14 +1061,19 @@ class AdminApiIT extends ContainerIntegrationTest {
                 """, Boolean.class, target, tenant)).isTrue();
         mvc.perform(get(members).param("keyword", "5678").header("Authorization", local))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.items[0].phone_masked").value("138****5678"))
-                .andExpect(jsonPath("$.items[0].account_id").value(target.toString()));
+                .andExpect(jsonPath("$.items[0].account_id").value(target.toString()))
+                .andExpect(jsonPath("$.items[0].membership_id").value(membership(target, tenant).toString()))
+                .andExpect(jsonPath("$.items[0].membership_version").value(1))
+                .andExpect(jsonPath("$.items[0].admin_candidate").value(true));
         mvc.perform(patch(path).header("Authorization", local).contentType("application/json")
                 .content("{\"member_name\":null,\"status\":\"DISABLED\"}")).andExpect(status().isNoContent());
         mvc.perform(get(members).param("keyword", "5678").header("Authorization", local))
                 .andExpect(jsonPath("$.items[0].display_name").value("138****5678"))
-                .andExpect(jsonPath("$.items[0].member_status").value("DISABLED"));
+                .andExpect(jsonPath("$.items[0].member_status").value("DISABLED"))
+                .andExpect(jsonPath("$.items[0].admin_candidate").value(false));
         mvc.perform(delete(path).header("Authorization", platform)).andExpect(status().isForbidden());
-        mvc.perform(delete(path).header("Authorization", local)).andExpect(status().isNoContent());
+        mvc.perform(delete(path).header("Authorization", local)).andExpect(status().isConflict());
+        mvc.perform(delete(membershipPath(target, tenant, 2)).header("Authorization", local)).andExpect(status().isNoContent());
         mvc.perform(post(members).header("Authorization", local).contentType("application/json").content(body))
                 .andExpect(status().isMethodNotAllowed()).andExpect(jsonPath("$.initial_password").doesNotExist());
         assertThat(jdbc.queryForObject("""

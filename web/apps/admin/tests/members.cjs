@@ -15,7 +15,7 @@ module.exports = async ({page,click,label,text,check,assert}) => {
   await label('企业内称呼').fill('成员专测新称呼')
   await submit('保存')
   await row.filter({hasText:'成员专测新称呼'}).waitFor()
-  for (const [op,confirm,after] of [['禁用','禁用成员','已禁用'],['恢复','恢复成员','正常'],['移除','移除成员','已移除']]) {
+  for (const [op,confirm,after] of [['禁用','禁用成员','已禁用'],['恢复','恢复成员','正常'],['移除','确认移除','已移除']]) {
     await row.getByText(op,{exact:true}).click()
     await submit(confirm)
     await row.getByText(after,{exact:true}).waitFor()

@@ -21,7 +21,7 @@ final class SessionAuthority {
         this.jdbc = jdbc;
     }
 
-    record Session(String registration, String principal, String account, String tenant, String audience, String clientType,
+    record Session(String registration, String principal, String account, String tenant, UUID membership, String audience, String clientType,
                    long accountVersion, Long tenantVersion, Long memberVersion, Long entitlementVersion,
                    Instant deadline, Instant subscriptionExpiresAt) {
         void requireValidAt(Instant now, boolean refresh) {
@@ -53,7 +53,7 @@ final class SessionAuthority {
         }
         // PostgreSQL LEAST 忽略 NULL。管理端无订阅，永久订阅无截止时间。
         var sessions = jdbc.query("""
-                SELECT c.id,coalesce(a.username,a.phone) AS principal,s.account_id, s.tenant_id, s.audience, s.client_type, s.account_token_version,
+                SELECT c.id,coalesce(a.username,a.phone) AS principal,s.account_id, s.tenant_id, s.membership_id, s.audience, s.client_type, s.account_token_version,
                        s.tenant_version, s.membership_version, s.entitlement_version, e.expires_at AS subscription_expires_at,
                        least(?::timestamptz, s.idle_expires_at, s.absolute_expires_at, e.expires_at) AS deadline
                 FROM iam_refresh_session s
@@ -61,13 +61,13 @@ final class SessionAuthority {
                 JOIN oauth2_registered_client c ON c.client_id=s.client_id
                 JOIN iam_client_metadata cm ON cm.registered_client_id=c.id AND cm.client_type=s.client_type
                 LEFT JOIN iam_tenant t ON t.tenant_id=s.tenant_id
-                LEFT JOIN iam_account_tenant m ON m.tenant_id=s.tenant_id AND m.account_id=s.account_id
+                LEFT JOIN iam_account_tenant m ON m.tenant_id=s.tenant_id AND m.account_id=s.account_id AND m.id=s.membership_id
                 LEFT JOIN iam_product p ON p.id=cm.product_id
                 LEFT JOIN iam_tenant_subscription e ON e.product_id=p.id AND e.tenant_id=s.tenant_id
                 WHERE s.session_id=? AND c.client_id=?
                   AND s.status='ACTIVE' AND a.status='ACTIVE'
                   AND s.account_token_version=a.account_token_version
-                  AND (s.tenant_id IS NULL OR (
+                  AND ((s.tenant_id IS NULL AND s.membership_id IS NULL) OR (
                        t.status='ACTIVE' AND t.tenant_version=s.tenant_version AND m.status='ACTIVE'
                        AND m.removed_at IS NULL AND m.membership_version=s.membership_version))
                   AND ((s.audience='IAM_ADMIN' AND cm.product_id IS NULL AND NOT a.must_change_password
@@ -80,10 +80,10 @@ final class SessionAuthority {
                   AND NOT EXISTS (SELECT FROM iam_auth_state_guard WHERE state_key IN (
                        CASE WHEN NOT ? THEN 'iam:account:ver:' || s.account_id END,
                        'iam:tenant:' || s.tenant_id,
-                       'iam:membership:' || s.account_id || ':' || s.tenant_id,
+                       'iam:membership:' || s.account_id || ':' || s.tenant_id || ':' || s.membership_id::text,
                        'iam:entitlement:' || s.tenant_id || ':' || p.product_code))
                 """, (row, i) -> new Session(row.getString("id"), row.getString("principal"),
-                row.getString("account_id"), row.getString("tenant_id"),
+                row.getString("account_id"), row.getString("tenant_id"), row.getObject("membership_id", UUID.class),
                 row.getString("audience"), row.getString("client_type"), row.getLong("account_token_version"),
                 row.getObject("tenant_version", Long.class), row.getObject("membership_version", Long.class),
                 row.getObject("entitlement_version", Long.class), row.getTimestamp("deadline").toInstant(),
@@ -109,6 +109,7 @@ final class SessionAuthority {
         }
         if (!current.account().equals(claims.actor().toString())
                 || !java.util.Objects.equals(current.tenant(), claims.tenant() == null ? null : claims.tenant().toString())
+                || current.entitlementVersion() != null && !current.membership().equals(claims.membership())
                 || !current.audience().equals(claims.audience()) || !current.clientType().equals(claims.clientType())
                 || current.accountVersion() != claims.version()
                 || current.tenant() != null && (current.tenantVersion() != claims.tenantVersion()

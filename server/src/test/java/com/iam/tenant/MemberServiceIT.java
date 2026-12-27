@@ -1,28 +1,37 @@
 package com.iam.tenant;
 
+import java.sql.Timestamp;
+import java.time.Duration;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 
+import com.iam.audit.MembershipAudit;
 import com.iam.common.BusinessException;
 import com.iam.identity.AccountAccessService;
 import com.iam.identity.AccountPasswordEncoder;
 import com.iam.identity.AccountPasswordPolicy;
 import com.iam.identity.AccountService;
 import com.iam.infrastructure.AuthStateKey;
+import com.iam.support.AdjustableClock;
 import com.iam.support.ContainerIntegrationTest;
 import com.iam.support.PlatformSessions;
 import com.iam.tenant.MemberService.Actor;
 import com.iam.tenant.MemberService.Patch;
 import com.iam.tenant.MemberService.Status;
+import com.iam.token.AuthStateService;
+import com.iam.token.RefreshTokenStore;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.transaction.support.TransactionTemplate;
 
+import static com.iam.support.Memberships.stateKey;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.awaitility.Awaitility.await;
 
 class MemberServiceIT extends ContainerIntegrationTest {
     @Autowired MemberService members;
@@ -40,7 +49,23 @@ class MemberServiceIT extends ContainerIntegrationTest {
                 """, UUID.class);
         var created = tenants.create(platform, code, code);
         jdbc.update("UPDATE iam_account SET must_change_password=false WHERE account_id=?", created.accountId());
-        return new Actor(created.accountId(), created.tenant().tenantId());
+        return signedIn(created.accountId(), created.tenant().tenantId());
+    }
+
+    private Actor signedIn(UUID account, UUID tenant) {
+        UUID sid = jdbc.queryForObject("""
+                INSERT INTO iam_refresh_session(session_id,account_id,tenant_id,membership_id,client_id,client_type,
+                    audience,account_token_version,tenant_version,membership_version,idle_expires_at,absolute_expires_at)
+                SELECT gen_random_uuid(),account_id,tenant_id,id,'iam-admin-web','WEB','IAM_ADMIN',1,1,membership_version,
+                    now()+interval '1 hour',now()+interval '2 hours'
+                FROM iam_account_tenant WHERE account_id=? AND tenant_id=? RETURNING session_id
+                """, UUID.class, account, tenant);
+        return new Actor(account, tenant, sid);
+    }
+
+    private UUID relation(UUID account, UUID tenant) {
+        return jdbc.queryForObject("SELECT id FROM iam_account_tenant WHERE account_id=? AND tenant_id=?",
+                UUID.class, account, tenant);
     }
 
     @Test
@@ -99,7 +124,7 @@ class MemberServiceIT extends ContainerIntegrationTest {
         UUID id = join(first.tenantId(), phone);
         String hash = encoder.encode(AccountPasswordPolicy.PERSONAL, "OldPass123");
         jdbc.update("UPDATE iam_account SET password_hash=? WHERE account_id=?", hash, id);
-        members.update(first, first.tenantId(), id, new Patch(true, "本地名称", null));
+        members.update(first, first.tenantId(), relation(id, first.tenantId()), 1, new Patch(true, "本地名称", null));
         jdbc.update("UPDATE iam_account SET display_name='原全局名',account_token_version=7 WHERE account_id=?", id);
         jdbc.update("""
                 INSERT INTO iam_external_identity(account_id,provider,app_id,openid)
@@ -126,7 +151,7 @@ class MemberServiceIT extends ContainerIntegrationTest {
     }
 
     private void assertPublished(UUID id, UUID tenant) {
-        var key = new AuthStateKey("iam:membership:" + id + ":" + tenant);
+        var key = new AuthStateKey(stateKey(jdbc, id, tenant));
         assertThat(redis.opsForValue().get(key.value())).isEqualTo(key.readSnapshot(jdbc));
     }
 
@@ -138,34 +163,41 @@ class MemberServiceIT extends ContainerIntegrationTest {
         String phone = "13900001111";
         UUID id = join(tenant, phone);
         assertThat(join(other.tenantId(), phone)).isEqualTo(id);
-        members.update(actor, tenant, id, new Patch(true, "甲", null));
-        members.update(other, other.tenantId(), id, new Patch(true, "乙", null));
-        var otherKey = new AuthStateKey("iam:membership:" + id + ":" + other.tenantId());
+        members.update(actor, tenant, relation(id, tenant), 1, new Patch(true, "甲", null));
+        members.update(other, other.tenantId(), relation(id, other.tenantId()), 1, new Patch(true, "乙", null));
+        var otherKey = new AuthStateKey(stateKey(jdbc, id, other.tenantId()));
         redis.opsForValue().set(otherKey.value(), otherKey.readSnapshot(jdbc));
-        assertThat(members.update(actor, tenant, id, new Patch(true, null, null))).isEmpty();
+        assertThat(members.update(actor, tenant, relation(id, tenant), 1, new Patch(true, null, null))).isEmpty();
         assertThat(jdbc.queryForObject("""
                 SELECT coalesce(member_name, display_name) FROM iam_account_tenant JOIN iam_account USING(account_id)
                 WHERE account_id=? AND tenant_id=? AND membership_version=1
                 """, String.class, id, tenant)).isEqualTo("139****1111");
         var patch = new Patch(true, "新名", Status.DISABLED);
-        members.update(actor, tenant, id, patch);
-        members.update(actor, tenant, id, patch);
+        UUID membership = relation(id, tenant);
+        members.update(actor, tenant, membership, 1, patch);
+        assertThatThrownBy(() -> members.update(actor, tenant, membership, 1, patch)).hasMessage("RESOURCE_CONFLICT");
+        members.update(actor, tenant, membership, 2, patch);
         assertThat(jdbc.queryForObject("""
                 SELECT member_name='新名' AND status='DISABLED' AND iam_role='MEMBER' AND membership_version=2
                 FROM iam_account_tenant WHERE tenant_id=? AND account_id=?
                 """, Boolean.class, tenant, id)).isTrue();
         assertPublished(id, tenant);
-        members.update(actor, tenant, id, new Patch(false, null, Status.ACTIVE));
+        members.update(actor, tenant, membership, 2, new Patch(false, null, Status.ACTIVE));
         assertThat(version(tenant, id)).isEqualTo(3);
-        members.remove(actor, tenant, id);
+        members.remove(actor, tenant, membership, 3);
         assertPublished(id, tenant);
         assertThat(jdbc.queryForObject("""
                 SELECT status='REMOVED' AND removed_at IS NOT NULL AND member_name='新名' AND membership_version=4
                 FROM iam_account_tenant WHERE tenant_id=? AND account_id=?
                 """, Boolean.class, tenant, id)).isTrue();
-        assertThatThrownBy(() -> members.update(actor, tenant, id, patch)).hasMessage("NOT_FOUND");
-        assertThatThrownBy(() -> members.update(actor, tenant, id, new Patch(false, null, Status.ACTIVE)))
-                .hasMessage("NOT_FOUND");
+        assertThatThrownBy(() -> members.update(actor, tenant, membership, 4, patch)).hasMessage("RESOURCE_CONFLICT");
+        assertThatThrownBy(() -> members.update(actor, tenant, membership, 4, new Patch(false, null, Status.ACTIVE)))
+                .hasMessage("RESOURCE_CONFLICT");
+        assertThat(jdbc.queryForList("""
+                SELECT action FROM iam_audit_log WHERE membership_id=? AND subject_account_id=?
+                  AND before_version+1=after_version ORDER BY after_version
+                """, String.class, membership, id))
+                .containsExactly("MEMBERSHIP_DISABLE", "MEMBERSHIP_ENABLE", "MEMBERSHIP_REMOVE");
         assertThat(version(tenant, id)).isEqualTo(4);
         assertPublished(id, tenant);
         assertPublished(id, other.tenantId());
@@ -182,24 +214,76 @@ class MemberServiceIT extends ContainerIntegrationTest {
     }
 
     @Test
+    void renameRejectsSessionThatExpiresWhileWaitingForRefreshRollback(
+            @Autowired AuthStateService states, @Autowired RefreshTokenStore sessions, @Autowired MembershipAudit audit) {
+        Actor actor = admin("sessionwait");
+        UUID tenant = actor.tenantId();
+        UUID membership = relation(join(tenant, "13900002224"), tenant);
+        var deadline = jdbc.queryForObject("""
+                UPDATE iam_refresh_session SET idle_expires_at=absolute_expires_at
+                WHERE session_id=? RETURNING absolute_expires_at
+                """, Timestamp.class, actor.sid()).toInstant();
+        var clock = new AdjustableClock(deadline.minusSeconds(30));
+        var service = new MemberService(jdbc, transaction, states, clock, sessions, audit);
+
+        try (var worker = Executors.newSingleThreadExecutor()) {
+            var rename = transaction.execute(tx -> {
+                // 模拟刷新事务占用同一会话，等改名请求确实被阻塞后再推进到期时间并回滚。
+                jdbc.query("SELECT session_id FROM iam_refresh_session WHERE session_id=? FOR UPDATE",
+                        row -> {}, actor.sid());
+                int owner = jdbc.queryForObject("SELECT pg_backend_pid()", Integer.class);
+                var result = worker.submit(() -> service.update(actor, tenant, membership, 1, new Patch(true, "不应写入", null)));
+                await().atMost(Duration.ofSeconds(8)).until(() -> jdbc.queryForObject("""
+                        SELECT EXISTS (SELECT FROM pg_stat_activity WHERE ? = ANY(pg_blocking_pids(pid)))
+                        """, Boolean.class, owner));
+                clock.advance(Duration.ofSeconds(30));
+                tx.setRollbackOnly();
+                return result;
+            });
+            assertThatThrownBy(() -> rename.get(15, TimeUnit.SECONDS))
+                    .hasCauseInstanceOf(BusinessException.class).hasRootCauseMessage("SESSION_REVOKED");
+        }
+        assertThat(jdbc.queryForObject("""
+                SELECT member_name IS NULL AND status='ACTIVE' AND membership_version=1
+                FROM iam_account_tenant WHERE id=?
+                """, Boolean.class, membership)).isTrue();
+    }
+
+    @Test
+    void revokedOperatorCannotWriteWithAnotherActiveSession() {
+        Actor actor = admin("sessionguard");
+        UUID tenant = actor.tenantId();
+        UUID id = join(tenant, "13900002223");
+        UUID membership = relation(id, tenant);
+        var live = signedIn(actor.accountId(), tenant);
+        jdbc.update("UPDATE iam_refresh_session SET status='REVOKED', revoked_at=now() WHERE session_id=?", actor.sid());
+        assertThatThrownBy(() -> members.remove(actor, tenant, membership, 1)).hasMessage("SESSION_REVOKED");
+        assertThatThrownBy(() -> members.update(actor, tenant, membership, 1, new Patch(true, "不应写入", null)))
+                .hasMessage("SESSION_REVOKED");
+        members.update(live, tenant, membership, 1, new Patch(false, null, Status.DISABLED));
+        assertThat(jdbc.queryForObject("SELECT member_name IS NULL AND status='DISABLED' FROM iam_account_tenant WHERE id=?",
+                Boolean.class, membership)).isTrue();
+    }
+
+    @Test
     void protectsDedicatedAndLastAdminAndRejectsCrossTenantWrites() {
         var actor = admin("protect");
         UUID tenant = actor.tenantId();
         UUID id = actor.accountId();
         var disable = new Patch(true, "禁止", Status.DISABLED);
-        assertThatThrownBy(() -> members.update(actor, tenant, id, disable)).hasMessage("RESOURCE_CONFLICT");
-        assertThatThrownBy(() -> members.update(actor, tenant, id, new Patch(false, null, null)))
+        assertThatThrownBy(() -> members.update(actor, tenant, relation(id, tenant), 1, disable)).hasMessage("RESOURCE_CONFLICT");
+        assertThatThrownBy(() -> members.update(actor, tenant, relation(id, tenant), 1, new Patch(false, null, null)))
                 .hasMessage("INVALID_REQUEST");
         assertThat(version(tenant, id)).isOne();
         UUID person = join(tenant, "13900002222");
         jdbc.update("UPDATE iam_account_tenant SET iam_role='TENANT_ADMIN' WHERE account_id=?", person);
-        assertThatThrownBy(() -> members.update(actor, tenant, id, disable)).hasMessage("RESOURCE_CONFLICT");
-        assertThatThrownBy(() -> members.remove(new Actor(person, tenant), tenant, id))
+        assertThatThrownBy(() -> members.update(actor, tenant, relation(id, tenant), 1, disable)).hasMessage("RESOURCE_CONFLICT");
+        assertThatThrownBy(() -> members.remove(new Actor(person, tenant), tenant, relation(id, tenant), 1))
                 .hasMessage("FORBIDDEN_ADMIN_SCOPE");
-        assertThatThrownBy(() -> members.remove(actor, tenant, id)).hasMessage("RESOURCE_CONFLICT");
+        assertThatThrownBy(() -> members.remove(actor, tenant, relation(id, tenant), 1)).hasMessage("RESOURCE_CONFLICT");
         var other = admin("outside");
-        assertThatThrownBy(() -> members.update(other, tenant, person, disable)).hasMessage("FORBIDDEN_ADMIN_SCOPE");
-        assertThatThrownBy(() -> members.remove(other, other.tenantId(), person)).hasMessage("NOT_FOUND");
+        assertThatThrownBy(() -> members.update(other, tenant, relation(person, tenant), 1, disable)).hasMessage("FORBIDDEN_ADMIN_SCOPE");
+        assertThatThrownBy(() -> members.remove(other, other.tenantId(), relation(person, tenant), 1)).hasMessage("NOT_FOUND");
         assertThat(version(tenant, person)).isOne();
     }
 
@@ -217,11 +301,11 @@ class MemberServiceIT extends ContainerIntegrationTest {
         var admin = admin("guarded");
         UUID tenant = admin.tenantId();
         UUID person = secondDedicatedAdmin(tenant);
-        var other = new Actor(person, tenant);
+        var other = signedIn(person, tenant);
         var platform = PlatformSessions.bootstrap(jdbc);
 
         // 模拟保护已提交、业务尚未写入时进程退出。
-        String key = "iam:membership:" + admin.accountId() + ":" + tenant;
+        String key = stateKey(jdbc, admin.accountId(), tenant);
         UUID operation = UUID.randomUUID();
         jdbc.update("INSERT INTO iam_auth_state_guard(state_key, operation_id, existed_before) VALUES (?, ?, true)",
                 key, operation);
@@ -241,18 +325,18 @@ class MemberServiceIT extends ContainerIntegrationTest {
         UUID tenant = actor.tenantId();
         UUID person = secondDedicatedAdmin(tenant);
         var first = CompletableFuture.supplyAsync(() -> disableMembership(actor));
-        boolean second = disableMembership(new Actor(person, tenant));
+        boolean second = disableMembership(signedIn(person, tenant));
         assertThat(first.get(15, TimeUnit.SECONDS)).isNotEqualTo(second);
         assertThat(jdbc.queryForObject("""
                 SELECT count(*) FROM iam_account_tenant WHERE tenant_id=? AND status='ACTIVE' AND iam_role='TENANT_ADMIN'
                 """, Integer.class, tenant)).isOne();
         assertThat(jdbc.queryForObject("SELECT count(*) FROM iam_auth_state_guard WHERE state_key LIKE ?",
-                Integer.class, "iam:membership:%:" + tenant)).isZero();
+                Integer.class, "iam:membership:%:" + tenant + ":%")).isZero();
     }
 
     private boolean disableMembership(Actor actor) {
         try {
-            members.update(actor, actor.tenantId(), actor.accountId(), new Patch(false, null, Status.DISABLED));
+            members.update(actor, actor.tenantId(), relation(actor.accountId(), actor.tenantId()), 1, new Patch(false, null, Status.DISABLED));
             return true;
         } catch (BusinessException ex) {
             assertThat(ex).hasMessage("RESOURCE_CONFLICT");
@@ -287,14 +371,14 @@ class MemberServiceIT extends ContainerIntegrationTest {
         var actor = admin("exhausted");
         UUID tenant = actor.tenantId();
         UUID person = join(tenant, "13900006666");
-        members.update(actor, tenant, person, new Patch(true, "原名", null));
+        members.update(actor, tenant, relation(person, tenant), 1, new Patch(true, "原名", null));
         jdbc.update("UPDATE iam_account_tenant SET membership_version=9007199254740991 WHERE account_id=?", person);
         var patch = new Patch(true, "新名", Status.DISABLED);
-        assertThatThrownBy(() -> members.update(actor, tenant, person, patch)).hasMessage("RESOURCE_CONFLICT");
+        assertThatThrownBy(() -> members.update(actor, tenant, relation(person, tenant), 9007199254740991L, patch)).hasMessage("RESOURCE_CONFLICT");
         assertThat(jdbc.queryForObject("""
                 SELECT member_name='原名' AND status='ACTIVE' AND NOT EXISTS
                     (SELECT FROM iam_auth_state_guard WHERE state_key=?)
                 FROM iam_account_tenant WHERE account_id=? AND tenant_id=?
-                """, Boolean.class, "iam:membership:" + person + ":" + tenant, person, tenant)).isTrue();
+                """, Boolean.class, stateKey(jdbc, person, tenant), person, tenant)).isTrue();
     }
 }

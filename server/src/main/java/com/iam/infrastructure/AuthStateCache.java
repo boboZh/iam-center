@@ -21,6 +21,7 @@ public class AuthStateCache {
     // PG 快照给出当前键的完整字段集合。缺字段和额外字段均不能作为更新依据。
     private static final String SAME_FIELDS = """
             local function sameFields(current, snapshot)
+                if current.membershipId ~= snapshot.membershipId then return false end
                 for name in pairs(current) do
                     if snapshot[name] == nil then return false end
                 end
@@ -195,6 +196,13 @@ public class AuthStateCache {
             redis.execute(RECOVER, List.of(key, keys.get(2), keys.get(1)), marker, "", snapshot,
                     Long.toString(STATE_TTL.toSeconds()), "lookup");
         }
+    }
+
+    /** 单条 DEL 同时废弃在途回填许可。两键都已不存在也算完成。 */
+    public boolean clearRetiredSession(UUID sessionId) {
+        AuthStateTransactions.requireOutsideTransaction();
+        String key = "iam:session:state:" + sessionId;
+        return redis.delete(List.of(key, "iam:pending-read:" + key)) != null;
     }
 
     public boolean publishSession(UUID sessionId, Supplier<String> readSnapshot) {

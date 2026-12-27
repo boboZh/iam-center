@@ -31,12 +31,13 @@ reader() {
 denied() {
     reader "$@" | grep -q '^NOPERM'
 }
-set -- iam:account:ver:1 iam:tenant:2 iam:membership:1:2 iam:entitlement:2:FORM iam:session:state:3
+set -- iam:account:ver:1 iam:tenant:2 iam:membership:1:2:4 iam:entitlement:2:FORM iam:session:state:3
 for key do
     REDISCLI_AUTH="$iam_password" redis-cli -s "$tmp/socket" --user iam SET "$key" ok | grep -qx OK
     reader GET "$key" | grep -qx ok
 done
 [ "$(reader MGET "$@" | grep -cx ok)" = 5 ]
+denied GET iam:membership:1:2
 denied GET iam:entitlement:2:REPORT
 denied MGET "$@" iam:private
 denied SET "$1" bad
@@ -50,8 +51,9 @@ denied GET iam:entitlement:2:STORE_DEMO
 store_reader() {
     REDISCLI_AUTH="$store_password" redis-cli -s "$tmp/socket" --user store_demo_auth_reader --raw "$@"
 }
+store_reader GET iam:membership:1:2 | grep -q '^NOPERM'
 store_reader GET iam:entitlement:2:FORM | grep -q '^NOPERM'
-store_reader MGET iam:account:ver:1 iam:tenant:2 iam:membership:1:2 iam:entitlement:2:STORE_DEMO iam:session:state:3 |
+store_reader MGET iam:account:ver:1 iam:tenant:2 iam:membership:1:2:4 iam:entitlement:2:STORE_DEMO iam:session:state:3 |
     grep -cx ok | grep -qx 5
 store_reader GET iam:portal:handoff:1 | grep -q '^NOPERM'
 store_reader SET iam:entitlement:2:STORE_DEMO bad | grep -q '^NOPERM'

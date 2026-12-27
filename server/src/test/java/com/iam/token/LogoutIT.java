@@ -31,6 +31,7 @@ import org.springframework.security.oauth2.server.authorization.client.Registere
 import org.springframework.test.context.TestPropertySource;
 import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 
+import static com.iam.support.Memberships.current;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
@@ -180,7 +181,8 @@ class LogoutIT extends SessionFixture {
         jdbc.update("INSERT INTO iam_client_metadata(registered_client_id,client_type,product_id) VALUES (?,'WEB',?)",
                 client.getId(), product);
         UUID lastSid = UUID.randomUUID();
-        var last = store.create(new RefreshTokenStore.NewSession(lastSid, account, 2, elsewhere, code, client,
+        var last = store.create(new RefreshTokenStore.NewSession(lastSid, account, 2, elsewhere,
+                current(jdbc, account, elsewhere), code, client,
                 "WEB", client.getScopes(), null), jwt -> {});
         String[] credential = entry.equals("cookie") ? cookie(first)
                 : new String[]{"Authorization", "Bearer " + original.accessToken().getTokenValue()};

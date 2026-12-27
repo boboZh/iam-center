@@ -1,6 +1,8 @@
 #!/bin/sh
 set -eu
 cd "$(dirname "$0")/../.."
+# Copying the template must not opt an environment into real SMS delivery.
+test "$(grep '^IAM_SMS_ALIYUN_ENABLED=' deploy/.env.example)" = 'IAM_SMS_ALIYUN_ENABLED=false'
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 mkdir -p "$tmp/deploy/redis" "$tmp/bin"

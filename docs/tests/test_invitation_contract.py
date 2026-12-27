@@ -44,9 +44,29 @@ class InvitationContract(unittest.TestCase):
         validator.validate(response["examples"]["administrator"]["value"])
         self.assertFalse(validator.is_valid({"initial_password": "example", "must_change_password": False}))
 
+    def test_targets(self):
+        create = self.request(self.admin)
+        phone = {"phone": "13800000000"}
+        ids = ["550e8400-e29b-41d4-a716-44665544000" + n for n in "12"]
+        create.validate(dict(phone, target_product_ids=ids))
+        create.validate(dict(phone, target_product_ids=[]))
+        create.validate(dict(phone, target_product_id=ids[0]))
+        for bad in (None, ids[0], ids * 2, [None], ["bad"]):
+            self.assertFalse(create.is_valid(dict(phone, target_product_ids=bad)))
+        self.assertFalse(create.is_valid(dict(phone, target_product_id=ids[0], target_product_ids=ids)))
+
     def test_preview_and_confirmation(self):
         schema = self.paths["/api/invitations/preview"]["post"]["responses"]["200"]["content"]["application/json"]["schema"]
-        self.assertEqual(set(schema["properties"]), {"tenant_name", "phone_masked", "product_name", "expires_at"})
+        self.assertEqual(set(schema["properties"]), {"tenant_name", "phone_masked", "products", "expires_at",
+                                                    "identity_status", "current_phone_masked"})
+        preview = Draft202012Validator(schema)
+        sample = dict(tenant_name="企业", phone_masked="138****5678", products=[], expires_at=1)
+        preview.validate(dict(sample, identity_status="MATCH"))
+        mismatch = dict(sample, identity_status="MISMATCH")
+        preview.validate(dict(mismatch, current_phone_masked="139****1234"))
+        self.assertFalse(preview.is_valid(mismatch))
+        self.assertFalse(preview.is_valid(dict(mismatch, current_phone_masked="13900001234")))
+        self.assertFalse(preview.is_valid(dict(sample, identity_status="MATCH", current_phone_masked="139****1234")))
         accept = self.request("/api/invitations/accept")
         body = {"confirm": True, "invitation_token": "secret"}
         accept.validate(body)
@@ -55,20 +75,25 @@ class InvitationContract(unittest.TestCase):
             self.assertFalse(accept.is_valid({**body, **bad}))
 
     def test_product_handoff_and_grant(self):
-        schema = self.paths["/api/invitations/accept"]["post"]["responses"]["200"]["content"]["application/json"]["schema"]
+        response = self.paths["/api/invitations/accept"]["post"]["responses"]["200"]["content"]["application/json"]
+        schema = response["schema"]
         result = Draft202012Validator(schema)
+        result.validate(response["example"])
         tenant = "550e8400-e29b-41d4-a716-446655440000"
-        base = {"tenant_id": tenant, "target_product_id": tenant}
-        result.validate({"tenant_id": tenant, "next": "JOINED"})
+        joined = {"tenant_id": tenant, "next": "JOINED"}
+        base = {"product_name": "填报", "product_code": "FORM"}
+        result.validate(dict(joined, products=[]))
         handoff = dict(base, next="OPEN_PRODUCT", entry_url="https://form.example.com", invitation_context="A"*43)
-        result.validate(handoff)
-        for change in ({"entry_url": "http://bad"}, {"invitation_context": "bad"}, {"next": "JOINED"}):
-            self.assertFalse(result.is_valid({**handoff, **change}))
-        result.validate(dict(base, next="UNAVAILABLE", reason="PRODUCT_NOT_SUBSCRIBED"))
-        self.assertFalse(result.is_valid(dict(base, next="UNAVAILABLE", reason="LOCAL_USER_NOT_AUTHORIZED")))
+        unavailable = dict(base, product_code="OTHER", next="UNAVAILABLE", reason="PRODUCT_NOT_SUBSCRIBED")
+        result.validate(dict(joined, products=[handoff, unavailable]))
+        for change in ({"entry_url": "http://bad"}, {"invitation_context": "bad"}, {"next": "JOINED"},
+                       {"tenant_id": tenant}):
+            self.assertFalse(result.is_valid(dict(joined, products=[{**handoff, **change}])))
+        for change in ({"reason": "LOCAL_USER_NOT_AUTHORIZED"}, {"entry_url": "https://form.example.com"}):
+            self.assertFalse(result.is_valid(dict(joined, products=[{**unavailable, **change}])))
         params = self.paths["/oauth2/authorize"]["get"]["parameters"]
         self.assertEqual(next(p for p in params if p["name"] == "invitation_context")["schema"],
-                         schema["oneOf"][1]["properties"]["invitation_context"])
+                         schema["properties"]["products"]["items"]["oneOf"][0]["properties"]["invitation_context"])
         grant = self.paths["/internal/iam/tenants/{tenant_id}/members/{account_id}/invitation-grant"]["get"]
         self.assertEqual(grant["security"], [{"Service": []}])
         body = Draft202012Validator(grant["responses"]["200"]["content"]["application/json"]["schema"])

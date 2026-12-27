@@ -27,17 +27,18 @@ class AliyunSmsGatewayTest {
                     "IAM_SMS_ALIYUN_ACCESS_KEY_ID=example", "IAM_SMS_ALIYUN_ACCESS_KEY_SECRET=example",
                     "IAM_SMS_ALIYUN_SIGN_NAME=测试签名", "IAM_SMS_ALIYUN_TEMPLATE_CODE=SMS_123");
 
-    @Test
-    void productionWithCompleteConfigurationUsesOnlyRealChannel() {
-        runner.withPropertyValues("spring.profiles.active=prod", "iam.sms.mock=true").run(context -> {
-            assertThat(context).hasSingleBean(SmsGateway.class).doesNotHaveBean(MockSmsGateway.class);
-            assertThat(context.getBean(SmsGateway.class)).isInstanceOf(AliyunSmsGateway.class);
+    @ParameterizedTest
+    @ValueSource(strings = {"local", "test", "prod"})
+    void completeConfigurationUsesOnlyRealChannel(String profiles) {
+        runner.withPropertyValues("spring.profiles.active=" + profiles, "iam.sms.mock=true").run(context -> {
+            assertThat(context.getBeanProvider(SmsGateway.class).getIfAvailable()).isInstanceOf(AliyunSmsGateway.class);
+            assertThat(context).doesNotHaveBean(MockSmsGateway.class);
             assertThat(context.getBean(Client.class)).isInstanceOf(AliyunSmsClient.class);
         });
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"local", "test", "dev", "dev,test"})
+    @ValueSource(strings = {"dev", "local,dev"})
     void developmentNeverSendsEvenWhenRealSettingsArePresent(String profiles) {
         runner.withPropertyValues("spring.profiles.active=" + profiles).run(context ->
                 assertThat(context).hasSingleBean(MockSmsGateway.class).doesNotHaveBean(Client.class));
@@ -47,10 +48,23 @@ class AliyunSmsGatewayTest {
     @ValueSource(strings = {"IAM_SMS_ALIYUN_ENABLED=false", "IAM_SMS_ALIYUN_SIGN_NAME=",
             "IAM_SMS_ALIYUN_ACCESS_KEY_ID=", "IAM_SMS_ALIYUN_ACCESS_KEY_SECRET=",
             "IAM_SMS_ALIYUN_TEMPLATE_CODE=invalid", "IAM_SMS_ALIYUN_ENDPOINT=dysmsapi.aliyuncs.com.example",
-            "spring.profiles.active=prod,dev", "spring.profiles.active=test,production"})
+            "spring.profiles.active=dev,test", "spring.profiles.active=prod,dev", "spring.profiles.active=test,production"})
     void missingOrAmbiguousSettingsNeverFallBackToMock(String override) {
         runner.withPropertyValues(override).run(context ->
                 assertThat(context).doesNotHaveBean(SmsGateway.class).doesNotHaveBean(Client.class));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"local", "test"})
+    void incompleteRealConfigurationDoesNotEnableMock(String profile) {
+        runner.withPropertyValues("spring.profiles.active=" + profile, "IAM_SMS_ALIYUN_SIGN_NAME=")
+                .run(context -> assertThat(context).doesNotHaveBean(SmsGateway.class).doesNotHaveBean(Client.class));
+    }
+
+    @Test
+    void disabledTestEnvironmentHasNoGateway() {
+        runner.withPropertyValues("spring.profiles.active=test", "IAM_SMS_ALIYUN_ENABLED=false")
+                .run(context -> assertThat(context).doesNotHaveBean(SmsGateway.class).doesNotHaveBean(Client.class));
     }
 
     @Test

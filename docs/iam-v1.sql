@@ -1,4 +1,4 @@
--- IAM V1 / PostgreSQL 16。空 schema 基线，阶段 2 按段拆分 Flyway，非存量库升级脚本。
+-- IAM V1 / PostgreSQL 16。V14 空 schema 结构基线。部署通过 Flyway 升级，禁止在存量库直接执行本文件。
 -- 服务按统一 Clock 写入 UTC 时间，期限精确到整秒。版本不得回退，限制在 JS 安全整数内。
 -- V1 core
 CREATE DOMAIN iam_version AS bigint CHECK (VALUE BETWEEN 1 AND 9007199254740991);
@@ -47,7 +47,7 @@ CREATE TRIGGER keep_tenant_code BEFORE UPDATE ON iam_tenant
     FOR EACH ROW EXECUTE FUNCTION iam_keep_tenant_code();
 
 -- 服务端在建租事务中为每个租户创建唯一的 TENANT_ADMIN 专用账号及管理员关系，禁止跨租、停用或移除该管理员。
--- 服务锁定账号和租户，禁止 PLATFORM 入租。PERSONAL 不得提升为管理员，加入或恢复只写 MEMBER，重加复用原行并递增版本。
+-- 服务锁定账号和租户，禁止 PLATFORM 入租。PERSONAL 不得提升为管理员，加入只写 MEMBER，重加新建版本为 1 的关系。
 CREATE TABLE iam_account_tenant (
     id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
     account_id uuid NOT NULL REFERENCES iam_account,
@@ -338,7 +338,6 @@ CREATE TABLE iam_tenant_invitation (
     tenant_id uuid NOT NULL REFERENCES iam_tenant,
     phone text NOT NULL CHECK (phone ~ '^[0-9]{11}$'),
     member_name text CHECK (member_name ~ '[^[:space:]]'),
-    target_product_id uuid REFERENCES iam_product,
     inviter_account_id uuid NOT NULL REFERENCES iam_account,
     token_hash text NOT NULL UNIQUE CHECK (token_hash ~ '^[0-9a-f]{64}$'),
     status text NOT NULL DEFAULT 'PENDING' CHECK (status IN ('PENDING','ACCEPTED','REVOKED','EXPIRED')),
@@ -360,5 +359,53 @@ CREATE TABLE iam_tenant_invitation (
 CREATE UNIQUE INDEX invitation_pending_phone ON iam_tenant_invitation(tenant_id,phone) WHERE status='PENDING';
 CREATE INDEX invitation_history ON iam_tenant_invitation(tenant_id,created_at DESC,invitation_id);
 
--- V10 仅标识本次入企，移除时清空，历史邀请不可再次授予基础访问。
+-- V10 仅标识本次入企，移除时保留，历史邀请不可再次授予基础访问。
 ALTER TABLE iam_account_tenant ADD COLUMN join_invitation_id uuid UNIQUE REFERENCES iam_tenant_invitation(invitation_id);
+
+-- V11 一次入企可定向多个产品，按邀请时的顺序展示。此表不保存员工的当前权限。
+CREATE TABLE iam_invitation_product (
+    invitation_id uuid NOT NULL REFERENCES iam_tenant_invitation,
+    product_id uuid NOT NULL REFERENCES iam_product,
+    position integer NOT NULL CHECK (position > 0),
+    PRIMARY KEY (invitation_id, product_id),
+    UNIQUE (invitation_id, position)
+);
+
+-- V12 只扩表。两处旧外键、旧唯一性和全部历史记录仍然保留。
+ALTER TABLE iam_account_tenant ADD CONSTRAINT membership_identity UNIQUE (id,account_id,tenant_id);
+ALTER TABLE iam_recent_tenant ADD COLUMN membership_id uuid;
+ALTER TABLE iam_refresh_session ADD COLUMN membership_id uuid;
+ALTER TABLE iam_refresh_session_archive ADD COLUMN membership_id uuid;
+ALTER TABLE iam_audit_log
+    ADD COLUMN membership_id uuid,
+    ADD COLUMN subject_account_id uuid,
+    ADD COLUMN product_id uuid,
+    ADD COLUMN before_version iam_version,
+    ADD COLUMN after_version iam_version;
+
+CREATE INDEX recent_membership ON iam_recent_tenant(membership_id);
+CREATE INDEX refresh_membership ON iam_refresh_session(membership_id,status,session_id)
+    WHERE membership_id IS NOT NULL;
+CREATE INDEX audit_membership ON iam_audit_log(tenant_id,membership_id,created_at DESC,id)
+    WHERE membership_id IS NOT NULL;
+
+-- V13 入企永久保留原关系，新任期另建一行。
+ALTER TABLE iam_recent_tenant ADD CONSTRAINT recent_membership_fk
+    FOREIGN KEY (membership_id,account_id,tenant_id) REFERENCES iam_account_tenant(id,account_id,tenant_id) NOT VALID;
+ALTER TABLE iam_refresh_session ADD CONSTRAINT refresh_membership_fk
+    FOREIGN KEY (membership_id,account_id,tenant_id) REFERENCES iam_account_tenant(id,account_id,tenant_id) NOT VALID;
+ALTER TABLE iam_recent_tenant VALIDATE CONSTRAINT recent_membership_fk;
+ALTER TABLE iam_refresh_session VALIDATE CONSTRAINT refresh_membership_fk;
+ALTER TABLE iam_recent_tenant ALTER COLUMN membership_id SET NOT NULL;
+ALTER TABLE iam_recent_tenant DROP CONSTRAINT iam_recent_tenant_account_id_tenant_id_fkey;
+ALTER TABLE iam_refresh_session DROP CONSTRAINT iam_refresh_session_account_id_tenant_id_fkey;
+ALTER TABLE iam_account_tenant DROP CONSTRAINT iam_account_tenant_account_id_tenant_id_key;
+CREATE UNIQUE INDEX membership_one_current ON iam_account_tenant(account_id,tenant_id) WHERE status <> 'REMOVED';
+CREATE INDEX membership_history ON iam_account_tenant(tenant_id,account_id,joined_at DESC,id DESC);
+
+-- V14 缺少任期的旧租户会话只能保持撤销。平台会话不能绑定关系。
+ALTER TABLE iam_refresh_session ADD CONSTRAINT refresh_session_membership_scope CHECK (
+    (tenant_id IS NOT NULL OR membership_id IS NULL)
+    AND (tenant_id IS NULL OR membership_id IS NOT NULL OR status='REVOKED')
+) NOT VALID;
+ALTER TABLE iam_refresh_session VALIDATE CONSTRAINT refresh_session_membership_scope;

@@ -16,17 +16,18 @@ import static org.assertj.core.api.Assertions.assertThat;
 class MockSmsGatewayTest {
     private final ApplicationContextRunner runner = new ApplicationContextRunner()
             .withBean(AdjustableClock.class, () -> new AdjustableClock(Instant.EPOCH))
-            .withUserConfiguration(SmsProperties.class, MockSmsGateway.class);
+            .withUserConfiguration(SmsProperties.class, MockSmsGateway.class)
+            .withPropertyValues("IAM_SMS_ALIYUN_ENABLED=false");
 
     @ParameterizedTest
-    @ValueSource(strings = {"dev", "test", "local", "dev,test"})
+    @ValueSource(strings = {"dev", "local", "local,dev"})
     void explicitDevelopmentProfilesOnly(String profiles) {
         runner.withPropertyValues("spring.profiles.active=" + profiles)
                 .run(context -> assertThat(context).hasSingleBean(SmsGateway.class));
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"prod", "production", "staging", "prod,dev", "local,production", "test,other"})
+    @ValueSource(strings = {"test", "dev,test", "prod", "production", "staging", "prod,dev", "local,production", "test,other"})
     void unknownOrMixedProfilesCannotEnableMock(String profiles) {
         runner.withPropertyValues("spring.profiles.active=" + profiles, "iam.sms.mock=true")
                 .run(context -> assertThat(context).doesNotHaveBean(SmsGateway.class));

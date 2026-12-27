@@ -8,6 +8,7 @@ import java.util.UUID;
 import com.iam.common.LogSanitizer;
 import org.junit.jupiter.api.Test;
 
+import static com.iam.support.Memberships.stateKey;
 import static org.assertj.core.api.Assertions.assertThat;
 
 class CurrentIdentityIT extends WebAuthFixture {
@@ -169,7 +170,7 @@ class CurrentIdentityIT extends WebAuthFixture {
     void pendingCandidateChangeFailsClosed() throws Exception {
         String at = businessSession(tenant("MEMBER", 0)).accessToken().getTokenValue();
         UUID other = tenant("MEMBER", 1);
-        String key = "iam:membership:" + account + ":" + other;
+        String key = stateKey(jdbc, account, other);
         jdbc.update("INSERT INTO iam_auth_state_guard(state_key,operation_id) VALUES (?,?)", key, UUID.randomUUID());
         try {
             assertThat(get(ME, at, null).statusCode()).isEqualTo(503);

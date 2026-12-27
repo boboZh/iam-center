@@ -56,13 +56,13 @@ class AdminAccess {
                            EXISTS (SELECT FROM iam_auth_state_guard
                                    WHERE state_key IN ('iam:account:ver:' || a.account_id::text,
                                        'iam:tenant:' || s.tenant_id::text,
-                                       'iam:membership:' || a.account_id::text || ':' || s.tenant_id::text)) AS blocked,
+                                       'iam:membership:' || a.account_id::text || ':' || s.tenant_id::text || ':' || s.membership_id::text)) AS blocked,
                            s.status='ACTIVE' AND s.idle_expires_at>now() AND s.absolute_expires_at>now() AS live,
                            a.status='ACTIVE' AS enabled, a.must_change_password,
                            a.account_token_version=? AND s.account_token_version=a.account_token_version AS current_version
                     FROM iam_refresh_session s JOIN iam_account a USING(account_id)
                     LEFT JOIN iam_tenant t ON t.tenant_id=s.tenant_id
-                    LEFT JOIN iam_account_tenant m ON m.account_id=a.account_id AND m.tenant_id=s.tenant_id
+                    LEFT JOIN iam_account_tenant m ON m.account_id=a.account_id AND m.tenant_id=s.tenant_id AND m.id=s.membership_id
                     WHERE s.session_id=? AND s.account_id=? AND s.audience='IAM_ADMIN' AND s.tenant_id IS NOT DISTINCT FROM ?
                 """, (row, i) -> {
                     if (row.getBoolean("blocked")) {

@@ -52,11 +52,11 @@ class AuthStateLookupIT extends SessionFixture {
     @BeforeEach
     void session() {
         create("WEB");
-        context = new AuthStateLookup.Context(account, tenant, "FORM", sid);
+        context = new AuthStateLookup.Context(account, tenant, input("WEB", sid).membership().id(), "FORM", sid);
         redis.delete(context.keys().values());
         body = """
-                {"accountId":"%s","tenantId":"%s","productCode":"FORM","sid":"%s"}
-                """.formatted(account, tenant, sid);
+                {"accountId":"%s","tenantId":"%s","membershipId":"%s","productCode":"FORM","sid":"%s"}
+                """.formatted(account, tenant, context.membership(), sid);
     }
 
     private HttpResponse<String> post(HttpClient client, String input) throws Exception {
@@ -70,12 +70,15 @@ class AuthStateLookupIT extends SessionFixture {
     void requiresServiceProductAndExactOwnership() throws Exception {
         assertThat(post(tls.anonymous, body).statusCode()).isEqualTo(401);
         assertThat(post(tls.service, body.replace("FORM", "OTHER")).statusCode()).isEqualTo(403);
-        for (UUID id : new UUID[]{account,tenant,sid}) {
+        for (UUID id : new UUID[]{account,tenant,context.membership(),sid}) {
             var response = post(tls.service, body.replace(id.toString(), UUID.randomUUID().toString()));
             assertThat(response.statusCode()).isEqualTo(404);
             assertThat(response.body()).contains("AUTH_CONTEXT_NOT_FOUND");
         }
-        for (String input : new String[]{body.replace("FORM","IAM_ADMIN"), body.replace("}",",\"x\":1}"),
+        for (String input : new String[]{body.replace("FORM","IAM_ADMIN"),
+                body.replace("membershipId","membershipIds"),
+                body.replace("\"membershipId\":\"" + context.membership() + "\",", ""),
+                body.replace("{","{\"membershipId\":\"" + context.membership() + "\","), body.replace("}",",\"x\":1}"),
                 body.replace("{","{\"sid\":null,"), body + "{}", body.replace(account.toString(),"1-1-1-1-1")}) {
             assertThat(post(tls.service, input).statusCode()).isEqualTo(400);
         }
@@ -86,6 +89,7 @@ class AuthStateLookupIT extends SessionFixture {
     void singleMissingKeyReturnsOneCompleteSnapshotOverMutualTls() throws Exception {
         var initial = post(tls.service, body);
         assertThat(initial.statusCode()).isEqualTo(200);
+        assertThat(initial.headers().firstValue("Cache-Control")).contains("no-store");
         var expected = json.readTree(initial.body());
         assertThat(expected.at("/entitlement/startsAt").isIntegralNumber()).isTrue();
         for (var key : context.keys().entrySet()) {
@@ -112,6 +116,23 @@ class AuthStateLookupIT extends SessionFixture {
         assertThat(states.at("/entitlement/status").asText()).isEqualTo("ACTIVE");
         assertThat(states.at("/entitlement/expiresAt").isNull()).isTrue();
         assertThat(states.at("/membership/version").asInt()).isEqualTo(4);
+        assertThat(states.at("/membership/membershipId").asText()).isEqualTo(context.membership().toString());
+        assertThat(states.at("/session/membershipId").asText()).isEqualTo(context.membership().toString());
+    }
+
+    @Test
+    void guardForAnotherMembershipCannotBlockThisLookup() throws Exception {
+        String prefix = "iam:membership:" + account + ":" + tenant;
+        UUID operation = UUID.randomUUID();
+        jdbc.update("INSERT INTO iam_auth_state_guard(state_key,operation_id) VALUES (?,?)",
+                prefix + ":" + UUID.randomUUID(), operation);
+        assertThat(json.readTree(post(tls.service, body).body()).at("/membership/status").asText()).isEqualTo("ACTIVE");
+        jdbc.update("INSERT INTO iam_auth_state_guard(state_key,operation_id) VALUES (?,?)",
+                context.keys().get("membership"), operation);
+        var blocked = json.readTree(post(tls.service, body).body()).get("membership");
+        assertThat(blocked.size()).isEqualTo(2);
+        assertThat(blocked.path("status").asText()).isEqualTo("BLOCKED");
+        assertThat(blocked.path("operationId").asText()).isEqualTo(operation.toString());
     }
 
     @Test
@@ -119,7 +140,7 @@ class AuthStateLookupIT extends SessionFixture {
         UUID operation = UUID.randomUUID();
         var keys = context.keys();
         jdbc.update("INSERT INTO iam_auth_state_guard(state_key,operation_id) VALUES (?,?)", keys.get("account"), operation);
-        redis.opsForValue().set(keys.get("membership"), "{\"status\":\"DISABLED\",\"version\":9}");
+        redis.opsForValue().set(keys.get("membership"), "{\"status\":\"DISABLED\",\"version\":9,\"membershipId\":\"" + context.membership() + "\"}");
         redis.opsForValue().set(keys.get("session"), "{\"status\":\"REVOKED\"}");
         redis.opsForValue().set(keys.get("tenant"), "{\"status\":\"BLOCKED\",\"operationId\":\"" + operation + "\"}");
         var states = json.readTree(post(tls.service, body).body());
@@ -150,7 +171,7 @@ class AuthStateLookupIT extends SessionFixture {
         var keys = context.keys();
         redis.opsForValue().set(keys.get("account"), "{");
         redis.opsForValue().set(keys.get("session"), "{}");
-        redis.opsForValue().set(keys.get("membership"), "{\"status\":\"DISABLED\",\"version\":9}");
+        redis.opsForValue().set(keys.get("membership"), "{\"status\":\"DISABLED\",\"version\":9,\"membershipId\":\"" + context.membership() + "\"}");
         redis.opsForValue().set(keys.get("entitlement"), "{}");
         redis.opsForValue().set(keys.get("tenant"), "{\"status\":\"BLOCKED\"}");
         var result = lookup.read(context);
@@ -182,6 +203,25 @@ class AuthStateLookupIT extends SessionFixture {
         redis.opsForValue().set(keys.get("session"), renewed);
         lookup.read(context);
         assertThat(redis.opsForValue().get(keys.get("session"))).isEqualTo(renewed);
+    }
+
+    @Test
+    void wrongMembershipDoesNotProtectAnUnrelatedHigherVersionOrDeadline() throws Exception {
+        String old = "iam:membership:" + account + ":" + tenant;
+        redis.opsForValue().set(old, "legacy");
+        var initial = lookup.read(context);
+        for (String field : new String[]{"session", "membership"}) {
+            var value = json.readValue(initial.get(field), com.fasterxml.jackson.databind.node.ObjectNode.class);
+            value.put("membershipId", UUID.randomUUID().toString());
+            String counter = field.equals("membership") ? "version" : "idleExpiresAt";
+            value.put(counter, value.get(counter).asLong() + 5);
+            redis.opsForValue().set(context.keys().get(field), value.toString());
+        }
+        lookup.read(context);
+        for (String field : new String[]{"session", "membership"}) {
+            assertThat(redis.opsForValue().get(context.keys().get(field))).isEqualTo(initial.get(field));
+        }
+        assertThat(redis.opsForValue().get(old)).isEqualTo("legacy");
     }
 
     @Test

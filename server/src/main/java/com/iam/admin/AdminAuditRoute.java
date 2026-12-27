@@ -47,11 +47,12 @@ final class AdminAuditRoute {
         String accounts = "/api/admin/accounts";
         String tenants = "/api/admin/tenants";
         String members = tenants + "/{tenant}/members";
+        String membership = tenants + "/{tenant}/memberships/{id}";
         String subscriptions = tenants + "/{tenant}/subscriptions";
         String products = "/api/admin/products";
         String clients = "/api/admin/clients";
         passwordReset = mvc.pattern(POST, accounts + "/{id}/reset-password");
-        memberRemoval = mvc.pattern(DELETE, members + "/{id}");
+        memberRemoval = mvc.pattern(DELETE, membership);
         String invitations = tenants + "/{tenant}/invitations";
         var create = mvc.pattern(POST, invitations);
         var revoke = mvc.pattern(POST, invitations + "/{id}/revoke");
@@ -76,7 +77,7 @@ final class AdminAuditRoute {
                 new Route(mvc.pattern(PATCH, tenants + "/{tenant}"), "TENANT_RENAME", "iam_tenant", "tenant"),
                 new Route(mvc.pattern(PUT, tenants + "/{tenant}/status"), "TENANT_STATUS", "iam_tenant", "tenant"),
                 new Route(mvc.pattern(GET, members), "MEMBER_LIST", "iam_account_tenant"),
-                new Route(mvc.pattern(PATCH, members + "/{id}"), "MEMBER_UPDATE", "iam_account_tenant", "id"),
+                new Route(mvc.pattern(PATCH, membership), "MEMBER_UPDATE", "iam_account_tenant", "id"),
                 new Route(memberRemoval, "MEMBER_REMOVE", "iam_account_tenant", "id"),
 
                 new Route(mvc.pattern(GET, products), "PRODUCT_LIST", "iam_product"),

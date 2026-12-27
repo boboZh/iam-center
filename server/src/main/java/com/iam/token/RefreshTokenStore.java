@@ -16,12 +16,14 @@ import java.util.function.Consumer;
 import com.iam.audit.SecurityAudit;
 import com.iam.common.BusinessException;
 import com.iam.common.ErrorCode;
+import com.iam.infrastructure.AuthStateKey;
 import com.iam.common.SessionDigest;
 import com.iam.identity.AccountAccessService;
 import com.iam.infrastructure.AuthStateTransactions;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.dao.DataAccessException;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.support.SqlArrayValue;
 import org.springframework.security.oauth2.core.AuthorizationGrantType;
 import org.springframework.security.oauth2.core.OAuth2AuthenticationException;
 import org.springframework.security.oauth2.core.OAuth2ErrorCodes;
@@ -31,10 +33,12 @@ import org.springframework.security.oauth2.server.authorization.client.JdbcRegis
 import org.springframework.security.oauth2.server.authorization.client.RegisteredClient;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.TransactionException;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.util.Assert;
 
 @Component
 public final class RefreshTokenStore {
+    private static final int IMMEDIATE_REVOCATION_LIMIT = 8;
     private final JdbcTemplate jdbc;
     private final AuthStateTransactions transactions;
     private final OutboxOperations outbox;
@@ -67,9 +71,17 @@ public final class RefreshTokenStore {
     }
 
     /** 只接收服务端认证上下文，sid 由授权流程预分配。 */
-    public record NewSession(UUID sid, UUID account, long accountVersion, UUID tenant, String audience,
+    public record Membership(UUID id, long version) {
+        public Membership {
+            Assert.notNull(id, "Missing membership id");
+            Assert.isTrue(version > 0 && version <= 9_007_199_254_740_991L, "Invalid membership version");
+        }
+    }
+
+    public record NewSession(UUID sid, UUID account, long accountVersion, UUID tenant, Membership membership, String audience,
                              RegisteredClient client, String clientType, Set<String> scopes, String userAgent) {
         public NewSession {
+            Assert.isTrue((tenant == null) == (membership == null), "Tenant and membership must be paired");
             scopes = Set.copyOf(scopes);
         }
         @Override public String toString() { return "NewSession[sid=" + sid + "]"; }
@@ -110,7 +122,8 @@ public final class RefreshTokenStore {
 
     private Tokens create(NewSession input, Runnable verifyAuthorization, Consumer<Jwt> persistAuthorization, String device) {
         UUID sid = input.sid();
-        var locks = keys(sid, input.account(), input.tenant(), input.audience());
+        var locks = keys(sid, input.account(), input.tenant(),
+                input.membership() == null ? null : input.membership().id(), input.audience());
         Tokens result = transactions.executeWithResult(locks, ordered -> {
             var client = input.client();
             boolean web = "WEB".equals(input.clientType());
@@ -138,14 +151,24 @@ public final class RefreshTokenStore {
 
     /** 持有新旧会话及双方授权状态锁，只读取来源会话，切换不会消费或延长原凭证。 */
     public Tokens switchTenant(AccessTokenVerifier.Claims source, UUID target) {
+        if ("IAM_ADMIN".equals(source.audience()) || source.tenant() == null) {
+            authority.require(source, clock.instant(), false);
+            throw new BusinessException(ErrorCode.ACCESS_DENIED);
+        }
         UUID sid = UUID.randomUUID();
-        var locks = keys(source.sid(), source.actor(), source.tenant(), source.audience());
-        locks.addAll(keys(sid, source.actor(), target, source.audience()));
+        var candidates = jdbc.query("""
+                SELECT id,membership_version FROM iam_account_tenant
+                WHERE account_id=? AND tenant_id=? AND status='ACTIVE' AND removed_at IS NULL
+                """, (row, i) -> new Membership(row.getObject(1, UUID.class), row.getLong(2)), source.actor(), target);
+        if (candidates.size() != 1) {
+            authority.require(source, clock.instant(), false);
+            throw new BusinessException(ErrorCode.ACCESS_DENIED);
+        }
+        Membership selected = candidates.getFirst();
+        var locks = keys(source.sid(), source.actor(), source.tenant(), source.membership(), source.audience());
+        locks.addAll(keys(sid, source.actor(), target, selected.id(), source.audience()));
         Tokens result = transactions.executeWithResult(locks, ordered -> {
             authority.require(source, clock.instant(), false);
-            if ("IAM_ADMIN".equals(source.audience()) || source.tenant() == null) {
-                throw new BusinessException(ErrorCode.ACCESS_DENIED);
-            }
             var client = new JdbcRegisteredClientRepository(jdbc).findByClientId(source.clientId());
             if (client == null) throw new BusinessException(ErrorCode.SESSION_REVOKED);
             try {
@@ -169,7 +192,7 @@ public final class RefreshTokenStore {
             }
             // 共享锁等待可能跨过 AT 或来源订阅截止时间。
             authority.require(source, clock.instant(), false);
-            var input = new NewSession(sid, source.actor(), source.version(), target, source.audience(), client,
+            var input = new NewSession(sid, source.actor(), source.version(), target, selected, source.audience(), client,
                     source.clientType(), scopes, null);
             try {
                 Instant now = clock.instant().truncatedTo(ChronoUnit.SECONDS);
@@ -200,10 +223,11 @@ public final class RefreshTokenStore {
 
     private void rememberTenant(NewSession input) {
         int saved = jdbc.update("""
-                INSERT INTO iam_recent_tenant(account_id,product_id,tenant_id)
-                SELECT ?,id,? FROM iam_product WHERE product_code=?
-                ON CONFLICT (account_id,product_id) DO UPDATE SET tenant_id=excluded.tenant_id,updated_at=clock_timestamp()
-                """, input.account(), input.tenant(), input.audience());
+                INSERT INTO iam_recent_tenant(account_id,product_id,tenant_id,membership_id)
+                SELECT ?,id,?,? FROM iam_product WHERE product_code=?
+                ON CONFLICT (account_id,product_id) DO UPDATE SET tenant_id=excluded.tenant_id,
+                    membership_id=excluded.membership_id,updated_at=clock_timestamp()
+                """, input.account(), input.tenant(), input.membership().id(), input.audience());
         if (saved != 1) throw new BusinessException(ErrorCode.ACCESS_DENIED);
     }
 
@@ -213,16 +237,17 @@ public final class RefreshTokenStore {
         Instant idle = idleDeadline(now, absolute);
         // 版本只取自权威行。签名时 AccessTokenCustomizer 再核对角色、状态、guard 和全部版本。
         var principals = jdbc.queryForList("""
-                INSERT INTO iam_refresh_session(session_id, account_id, tenant_id, client_id, client_type,
+                INSERT INTO iam_refresh_session(session_id, account_id, tenant_id, membership_id, client_id, client_type,
                     audience, account_token_version, tenant_version, membership_version, entitlement_version,
                     created_at, idle_expires_at, absolute_expires_at, authorized_scopes, device_info)
-                SELECT ?, a.account_id, t.tenant_id, c.client_id, cm.client_type, coalesce(p.product_code,'IAM_ADMIN'),
+                SELECT ?, a.account_id, t.tenant_id, m.id, c.client_id, cm.client_type, coalesce(p.product_code,'IAM_ADMIN'),
                        a.account_token_version,t.tenant_version,m.membership_version,e.entitlement_version,?,?,?,?,?
                 FROM iam_account a CROSS JOIN oauth2_registered_client c
                 JOIN iam_client_metadata cm ON cm.registered_client_id=c.id
                 LEFT JOIN iam_product p ON p.id=cm.product_id
                 LEFT JOIN iam_tenant t ON t.tenant_id=?
                 LEFT JOIN iam_account_tenant m ON m.tenant_id=t.tenant_id AND m.account_id=a.account_id
+                    AND m.id=? AND m.membership_version=? AND m.status='ACTIVE' AND m.removed_at IS NULL
                 LEFT JOIN iam_tenant_subscription e ON e.tenant_id=t.tenant_id AND e.product_id=p.id
                 WHERE a.account_id=? AND a.account_token_version=? AND c.id=?
                   AND coalesce(p.product_code,'IAM_ADMIN')=?
@@ -230,7 +255,9 @@ public final class RefreshTokenStore {
                 RETURNING (SELECT coalesce(username,phone) FROM iam_account WHERE account_id=?)
                 """, String.class, sid, Timestamp.from(now), Timestamp.from(idle), Timestamp.from(absolute),
                 String.join(" ", input.scopes().stream().sorted().toList()), device,
-                input.tenant(), input.account(), input.accountVersion(), client.getId(), input.audience(),
+                input.tenant(), input.membership() == null ? null : input.membership().id(),
+                input.membership() == null ? null : input.membership().version(),
+                input.account(), input.accountVersion(), client.getId(), input.audience(),
                 input.tenant(), input.account());
         if (principals.size() != 1) {
             throw denied();
@@ -263,7 +290,7 @@ public final class RefreshTokenStore {
         return rotate(raw, client, "WECHAT_MINI", productActive);
     }
 
-    private record Owner(UUID sid, UUID account, UUID tenant, String audience) {}
+    private record Owner(UUID sid, UUID account, UUID tenant, UUID membership, Long memberVersion, String audience) {}
     private record Current(String principal, String scopes, Instant idle, Instant absolute,
                            Instant issued, Instant expiry, boolean consumed, boolean revoked) {}
 
@@ -289,11 +316,12 @@ public final class RefreshTokenStore {
         List<Owner> owners;
         try {
             owners = jdbc.query("""
-                    SELECT s.session_id,s.account_id,s.tenant_id,s.audience
+                    SELECT s.session_id,s.account_id,s.tenant_id,s.membership_id,s.membership_version,s.audience
                     FROM iam_refresh_token r JOIN iam_refresh_session s USING(session_id)
                     WHERE r.token_hash=? AND s.client_id=? AND s.client_type=?
                     """, (row, i) -> new Owner(row.getObject(1, UUID.class), row.getObject(2, UUID.class),
-                    row.getObject(3, UUID.class), row.getString(4)), digest, client.getClientId(), type);
+                    row.getObject(3, UUID.class), row.getObject(4, UUID.class), row.getObject(5, Long.class),
+                    row.getString(6)), digest, client.getClientId(), type);
         } catch (DataAccessException unavailable) {
             throw auditedRejection(ErrorCode.AUTH_STATE_UNAVAILABLE);
         }
@@ -302,7 +330,11 @@ public final class RefreshTokenStore {
         }
         var owner = owners.getFirst();
         return audit.execute(owner.account(), owner.tenant(), "REFRESH", owner.sid().toString(), () -> {
-            var locks = keys(owner.sid(), owner.account(), owner.tenant(), owner.audience());
+            // 旧租户会话缺关系，在计算锁集合之前拒绝。平台会话两者都为空。
+            if ((owner.tenant() == null) != (owner.membership() == null)) {
+                throw new BusinessException(ErrorCode.SESSION_REVOKED);
+            }
+            var locks = keys(owner.sid(), owner.account(), owner.tenant(), owner.membership(), owner.audience());
             Tokens result;
             try {
                 result = transactions.executeWithResult(locks,
@@ -329,11 +361,12 @@ public final class RefreshTokenStore {
                 JOIN iam_account a USING(account_id)
                 WHERE s.session_id=? AND r.token_hash=? AND s.client_id=? AND s.client_type=?
                   AND s.account_id=? AND s.tenant_id IS NOT DISTINCT FROM ? AND s.audience=?
+                  AND s.membership_id IS NOT DISTINCT FROM ? AND s.membership_version IS NOT DISTINCT FROM ?
                 FOR UPDATE OF s,r
                 """, (row, i) -> new Current(row.getString(1), row.getString(2), row.getTimestamp(3).toInstant(),
                 row.getTimestamp(4).toInstant(), row.getTimestamp(5).toInstant(), row.getTimestamp(6).toInstant(),
                 row.getBoolean(7), row.getBoolean(8)), sid, digest, client.getClientId(), type,
-                owner.account(), owner.tenant(), owner.audience());
+                owner.account(), owner.tenant(), owner.audience(), owner.membership(), owner.memberVersion());
         if (rows.size() != 1) {
             throw denied();
         }
@@ -398,7 +431,17 @@ public final class RefreshTokenStore {
     }
 
     public void logout(AccessTokenVerifier.Claims claims) {
-        var locks = keys(claims.sid(), claims.actor(), claims.tenant(), claims.audience());
+        UUID membership = claims.membership();
+        if (claims.tenant() != null && "IAM_ADMIN".equals(claims.audience())) {
+            // 租户管理 AT 沿用原形状，锁键只能从已验证的 sid 解析。
+            membership = jdbc.queryForList("""
+                    SELECT membership_id FROM iam_refresh_session
+                    WHERE session_id=? AND account_id=? AND tenant_id=? AND audience='IAM_ADMIN'
+                      AND membership_id IS NOT NULL
+                    """, UUID.class, claims.sid(), claims.actor(), claims.tenant()).stream().findFirst()
+                    .orElseThrow(() -> new BusinessException(ErrorCode.SESSION_REVOKED));
+        }
+        var locks = keys(claims.sid(), claims.actor(), claims.tenant(), membership, claims.audience());
         transactions.execute(locks, ordered -> {
             authority.require(claims, clock.instant(), false);
             revoke(claims.sid(), "LOGOUT");
@@ -419,6 +462,56 @@ public final class RefreshTokenStore {
     public void changePassword(AccessTokenVerifier.Claims claims, String oldPassword, String newPassword) {
         accounts.changePassword(claims.actor(), claims.version(), oldPassword, newPassword,
                 () -> authority.require(claims, clock.instant(), true));
+    }
+
+    /** 关系键已受保护。按与全局退出相同的顺序加锁，所有家族及其补偿记录随成员变更提交。 */
+    public List<UUID> revokeMembership(UUID membership, UUID account, UUID tenant, boolean removed) {
+        Assert.state(TransactionSynchronizationManager.isActualTransactionActive(),
+                "Membership revocation requires a transaction");
+        List<UUID> sessions = jdbc.queryForList("""
+                SELECT session_id FROM iam_refresh_session
+                WHERE membership_id=? AND account_id=? AND tenant_id=? AND status='ACTIVE'
+                ORDER BY session_id FOR UPDATE
+                """, UUID.class, membership, account, tenant);
+        if (sessions.isEmpty()) {
+            return sessions;
+        }
+        Object[] locked = sessions.toArray();
+        Timestamp now = Timestamp.from(clock.instant());
+        String reason = removed ? "MEMBERSHIP_REMOVED" : "MEMBERSHIP_DISABLED";
+        jdbc.update("""
+                UPDATE iam_refresh_session SET status='REVOKED',revoked_at=?,revoke_reason=?
+                WHERE session_id=ANY(?::uuid[]) AND status='ACTIVE'
+                """, now, reason, new SqlArrayValue("uuid", locked));
+        jdbc.update("""
+                UPDATE iam_refresh_token SET revoked_at=?
+                WHERE session_id=ANY(?::uuid[]) AND revoked_at IS NULL
+                """, now, new SqlArrayValue("uuid", locked));
+        // 独立语句读取两次更新后的结果，包含已消费的历史 RT。
+        int complete = jdbc.queryForObject("""
+                SELECT count(*) FROM iam_refresh_session s
+                WHERE s.session_id=ANY(?::uuid[]) AND s.status='REVOKED'
+                  AND NOT EXISTS (SELECT FROM iam_refresh_token r
+                                  WHERE r.session_id=s.session_id AND r.revoked_at IS NULL)
+                """, Integer.class, new SqlArrayValue("uuid", locked));
+        if (complete != sessions.size()) {
+            throw new BusinessException(ErrorCode.AUTH_STATE_UNAVAILABLE);
+        }
+        int queued = jdbc.update("""
+                INSERT INTO iam_auth_state_outbox(state_key,next_retry_at)
+                SELECT 'iam:session:state:' || sid::text, clock_timestamp()+interval '2 seconds'
+                FROM unnest(?::uuid[]) AS locked(sid) ORDER BY sid
+                ON CONFLICT (state_key) DO UPDATE SET next_retry_at=excluded.next_retry_at,
+                    updated_at=clock_timestamp(), retry_count=0, last_error=NULL, guard_id=NULL
+                """, new SqlArrayValue("uuid", locked));
+        Assert.state(queued == sessions.size(), "会话补偿记录写入失败");
+        return sessions;
+    }
+
+    public void publishRevocations(List<UUID> sessions) {
+        AuthStateTransactions.requireOutsideTransaction();
+        // 大批量撤销仅同步尝试首批，其余与发布失败的会话均由 Outbox 定时重试。
+        sessions.stream().limit(IMMEDIATE_REVOCATION_LIMIT).forEach(this::publish);
     }
 
     private void revoke(UUID sid, String reason) {
@@ -452,13 +545,13 @@ public final class RefreshTokenStore {
         }
     }
 
-    private static List<String> keys(UUID sid, UUID account, UUID tenant, String audience) {
+    private static List<String> keys(UUID sid, UUID account, UUID tenant, UUID membership, String audience) {
         var keys = new ArrayList<String>();
         keys.add("iam:session:state:" + sid);
         keys.add("iam:account:ver:" + account);
         if (tenant != null) {
             keys.add("iam:tenant:" + tenant);
-            keys.add("iam:membership:" + account + ":" + tenant);
+            keys.add(AuthStateKey.membership(account, tenant, membership).value());
             if (!"IAM_ADMIN".equals(audience)) {
                 keys.add("iam:entitlement:" + tenant + ":" + audience);
             }

@@ -1,16 +1,13 @@
 <script setup lang="ts">
 import { ref } from 'vue'
-import { api, Failure, user, type Status } from './api'
+import { api, Failure, user, type AdminMembership as Member } from './api'
 import Invitations from './Invitations.vue'
 import Records from './Records.vue'
 import Editor from './Editor.vue'
 
-interface Member {
-  account_id:string; member_name:string|null; display_name:string; phone_masked:string|null; member_status:Status|'REMOVED'
-  iam_role:'TENANT_ADMIN'|'MEMBER'; joined_at:number
-}
 type Action = '编辑称呼'|'禁用成员'|'恢复成员'|'移除成员'
-const path = 'tenants/' + user.value!.tenant_id + '/members'
+const tenantPath = 'tenants/' + user.value!.tenant_id
+const path = tenantPath + '/members'
 const list = ref<{refresh():void}>()
 const mode = ref<Action>()
 const item = ref<Member>()
@@ -31,7 +28,7 @@ function open(action: Action, row: Member) {
 
 async function save() {
   if (!item.value) return
-  const target = path + '/' + item.value.account_id
+  const target = tenantPath + '/memberships/' + item.value.membership_id + '?expected_version=' + item.value.membership_version
   try {
     if (mode.value === '移除成员') await api(target, 'DELETE')
     else if (mode.value === '编辑称呼') await api(target, 'PATCH', { member_name: name.value.trim() || null })
@@ -60,7 +57,7 @@ async function save() {
       </template>
       <template #head><th>成员</th><th>角色</th><th>加入日期</th><th>状态</th><th>操作</th></template>
       <template #default="{items}">
-        <tr v-for="row in items" :key="row.account_id">
+        <tr v-for="row in items" :key="row.membership_id">
           <td>{{ row.display_name }}<small>{{ row.phone_masked || '专用账号' }}</small></td>
           <td>{{ row.phone_masked === null && row.iam_role === 'TENANT_ADMIN' ? '租户管理员':'普通成员' }}</td>
           <td>{{ new Date(row.joined_at*1000).toLocaleDateString() }}</td>
@@ -71,16 +68,22 @@ async function save() {
             <button @click="open(row.member_status==='ACTIVE'?'禁用成员':'恢复成员',row)">{{ row.member_status==='ACTIVE'?'禁用':'恢复' }}</button>
             <button @click="open('移除成员',row)">移除</button>
           </td>
-          <td v-else>需重新邀请加入</td>
+          <td v-else>历史记录 · 需重新邀请加入</td>
         </tr>
       </template>
     </Records>
-    <Editor v-if="mode && item" :title="mode" :submit="save" :action="mode === '编辑称呼' ? '保存' : mode"
+    <Editor v-if="mode && item"
+      :title="mode === '移除成员' ? '确认移除员工「' + item.display_name + '」？' : mode"
+      :submit="save" :action="mode === '编辑称呼' ? '保存' : mode === '移除成员' ? '确认移除' : mode"
       :danger="mode !== '编辑称呼'" @close="mode = undefined">
       <strong>{{ item.display_name }} · {{ item.phone_masked }}</strong>
       <template v-if="mode === '编辑称呼'">
         <label>企业内称呼<input v-model="name" autocomplete="off"></label>
         <small>仅在本企业显示。留空恢复账号的全局展示名。</small>
+      </template>
+      <template v-else-if="mode === '移除成员'">
+        <small>所属企业 · {{ user?.tenant_name }}</small>
+        <p>移除后不可恢复，将立即下线其在本企业的所有会话并撤销产品管理员身份，建议业务交接完成后操作；如需暂停访问可先使用「禁用」</p>
       </template>
       <p v-else>确认在「{{ user?.tenant_name }}」执行“{{ mode }}”？变更仅影响本租户。</p>
     </Editor>

@@ -322,7 +322,7 @@ public class AccountAccessService {
                         AND NOT EXISTS (SELECT FROM iam_auth_state_guard g
                             WHERE g.state_key IN (
                                 'iam:account:ver:' || a.account_id::text,
-                                'iam:membership:' || a.account_id::text || ':' || other.tenant_id::text))))
+                                'iam:membership:' || a.account_id::text || ':' || other.tenant_id::text || ':' || other.id::text))))
                 """, Boolean.class, id);
         if (Boolean.TRUE.equals(lastAdmin)) {
             throw new BusinessException(ErrorCode.RESOURCE_CONFLICT);

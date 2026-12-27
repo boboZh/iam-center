@@ -39,6 +39,8 @@ import org.springframework.security.oauth2.server.authorization.client.Registere
 import org.springframework.security.oauth2.server.authorization.settings.ClientSettings;
 import org.springframework.test.context.TestPropertySource;
 
+import static com.iam.support.Memberships.current;
+
 @Import(WebAuthFixture.Time.class)
 @TestPropertySource(properties = {"iam.issuer=https://iam.test", "iam.login.ip-failures=6"})
 abstract class WebAuthFixture extends ContainerIntegrationTest {
@@ -107,6 +109,12 @@ abstract class WebAuthFixture extends ContainerIntegrationTest {
         return tenant;
     }
 
+    void insertPreference(UUID productId, UUID tenant) {
+        jdbc.update("""
+                INSERT INTO iam_recent_tenant(account_id,product_id,tenant_id,membership_id) VALUES (?,?,?,?)
+                """, account, productId, tenant, current(jdbc, account, tenant).id());
+    }
+
     UUID subscribedTenant() {
         UUID tenant = jdbc.queryForObject("INSERT INTO iam_tenant(tenant_code,tenant_name) VALUES (?,'tenant') RETURNING tenant_id",
                 UUID.class, "t" + UUID.randomUUID().toString().replace("-", "").substring(0, 15));
@@ -119,7 +127,8 @@ abstract class WebAuthFixture extends ContainerIntegrationTest {
 
     RefreshTokenStore.Tokens businessSession(UUID tenant) {
         String audience = jdbc.queryForObject("SELECT product_code FROM iam_product WHERE id=?", String.class, product);
-        return sessions.create(new RefreshTokenStore.NewSession(UUID.randomUUID(), account, 1, tenant, audience,
+        return sessions.create(new RefreshTokenStore.NewSession(UUID.randomUUID(), account, 1, tenant,
+                current(jdbc, account, tenant), audience,
                 web, "WEB", Set.of("openid"), "test"), jwt -> {});
     }
 
@@ -137,7 +146,8 @@ abstract class WebAuthFixture extends ContainerIntegrationTest {
 
     private String adminToken(UUID actor, UUID tenant) {
         var client = new JdbcRegisteredClientRepository(jdbc).findByClientId("iam-admin-web");
-        return sessions.create(new RefreshTokenStore.NewSession(UUID.randomUUID(), actor, 1, tenant, "IAM_ADMIN",
+        return sessions.create(new RefreshTokenStore.NewSession(UUID.randomUUID(), actor, 1, tenant,
+                current(jdbc, actor, tenant), "IAM_ADMIN",
                 client, "WEB", Set.of("openid", tenant == null ? "platform" : "tenant"), "test"), jwt -> {})
                 .accessToken().getTokenValue();
     }

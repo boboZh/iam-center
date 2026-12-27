@@ -24,6 +24,7 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 
+import static com.iam.support.Memberships.stateKey;
 import static org.assertj.core.api.Assertions.*;
 
 class InternalMembersIT extends ContainerIntegrationTest {
@@ -74,11 +75,15 @@ class InternalMembersIT extends ContainerIntegrationTest {
         // 无定向邀请的已有成员也能通过通讯录分配本地权限。
         assertThat(get(tls.service, tenant.toString(), "?keyword=Employee").body()).contains(person.toString());
         UUID invitation = jdbc.queryForObject("""
-                INSERT INTO iam_tenant_invitation(tenant_id,phone,inviter_account_id,token_hash,target_product_id,
+                INSERT INTO iam_tenant_invitation(tenant_id,phone,inviter_account_id,token_hash,
                     status,accepted_account_id,accepted_at)
-                SELECT ?,'13670993000',?,repeat('a',64),id,'ACCEPTED',?,now() FROM iam_product
-                WHERE product_code='FORM' RETURNING invitation_id
+                VALUES (?,'13670993000',?,repeat('a',64),'ACCEPTED',?,now()) RETURNING invitation_id
                 """, UUID.class, tenant, person, person);
+        jdbc.update("INSERT INTO iam_product(product_code, product_name) VALUES ('OTHERINV','Other')");
+        jdbc.update("""
+                INSERT INTO iam_invitation_product SELECT ?,id,CASE WHEN product_code='FORM' THEN 2 ELSE 1 END
+                FROM iam_product WHERE product_code IN ('FORM','OTHERINV')
+                """, invitation);
         jdbc.update("UPDATE iam_account_tenant SET join_invitation_id=? WHERE account_id=?", invitation, person);
         // 隔离测试库模拟产品自己的档案与已处理事件，两个表不属于 IAM 迁移。
         jdbc.execute("CREATE TABLE test_applied_invitation(id uuid PRIMARY KEY)");
@@ -119,13 +124,11 @@ class InternalMembersIT extends ContainerIntegrationTest {
         jdbc.update("UPDATE iam_account_tenant SET status='DISABLED' WHERE account_id=?", person);
         assertThat(json.readTree(get(tls.service, tenant.toString(), path).body()).get("invitation_id").isNull()).isTrue();
         jdbc.update("UPDATE iam_account_tenant SET status='ACTIVE' WHERE account_id=?", person);
-        jdbc.update("INSERT INTO iam_product(product_code, product_name) VALUES ('OTHERINV','Other')");
         jdbc.update("""
-                UPDATE iam_tenant_invitation SET target_product_id=(SELECT id FROM iam_product WHERE product_code='OTHERINV')
-                WHERE invitation_id=?
+                DELETE FROM iam_invitation_product WHERE invitation_id=? AND position=2
                 """, invitation);
         assertThat(json.readTree(get(tls.service, tenant.toString(), path).body()).get("invitation_id").isNull()).isTrue();
-        jdbc.update("UPDATE iam_tenant_invitation SET target_product_id=NULL WHERE invitation_id=?", invitation);
+        jdbc.update("DELETE FROM iam_invitation_product WHERE invitation_id=?", invitation);
         assertThat(json.readTree(get(tls.service, tenant.toString(), path).body()).get("invitation_id").isNull()).isTrue();
         jdbc.update("UPDATE iam_tenant_subscription SET status='DISABLED' WHERE tenant_id=?", tenant);
         assertThat(get(tls.service, tenant.toString(), path).statusCode()).isEqualTo(403);
@@ -217,6 +220,29 @@ class InternalMembersIT extends ContainerIntegrationTest {
         assertThat(response.headers().firstValue("Cache-Control").orElseThrow()).contains("no-store");
         assertThat(response.body()).doesNotContain("13812349876", "password", "iam_role");
         return json.readTree(response.body());
+    }
+
+    @Test
+    void batchPicksCurrentOrLatestHistoryOnceAndIgnoresPreviousGuard() throws Exception {
+        UUID account = add(tenant, "13812349861", "Personal", "Old", "REMOVED");
+        String oldKey = stateKey(jdbc, account, tenant);
+        jdbc.update("INSERT INTO iam_auth_state_guard(state_key,operation_id) VALUES (?,?)", oldKey, UUID.randomUUID());
+        jdbc.update("UPDATE iam_account_tenant SET removed_at=now()-interval '1 day' WHERE account_id=?", account);
+        jdbc.update("INSERT INTO iam_account_tenant(account_id,tenant_id,member_name) VALUES (?,?,'New')", account, tenant);
+        String body = json.writeValueAsString(Map.of("account_ids", List.of(account)));
+        var active = postMembers(tls.service, "active-batch", body);
+        assertThat(active.statusCode()).isEqualTo(200);
+        assertThat(json.readTree(active.body()).at("/items/0/display_name").asText()).isEqualTo("New");
+        for (String status : List.of("ACTIVE", "DISABLED", "REMOVED")) {
+            jdbc.update("""
+                    UPDATE iam_account_tenant SET status=?,removed_at=CASE WHEN ?='REMOVED' THEN now() END
+                    WHERE account_id=? AND member_name='New'
+                    """, status, status, account);
+            var members = json.readTree(batch(tls.service, body).body());
+            assertThat(members.size()).isOne();
+            assertThat(members.get(0).get("display_name").asText()).isEqualTo("New");
+            assertThat(members.get(0).get("member_status").asText()).isEqualTo(status);
+        }
     }
 
     @Test
@@ -348,7 +374,7 @@ class InternalMembersIT extends ContainerIntegrationTest {
         UUID second = add(tenant, "13670993202", "Second", null, "ACTIVE");
         String body = json.writeValueAsString(Map.of("account_ids", List.of(first, second)));
         for (String key : List.of("iam:tenant:" + tenant, "iam:entitlement:" + tenant + ":FORM",
-                "iam:account:ver:" + second, "iam:membership:" + second + ":" + tenant)) {
+                "iam:account:ver:" + second, stateKey(jdbc, second, tenant))) {
             jdbc.update("INSERT INTO iam_auth_state_guard(state_key,operation_id) VALUES (?,?)", key, UUID.randomUUID());
             var response = postMembers(tls.service, "active-batch", body);
             assertThat(response.statusCode()).as(key).isEqualTo(503);
@@ -359,7 +385,7 @@ class InternalMembersIT extends ContainerIntegrationTest {
         var items = json.readTree(postMembers(tls.service, "active-batch", body).body()).get("items");
         assertThat(items.findValuesAsText("display_name")).containsExactlyInAnyOrder("First", "Second");
         jdbc.update("UPDATE iam_account_tenant SET status='DISABLED' WHERE account_id=?", second);
-        String key = "iam:membership:" + second + ":" + tenant;
+        String key = stateKey(jdbc, second, tenant);
         jdbc.update("INSERT INTO iam_auth_state_guard(state_key,operation_id) VALUES (?,?)", key, UUID.randomUUID());
         assertThat(postMembers(tls.service, "active-batch", body).statusCode()).isEqualTo(503);
         jdbc.update("DELETE FROM iam_auth_state_guard WHERE state_key=?", key);

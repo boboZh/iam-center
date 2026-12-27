@@ -40,10 +40,10 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 class AuthStateControllerTest {
     private final AuthStateLookup lookup = mock(AuthStateLookup.class);
     private final AuthStateLookup.Context context = new AuthStateLookup.Context(
-            UUID.randomUUID(), UUID.randomUUID(), "FORM", UUID.randomUUID());
+            UUID.randomUUID(), UUID.randomUUID(), UUID.randomUUID(), "FORM", UUID.randomUUID());
     private final String body = """
-            {"accountId":"%s","tenantId":"%s","productCode":"FORM","sid":"%s"}
-            """.formatted(context.account(), context.tenant(), context.sid());
+            {"accountId":"%s","tenantId":"%s","membershipId":"%s","productCode":"FORM","sid":"%s"}
+            """.formatted(context.account(), context.tenant(), context.membership(), context.sid());
     private final MockMvc mvc = MockMvcBuilders.standaloneSetup(
                     new AuthStateController(lookup, new ContentNegotiationManager()))
             .setControllerAdvice(new GlobalExceptionHandler())
@@ -103,8 +103,8 @@ class AuthStateControllerTest {
     @Test
     void acceptsReorderedFieldsAndLongWhitespace() throws Exception {
         String reordered = """
-                {"sid":"%s",%s"productCode":"FORM","tenantId":"%s","accountId":"%s"}
-                """.formatted(context.sid(), " \t\r\n".repeat(16384), context.tenant(), context.account());
+                {"sid":"%s",%s"productCode":"FORM","tenantId":"%s","membershipId":"%s","accountId":"%s"}
+                """.formatted(context.sid(), " \t\r\n".repeat(16384), context.tenant(), context.membership(), context.account());
         mvc.perform(post(AuthStateLookup.PATH).content(reordered)).andExpect(status().isOk());
         verify(lookup).read(context);
     }

@@ -52,13 +52,13 @@ final class InvitationPortalController {
     }
 
     @PostMapping(path = "/api/invitations/preview", consumes = MediaType.APPLICATION_JSON_VALUE)
-    ResponseEntity<InvitationFlow.Preview> preview(HttpServletRequest request) {
+    ResponseEntity<InvitationHandoff.Preview> preview(HttpServletRequest request) {
         try {
             var body = json.read(request);
             AuthJson.fields(body, Set.of("invitation_token"));
-            flow.visitor(request);
+            var visitor = flow.visitor(request);
             var invitation = flow.lookup(body.get("invitation_token").textValue(), false);
-            return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(invitation.preview());
+            return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(handoff.preview(invitation, visitor));
         } catch (DataAccessException | TransactionException unavailable) {
             throw new BusinessException(ErrorCode.AUTH_STATE_UNAVAILABLE);
         }
@@ -80,7 +80,7 @@ final class InvitationPortalController {
             limit(request, visitor);
             var invitation = flow.lookup(body.get("invitation_token").textValue(), true);
             InvitationFlow.Verified verified;
-            InvitationAcceptance.Person person;
+            InvitationAcceptance.Joined person;
             try {
                 verified = flow.verify(visitor, invitation, code);
                 person = acceptance.accept(verified);

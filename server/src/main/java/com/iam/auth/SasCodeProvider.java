@@ -81,10 +81,11 @@ final class SasCodeProvider implements AuthenticationProvider {
             if (denied.code() == ErrorCode.AUTH_STATE_UNAVAILABLE) throw denied;
             throw oauth("unauthorized_client", denied.code());
         }
+        var membership = codeMembership(saved, tenant);
         Map<String, Object> fields = new HashMap<>();
         try {
             var tokens = audit.execute(account, tenant, "WEB_EXCHANGE", sid.toString(), () -> sessions.createWeb(
-                    new RefreshTokenStore.NewSession(sid, account, version, tenant, context.audience(), client, "WEB",
+                    new RefreshTokenStore.NewSession(sid, account, version, tenant, membership, context.audience(), client, "WEB",
                             saved.getAuthorizedScopes(), null), saved.getAttribute("device_info"), () -> {
                         jdbc.query("SELECT id FROM oauth2_authorization WHERE id=? FOR UPDATE", row -> {}, saved.getId());
                         var current = authorizations.findById(saved.getId());
@@ -102,11 +103,16 @@ final class SasCodeProvider implements AuthenticationProvider {
                             throw new BusinessException(ErrorCode.INVALID_REDIRECT_URI);
                         }
                         String invitation = current.getAttribute("join_invitation_id");
-                        if (invitation != null && !flow.invitedTenant(account, registered.product(),
-                                UUID.fromString(invitation)).equals(tenant)) {
+                        if (invitation != null) {
+                            if (membership == null) throw new BusinessException(ErrorCode.ACCESS_DENIED);
+                            flow.requireInvitedMembership(account, registered.product(), UUID.fromString(invitation),
+                                    tenant, membership.id());
+                        }
+                        var selection = flow.select(account, version, registered, tenant);
+                        if (!java.util.Objects.equals(membership, codeMembership(current, tenant))
+                                || !java.util.Objects.equals(membership, selection.membership())) {
                             throw new BusinessException(ErrorCode.ACCESS_DENIED);
                         }
-                        flow.select(account, version, context, tenant);
                         authorizations.requirePasswordReady(account, context);
                         portal.requireCurrent(new PortalSession.Identity(account, version, saved.getAttribute("sso_hash")));
                     }, jwt -> {
@@ -127,7 +133,11 @@ final class SasCodeProvider implements AuthenticationProvider {
                         fields.put("id_token", id.getTokenValue());
                     }));
             if (tenant != null) fields.put("tenant_id", tenant.toString());
-            if (context.entry() == TenantAuthorizationFlow.Entry.BUSINESS) fields.put("tenant_fallback", Boolean.TRUE.equals(saved.getAttribute("tenant_fallback")));
+            if (context.entry() == TenantAuthorizationFlow.Entry.BUSINESS) {
+                fields.put("tenant_fallback", Boolean.TRUE.equals(saved.getAttribute("tenant_fallback")));
+                fields.put("membership_id", membership.id().toString());
+                fields.put("membership_version", membership.version());
+            }
             var jwt = tokens.accessToken();
             var access = new OAuth2AccessToken(OAuth2AccessToken.TokenType.BEARER, jwt.getTokenValue(), jwt.getIssuedAt(), jwt.getExpiresAt(), saved.getAuthorizedScopes());
             return new OAuth2AccessTokenAuthenticationToken(client, principal, access, tokens.refreshToken(), fields);
@@ -135,6 +145,22 @@ final class SasCodeProvider implements AuthenticationProvider {
             if (rejected.code() == ErrorCode.AUTH_STATE_UNAVAILABLE) throw rejected;
             throw oauth("invalid_grant", rejected.code());
         }
+    }
+
+    private static RefreshTokenStore.Membership codeMembership(OAuth2Authorization code, UUID tenant) {
+        if (tenant == null) return null;
+        if (code.getAttribute("membership_id") instanceof String id
+                && code.getAttribute("membership_version") instanceof String version) {
+            try {
+                UUID membership = UUID.fromString(id);
+                if (membership.toString().equals(id)) {
+                    return new RefreshTokenStore.Membership(membership, Long.parseLong(version));
+                }
+            } catch (IllegalArgumentException invalid) {
+                // 不从当前成员行补齐旧码或损坏的属性。
+            }
+        }
+        throw oauth("invalid_grant", ErrorCode.INVALID_CREDENTIALS);
     }
 
     static OAuth2AuthenticationException oauth(String error, ErrorCode reason) {

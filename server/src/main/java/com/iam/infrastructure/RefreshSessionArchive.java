@@ -54,11 +54,11 @@ public class RefreshSessionArchive {
         jdbc.update("""
                 WITH expired AS (
                     DELETE FROM iam_refresh_session WHERE session_id = ANY (?)
-                    RETURNING session_id, account_id, tenant_id, client_id, status,
+                    RETURNING session_id, account_id, tenant_id, membership_id, client_id, status,
                               created_at, idle_expires_at, absolute_expires_at, revoked_at
                 )
                 INSERT INTO iam_refresh_session_archive
-                    (session_id, account_id, tenant_id, client_id, status,
+                    (session_id, account_id, tenant_id, membership_id, client_id, status,
                      created_at, idle_expires_at, absolute_expires_at, revoked_at)
                 SELECT * FROM expired
                 """, new SqlArrayValue("uuid", ids.toArray()));

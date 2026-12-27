@@ -33,6 +33,7 @@ import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
+import static com.iam.support.Memberships.current;
 import static org.assertj.core.api.Assertions.*;
 import static org.awaitility.Awaitility.await;
 import static org.mockito.Mockito.*;
@@ -182,7 +183,11 @@ class WechatLoginIT extends WebAuthFixture {
         var response = loginMini();
         assertThat(response.statusCode()).as(response.body()).isEqualTo(200);
         var body = json.readTree(response.body());
-        assertThat(body.size()).isEqualTo(6);
+        assertThat(body.size()).isEqualTo(8);
+        var relation = current(jdbc, account, UUID.fromString(body.path("tenant_id").asText()));
+        assertThat(body.path("membership_id").asText()).isEqualTo(relation.id().toString());
+        assertThat(body.path("membership_version").asLong()).isEqualTo(relation.version());
+        assertThat(verifier.verify(body.get("access_token").asText(), "FORM").membership()).isEqualTo(relation.id());
         assertThat(body.path("tenant_fallback").booleanValue()).isFalse();
         assertThat(body.path("tenant_id").asText()).isEqualTo(first.toString());
         var claims = verifier.verify(body.get("access_token").asText(), "FORM");
@@ -231,7 +236,11 @@ class WechatLoginIT extends WebAuthFixture {
         var response = bind(ticket);
         assertThat(response.statusCode()).as(response.body()).isEqualTo(200);
         var body = json.readTree(response.body());
-        assertThat(body.size()).isEqualTo(6);
+        assertThat(body.size()).isEqualTo(8);
+        var relation = current(jdbc, account, UUID.fromString(body.path("tenant_id").asText()));
+        assertThat(body.path("membership_id").asText()).isEqualTo(relation.id().toString());
+        assertThat(body.path("membership_version").asLong()).isEqualTo(relation.version());
+        assertThat(verifier.verify(body.get("access_token").asText(), "FORM").membership()).isEqualTo(relation.id());
         assertThat(body.path("tenant_id").asText()).isEqualTo(tenant.toString());
         assertThat(body.get("tenant_fallback").booleanValue()).isFalse();
         assertThat(verifier.verify(body.get("access_token").asText(), "FORM").actor()).isEqualTo(account);
@@ -545,7 +554,11 @@ class WechatLoginIT extends WebAuthFixture {
         assertThat(rotated.statusCode()).as(rotated.body()).isEqualTo(200);
         assertThat(rotated.headers().firstValue("Cache-Control")).contains("no-store");
         var body = json.readTree(rotated.body());
-        assertThat(body.size()).isEqualTo(6);
+        assertThat(body.size()).isEqualTo(8);
+        var relation = current(jdbc, account, UUID.fromString(body.path("tenant_id").asText()));
+        assertThat(body.path("membership_id").asText()).isEqualTo(relation.id().toString());
+        assertThat(body.path("membership_version").asLong()).isEqualTo(relation.version());
+        assertThat(verifier.verify(body.get("access_token").asText(), "FORM").membership()).isEqualTo(relation.id());
         assertThat(body.get("tenant_id").asText()).isEqualTo(first.toString());
         assertThat(body.get("tenant_fallback").booleanValue()).isFalse();
         assertThat(body.get("token_type").asText()).isEqualTo("Bearer");

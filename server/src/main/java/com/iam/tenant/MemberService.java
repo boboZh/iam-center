@@ -3,26 +3,37 @@ package com.iam.tenant;
 import java.nio.charset.StandardCharsets;
 import java.sql.Timestamp;
 import java.time.Clock;
+import java.time.Instant;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 
 import com.fasterxml.jackson.databind.PropertyNamingStrategies;
 import com.fasterxml.jackson.databind.annotation.JsonNaming;
+import com.iam.audit.MembershipAudit;
 import com.iam.common.AuthorizationReadFailure;
 import com.iam.common.BusinessException;
 import com.iam.common.ErrorCode;
 import com.iam.common.LogSanitizer;
 import com.iam.infrastructure.AuthStateKey;
 import com.iam.token.AuthStateService;
+import com.iam.token.RefreshTokenStore;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.support.TransactionTemplate;
 
 @Service
 public class MemberService {
+    private static final long MAX_VERSION = 9_007_199_254_740_991L;
+
     /** 仅从已认证的租户管理会话提取。 */
-    public record Actor(UUID accountId, UUID tenantId) {}
+    public record Actor(UUID accountId, UUID tenantId, UUID sid) {
+        // 邀请校验只使用账号与企业。成员写入另需复核 sid。
+        public Actor(UUID accountId, UUID tenantId) {
+            this(accountId, tenantId, null);
+        }
+    }
 
     @JsonNaming(PropertyNamingStrategies.SnakeCaseStrategy.class)
     public record Member(UUID accountId, String displayName, String phoneMasked, String memberStatus,
@@ -32,9 +43,13 @@ public class MemberService {
     private final TransactionTemplate transaction;
     private final AuthStateService states;
     private final Clock clock;
+    private final RefreshTokenStore sessions;
+    private final MembershipAudit audit;
 
     public MemberService(JdbcTemplate jdbc, TransactionTemplate transaction,
-                         AuthStateService states, Clock clock) {
+                         AuthStateService states, Clock clock, RefreshTokenStore sessions, MembershipAudit audit) {
+        this.sessions = sessions;
+        this.audit = audit;
         this.jdbc = jdbc;
         this.transaction = transaction;
         this.states = states;
@@ -47,74 +62,84 @@ public class MemberService {
     public record Patch(boolean namePresent, String memberName, Status status) {}
 
     /** 仅修改称呼时无需发布，返回 empty。 */
-    public Optional<AuthStateService.Result> update(Actor actor, UUID tenantId, UUID id, Patch patch) {
+    public Optional<AuthStateService.Result> update(Actor actor, UUID tenantId, UUID membership, long expected, Patch patch) {
         requireScope(actor, tenantId);
-        if (id == null || patch == null || (!patch.namePresent() && patch.memberName() != null)) {
+        if (patch == null || (!patch.namePresent() && (patch.memberName() != null || patch.status() == null))) {
             throw new BusinessException(ErrorCode.INVALID_REQUEST);
         }
         validateName(patch.memberName());
+        var target = target(tenantId, membership, expected);
         if (patch.status() == null) {
-            if (!patch.namePresent()) {
-                throw new BusinessException(ErrorCode.INVALID_REQUEST);
-            }
             transaction.executeWithoutResult(tx -> {
-                lockAndAuthorize(actor, tenantId, id);
+                lockForWrite(actor, target, false);
                 int changed = jdbc.update("""
                         UPDATE iam_account_tenant SET member_name=?
-                        WHERE account_id=? AND tenant_id=? AND status<>'REMOVED'
-                        """, patch.memberName(), id, tenantId);
-                if (changed != 1) {
-                    throw new BusinessException(ErrorCode.NOT_FOUND);
-                }
+                        WHERE id=? AND account_id=? AND tenant_id=? AND membership_version=? AND status<>'REMOVED'
+                        """, patch.memberName(), membership, target.account(), tenantId, expected);
+                if (changed != 1) throw new BusinessException(ErrorCode.RESOURCE_CONFLICT);
             });
             return Optional.empty();
         }
-        return Optional.of(change(actor, tenantId, id, patch, false));
+        return Optional.of(change(actor, target, patch, false));
     }
 
-    public AuthStateService.Result remove(Actor actor, UUID tenantId, UUID id) {
+    public AuthStateService.Result remove(Actor actor, UUID tenantId, UUID membership, long expected) {
         requireScope(actor, tenantId);
-        if (id == null) {
+        return change(actor, target(tenantId, membership, expected), new Patch(false, null, null), true);
+    }
+
+    private record Target(UUID tenant, UUID account, UUID membership, long expected) {}
+    private record Locked(String status, String role, boolean dedicated) {}
+    private record SessionDeadlines(Instant idle, Instant absolute) {}
+
+    // 预读只决定保护键。历史行仍有归属，锁内按终态冲突处理。
+    private Target target(UUID tenant, UUID membership, long expected) {
+        if (membership == null || expected < 1 || expected > MAX_VERSION) {
             throw new BusinessException(ErrorCode.INVALID_REQUEST);
         }
-        return change(actor, tenantId, id, new Patch(false, null, null), true);
+        UUID account = AuthorizationReadFailure.read(() -> jdbc.queryForList(
+                "SELECT account_id FROM iam_account_tenant WHERE id=? AND tenant_id=?",
+                UUID.class, membership, tenant)).stream().findFirst()
+                .orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND));
+        return new Target(tenant, account, membership, expected);
     }
 
-    private static String statusName(Status status) {
-        return status == null ? null : status.name();
-    }
-
-    private record Target(String status, String role, long version, boolean dedicated) {}
-
-    private AuthStateService.Result change(Actor actor, UUID tenantId, UUID id, Patch patch, boolean remove) {
-        String status = remove ? "REMOVED" : statusName(patch.status());
-        return states.change(List.of(key(id, tenantId)), () -> {
-            lockAndAuthorize(actor, tenantId, id, true);
-            Target target = lockTarget(tenantId, id);
-            boolean changesAccess = !status.equals(target.status());
-            if ((remove && target.dedicated()) || (changesAccess && target.version() == 9_007_199_254_740_991L)) {
+    private AuthStateService.Result change(Actor actor, Target target, Patch patch, boolean remove) {
+        String status = remove ? "REMOVED" : patch.status().name();
+        UUID account = target.account();
+        UUID tenant = target.tenant();
+        var revoked = new ArrayList<UUID>();
+        var key = AuthStateKey.membership(account, tenant, target.membership());
+        var result = states.change(List.of(key), () -> {
+            var current = lockForWrite(actor, target, true);
+            boolean changesAccess = !status.equals(current.status());
+            if ((remove && current.dedicated()) || (changesAccess && target.expected() == MAX_VERSION)) {
                 throw new BusinessException(ErrorCode.RESOURCE_CONFLICT);
             }
-            if (target.dedicated() && changesAccess && "ACTIVE".equals(target.status()) && "TENANT_ADMIN".equals(target.role())) {
-                requireAnotherAdmin(tenantId, id);
+            if (current.dedicated() && changesAccess && "ACTIVE".equals(current.status())
+                    && "TENANT_ADMIN".equals(current.role())) {
+                requireAnotherAdmin(tenant, account);
             }
         }, () -> {
-            int updated = jdbc.update("""
+            long after = jdbc.queryForObject("""
                     UPDATE iam_account_tenant SET member_name=CASE WHEN ? THEN ? ELSE member_name END,
                         removed_at=CASE WHEN ? THEN now() ELSE removed_at END,
-                        join_invitation_id=CASE WHEN ? THEN NULL ELSE join_invitation_id END,
-                        status=?,
-                        membership_version=membership_version + CASE
-                            WHEN status<>? THEN 1 ELSE 0 END
-                    WHERE account_id=? AND tenant_id=? AND status<>'REMOVED'
-                    """, patch.namePresent(), patch.memberName(), remove, remove, status, status, id, tenantId);
-            if (updated != 1) {
-                throw new IllegalStateException("成员变更失败");
+                        status=?, membership_version=membership_version + CASE WHEN status<>? THEN 1 ELSE 0 END
+                    WHERE id=? AND account_id=? AND tenant_id=? AND membership_version=? AND status<>'REMOVED'
+                    RETURNING membership_version
+                    """, Long.class, patch.namePresent(), patch.memberName(), remove, status, status,
+                    target.membership(), account, tenant, target.expected());
+            if (after == target.expected()) return;
+            if (remove) closePendingInvitation(tenant, account);
+            if (remove || patch.status() == Status.DISABLED) {
+                revoked.addAll(sessions.revokeMembership(target.membership(), account, tenant, remove));
             }
-            if (remove) {
-                closePendingInvitation(tenantId, id);
-            }
+            var action = remove ? MembershipAudit.Change.REMOVE
+                    : patch.status() == Status.DISABLED ? MembershipAudit.Change.DISABLE : MembershipAudit.Change.ENABLE;
+            audit.append(actor.accountId(), tenant, target.membership(), account, action, target.expected(), after, null);
         });
+        sessions.publishRevocations(revoked);
+        return result;
     }
 
     // 迁移前直接加入的成员可能仍有旧邀请。持有租户锁期间一并终结，重新加入须使用新邀请。
@@ -130,14 +155,41 @@ public class MemberService {
                 """, now, now, now, now, accountId, tenantId);
     }
 
-    private Target lockTarget(UUID tenantId, UUID id) {
-        return jdbc.query("""
-                SELECT m.status, iam_role, membership_version, account_type='TENANT_ADMIN'
+    private Locked lockForWrite(Actor actor, Target target, boolean guardedChange) {
+        lockAndAuthorize(actor, target.tenant(), target.account(), guardedChange);
+        return AuthorizationReadFailure.read(() -> lockMemberAndVerifySession(actor, target));
+    }
+
+    private Locked lockMemberAndVerifySession(Actor actor, Target target) {
+        var current = jdbc.query("""
+                SELECT m.status, iam_role, account_type='TENANT_ADMIN'
                 FROM iam_account_tenant m JOIN iam_account a USING(account_id)
-                WHERE account_id=? AND tenant_id=? AND m.status<>'REMOVED' FOR UPDATE OF m
-                """, (row, index) -> new Target(row.getString(1), row.getString(2),
-                row.getLong(3), row.getBoolean(4)), id, tenantId).stream().findFirst()
-                .orElseThrow(() -> new BusinessException(ErrorCode.NOT_FOUND));
+                WHERE m.id=? AND account_id=? AND tenant_id=? AND m.membership_version=?
+                  AND m.status<>'REMOVED' FOR UPDATE OF m
+                """, (row, index) -> new Locked(row.getString(1), row.getString(2), row.getBoolean(3)),
+                target.membership(), target.account(), target.tenant(), target.expected()).stream().findFirst()
+                .orElseThrow(() -> new BusinessException(ErrorCode.RESOURCE_CONFLICT));
+        // 复核入口实际使用的专用管理会话，不能用同账号另一设备的会话替代。
+        if (actor.sid() == null) throw new BusinessException(ErrorCode.SESSION_REVOKED);
+        var deadlines = jdbc.query("""
+                SELECT s.idle_expires_at, s.absolute_expires_at
+                FROM iam_refresh_session s JOIN iam_account a USING(account_id)
+                JOIN iam_tenant t USING(tenant_id)
+                JOIN iam_account_tenant m ON (m.id,m.account_id,m.tenant_id)=(s.membership_id,s.account_id,s.tenant_id)
+                WHERE s.session_id=? AND s.account_id=? AND s.tenant_id=? AND s.audience='IAM_ADMIN'
+                  AND s.status='ACTIVE'
+                  AND s.account_token_version=a.account_token_version AND s.tenant_version=t.tenant_version
+                  AND s.membership_version=m.membership_version AND m.status='ACTIVE' AND m.iam_role='TENANT_ADMIN'
+                FOR SHARE OF s
+                """, (row, index) -> new SessionDeadlines(row.getTimestamp(1).toInstant(), row.getTimestamp(2).toInstant()),
+                actor.sid(), actor.accountId(), target.tenant()).stream().findFirst()
+                .orElseThrow(() -> new BusinessException(ErrorCode.SESSION_REVOKED));
+        // 刷新事务可能持有会话行锁直至到期，必须在取得共享锁后再取当前时间。
+        var now = clock.instant();
+        if (!now.isBefore(deadlines.idle()) || !now.isBefore(deadlines.absolute())) {
+            throw new BusinessException(ErrorCode.SESSION_REVOKED);
+        }
+        return current;
     }
 
     private void requireAnotherAdmin(UUID tenantId, UUID id) {
@@ -151,15 +203,11 @@ public class MemberService {
                     AND NOT EXISTS (SELECT FROM iam_auth_state_guard g
                         WHERE g.state_key IN (
                             'iam:account:ver:' || a.account_id::text,
-                            'iam:membership:' || a.account_id::text || ':' || m.tenant_id::text)))
+                            'iam:membership:' || a.account_id::text || ':' || m.tenant_id::text || ':' || m.id::text)))
                 """, Boolean.class, tenantId, id));
         if (!remaining) {
             throw new BusinessException(ErrorCode.RESOURCE_CONFLICT);
         }
-    }
-
-    private static AuthStateKey key(UUID id, UUID tenantId) {
-        return new AuthStateKey("iam:membership:" + id + ":" + tenantId);
     }
 
     private static void requireScope(Actor actor, UUID tenantId) {
@@ -204,9 +252,10 @@ public class MemberService {
                     AND a.account_type='TENANT_ADMIN' AND t.status='ACTIVE' AND m.status='ACTIVE' AND m.iam_role='TENANT_ADMIN'
                     AND NOT EXISTS (SELECT FROM iam_account_tenant other
                         WHERE other.account_id=a.account_id AND other.tenant_id<>m.tenant_id)
-                    AND NOT EXISTS (SELECT FROM iam_auth_state_guard WHERE state_key IN (?, ?, ?)))
+                    AND NOT EXISTS (SELECT FROM iam_auth_state_guard WHERE state_key IN (?, ?,
+                        CASE WHEN NOT ? THEN 'iam:membership:' || a.account_id || ':' || m.tenant_id || ':' || m.id END)))
                 """, Boolean.class, actor.accountId(), tenantId, "iam:account:ver:" + actor.accountId(),
-                "iam:tenant:" + tenantId, guardedSelf ? null : key(actor.accountId(), tenantId).value()));
+                "iam:tenant:" + tenantId, guardedSelf));
         if (!allowed) {
             throw new BusinessException(ErrorCode.FORBIDDEN_ADMIN_SCOPE);
         }
@@ -216,7 +265,7 @@ public class MemberService {
     public Member member(UUID tenantId, UUID id) {
         return jdbc.queryForObject("""
                 SELECT coalesce(member_name, display_name) AS name, phone, m.status, member_name, iam_role, joined_at
-                FROM iam_account JOIN iam_account_tenant m USING(account_id) WHERE tenant_id=? AND account_id=?
+                FROM iam_account JOIN iam_account_tenant m USING(account_id) WHERE tenant_id=? AND account_id=? AND m.status<>'REMOVED'
                 """, (row, index) -> new Member(id, row.getString("name"),
                 row.getString("phone") == null ? null : LogSanitizer.maskPhone(row.getString("phone")),
                 row.getString("status"), row.getString("member_name"), row.getString("iam_role"),

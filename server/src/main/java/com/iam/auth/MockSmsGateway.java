@@ -2,9 +2,7 @@ package com.iam.auth;
 
 import java.time.Clock;
 import java.time.Instant;
-import java.util.Arrays;
 import java.util.LinkedHashMap;
-import java.util.Set;
 
 import org.springframework.context.annotation.Condition;
 import org.springframework.context.annotation.ConditionContext;
@@ -19,12 +17,9 @@ import org.springframework.stereotype.Component;
 @Conditional(MockSmsGateway.DevelopmentOnly.class)
 final class MockSmsGateway implements SmsGateway {
     static final class DevelopmentOnly implements Condition {
-        private static final Set<String> ALLOWED = Set.of("local", "dev", "test");
-
         @Override
         public boolean matches(ConditionContext context, AnnotatedTypeMetadata metadata) {
-            String[] profiles = context.getEnvironment().getActiveProfiles();
-            return profiles.length > 0 && Arrays.stream(profiles).allMatch(ALLOWED::contains);
+            return SmsGatewayMode.select(context.getEnvironment()) == SmsGatewayMode.MOCK;
         }
     }
 

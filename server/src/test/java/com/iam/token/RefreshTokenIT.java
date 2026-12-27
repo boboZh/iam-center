@@ -1,14 +1,18 @@
 package com.iam.token;
 
+import java.sql.SQLException;
+import java.sql.Statement;
 import java.sql.Timestamp;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.Base64;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import com.iam.common.BusinessException;
 import com.iam.common.ErrorCode;
@@ -17,12 +21,14 @@ import com.iam.common.SessionDigest;
 import com.iam.identity.AccountAccessService;
 import com.iam.infrastructure.RefreshSessionArchive;
 import com.iam.token.RefreshTokenStore.Tokens;
+import com.iam.tenant.MemberService;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.mock.web.MockHttpServletRequest;
 import org.springframework.security.oauth2.core.ClientAuthenticationMethod;
 import org.springframework.security.oauth2.core.OAuth2AuthenticationException;
@@ -35,11 +41,155 @@ import org.springframework.test.context.TestPropertySource;
 import org.springframework.web.context.request.RequestContextHolder;
 import org.springframework.web.context.request.ServletRequestAttributes;
 
+import static com.iam.support.Memberships.stateKey;
+import static com.iam.support.Memberships.current;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 @TestPropertySource(properties = "iam.issuer=https://iam.test")
 class RefreshTokenIT extends SessionFixture {
+    private MemberService.Actor manager() {
+        UUID adminSid = UUID.randomUUID();
+        store.create(input("tenant", adminSid), jwt -> {});
+        return new MemberService.Actor(tenantOperator, tenant, adminSid);
+    }
+
+    @Test
+    void removalAndRotationCannotLeaveALiveFamily(@Autowired MemberService members) throws Exception {
+        var actor = manager();
+        UUID membership = current(jdbc, account, tenant).id();
+        var first = create("WECHAT_MINI").refreshToken().getTokenValue();
+        var raw = store.refreshMini(first, mini).refreshToken().getTokenValue();
+        UUID second = UUID.randomUUID();
+        store.create(input("WEB", second), jwt -> {});
+        var barrier = new java.util.concurrent.CyclicBarrier(2);
+        try (var pool = Executors.newSingleThreadExecutor()) {
+            var refresh = pool.submit(() -> {
+                barrier.await(5, java.util.concurrent.TimeUnit.SECONDS);
+                try {
+                    return store.refreshMini(raw, mini).refreshToken().getTokenValue();
+                } catch (BusinessException denied) {
+                    assertThat(denied.code()).isIn(ErrorCode.SESSION_REVOKED, ErrorCode.AUTH_STATE_UNAVAILABLE,
+                            ErrorCode.MEMBERSHIP_REVOKED, ErrorCode.INVALID_TOKEN);
+                    return null;
+                }
+            });
+            barrier.await(5, java.util.concurrent.TimeUnit.SECONDS);
+            members.remove(actor, tenant, membership, 4);
+            String rotated = refresh.get(10, java.util.concurrent.TimeUnit.SECONDS);
+            if (rotated != null) assertThatThrownBy(() -> store.refreshMini(rotated, mini)).isInstanceOf(BusinessException.class);
+        }
+        assertThat(jdbc.queryForList("""
+                SELECT session_id FROM iam_refresh_session WHERE membership_id=? AND status='REVOKED'
+                """, UUID.class, membership)).containsExactlyInAnyOrder(sid, second);
+        assertThat(jdbc.queryForObject("""
+                SELECT count(*) FROM iam_refresh_token r JOIN iam_refresh_session s USING(session_id)
+                WHERE s.membership_id=? AND r.revoked_at IS NULL
+                """, Integer.class, membership)).isZero();
+        for (UUID session : java.util.List.of(sid, second)) {
+            assertThat(redis.opsForValue().get("iam:session:state:" + session)).contains("REVOKED", membership.toString());
+        }
+    }
+
+    @Test
+    void enableRequiresNewLoginAndKeepsOtherTenantActive(@Autowired MemberService members) {
+        var actor = manager();
+        UUID membership = current(jdbc, account, tenant).id();
+        var raw = create("WECHAT_MINI").refreshToken().getTokenValue();
+        UUID other = jdbc.queryForObject("""
+                INSERT INTO iam_tenant(tenant_code,tenant_name) VALUES (?, 'Other') RETURNING tenant_id
+                """, UUID.class, "o" + phones.incrementAndGet());
+        jdbc.update("INSERT INTO iam_account_tenant(account_id,tenant_id) VALUES (?,?)", account, other);
+        jdbc.update("""
+                INSERT INTO iam_tenant_subscription(tenant_id,product_id,starts_at)
+                SELECT ?,product_id,starts_at FROM iam_tenant_subscription WHERE tenant_id=?
+                """, other, tenant);
+        var otherTokens = store.create(new RefreshTokenStore.NewSession(UUID.randomUUID(), account, 2, other,
+                current(jdbc, account, other), "FORM", mini, "WECHAT_MINI", mini.getScopes(), "test"), jwt -> {});
+        members.update(actor, tenant, membership, 4, new MemberService.Patch(false, null, MemberService.Status.DISABLED));
+        members.update(actor, tenant, membership, 5, new MemberService.Patch(false, null, MemberService.Status.ACTIVE));
+        assertThat(current(jdbc, account, tenant)).isEqualTo(new RefreshTokenStore.Membership(membership, 6));
+        assertThatThrownBy(() -> store.refreshMini(raw, mini)).isInstanceOf(BusinessException.class);
+        assertThat(store.refreshMini(otherTokens.refreshToken().getTokenValue(), mini)).isNotNull();
+        assertThat(store.create(input("WECHAT_MINI", UUID.randomUUID()), jwt -> {})).isNotNull();
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {2, 12})
+    void membershipRevocationBatchesSqlAndBoundsImmediatePublication(int size) {
+        UUID membership = current(jdbc, account, tenant).id();
+        store.refreshMini(create("WECHAT_MINI").refreshToken().getTokenValue(), mini);
+        for (int i = 1; i < size; i++) {
+            store.create(input("WEB", UUID.randomUUID()), jwt -> {});
+        }
+        var statements = new AtomicInteger();
+        var measured = new JdbcTemplate(jdbc.getDataSource()) {
+            @Override
+            protected void applyStatementSettings(Statement statement) throws SQLException {
+                super.applyStatementSettings(statement);
+                statements.incrementAndGet();
+            }
+        };
+        var batch = new RefreshTokenStore(measured, transactions, outbox, access, clock, audit, authority,
+                accounts, Duration.ofDays(7), Duration.ofDays(30));
+        var sessions = transactions.executeWithResult(List.of(stateKey(jdbc, account, tenant)),
+                keys -> batch.revokeMembership(membership, account, tenant, false));
+        assertThat(statements).hasValue(5);
+        assertThat(sessions).hasSize(size).containsExactlyElementsOf(jdbc.queryForList("""
+                SELECT session_id FROM iam_refresh_session
+                WHERE membership_id=? AND status='REVOKED' AND revoke_reason='MEMBERSHIP_DISABLED'
+                ORDER BY session_id
+                """, UUID.class, membership));
+        assertThat(jdbc.queryForObject("""
+                SELECT count(*) FROM iam_refresh_token r JOIN iam_refresh_session s USING(session_id)
+                WHERE s.membership_id=? AND r.revoked_at IS NOT NULL
+                """, Integer.class, membership)).isEqualTo(size + 1);
+        String pending = """
+                SELECT s.session_id FROM iam_refresh_session s JOIN iam_auth_state_outbox o
+                  ON o.state_key='iam:session:state:' || s.session_id::text
+                WHERE s.membership_id=? ORDER BY s.session_id
+                """;
+        assertThat(jdbc.queryForList(pending, UUID.class, membership)).isEqualTo(sessions);
+        batch.publishRevocations(sessions);
+        assertThat(jdbc.queryForList(pending, UUID.class, membership)).isEqualTo(sessions.stream().skip(8).toList());
+        jdbc.update("""
+                UPDATE iam_auth_state_outbox o SET next_retry_at=now() FROM iam_refresh_session s
+                WHERE s.membership_id=? AND o.state_key='iam:session:state:' || s.session_id::text
+                """, membership);
+        outbox.retryDue();
+        assertThat(jdbc.queryForList(pending, UUID.class, membership)).isEmpty();
+        for (UUID session : sessions) {
+            assertThat(redis.opsForValue().get("iam:session:state:" + session)).contains("REVOKED");
+        }
+    }
+
+    @Test
+    void incompleteTokenRevocationRollsBackAllLockedSessions() {
+        UUID membership = current(jdbc, account, tenant).id();
+        create("WECHAT_MINI");
+        store.create(input("WEB", UUID.randomUUID()), jwt -> {});
+        var partial = new JdbcTemplate(jdbc.getDataSource()) {
+            @Override
+            public int update(String sql, Object... args) {
+                int changed = super.update(sql, args);
+                if (sql.contains("UPDATE iam_refresh_token")) {
+                    jdbc.update("UPDATE iam_refresh_token SET revoked_at=NULL WHERE session_id=?", sid);
+                }
+                return changed;
+            }
+        };
+        var batch = new RefreshTokenStore(partial, transactions, outbox, access, clock, audit, authority,
+                accounts, Duration.ofDays(7), Duration.ofDays(30));
+        assertThatThrownBy(() -> transactions.execute(List.of(stateKey(jdbc, account, tenant)),
+                keys -> batch.revokeMembership(membership, account, tenant, true)))
+                .isInstanceOf(BusinessException.class).hasMessage("AUTH_STATE_UNAVAILABLE");
+        assertThat(jdbc.queryForObject("""
+                SELECT count(*) FROM iam_refresh_session s JOIN iam_refresh_token r USING(session_id)
+                WHERE s.membership_id=? AND s.status='ACTIVE' AND r.revoked_at IS NULL
+                  AND NOT EXISTS (SELECT FROM iam_auth_state_outbox WHERE state_key='iam:session:state:' || s.session_id::text)
+                """, Integer.class, membership)).isEqualTo(2);
+    }
+
     @ParameterizedTest
     @ValueSource(strings = {"platform", "tenant", "WEB", "WECHAT_MINI"})
     void persistsOnlyDigestAndApplicableSnapshot(String kind) {
@@ -59,7 +209,9 @@ class RefreshTokenIT extends SessionFixture {
         assertThat(claims.actor()).isEqualTo(context.account());
         assertThat(claims.tenant()).isEqualTo(context.tenant());
         var row = jdbc.queryForMap("SELECT * FROM iam_refresh_session WHERE session_id=?", sid);
+        assertThat(claims.membership()).isEqualTo(context.client() == admin ? null : context.membership().id());
         assertThat(row).containsEntry("account_token_version", 2L)
+                .containsEntry("membership_id", context.membership() == null ? null : context.membership().id())
                 .containsEntry("tenant_version", context.tenant() == null ? null : 3L)
                 .containsEntry("membership_version", context.tenant() == null ? null : 4L)
                 .containsEntry("entitlement_version", context.client() == admin ? null : 5L)
@@ -76,13 +228,15 @@ class RefreshTokenIT extends SessionFixture {
     void personalWithHistoricalRoleCannotRefreshOrIssueManagementTokens(String kind) {
         var session = input(kind, sid);
         var issued = create(kind);
-        jdbc.update("UPDATE iam_refresh_session SET account_id=? WHERE session_id=?", account, sid);
+        var personal = current(jdbc, account, session.tenant());
+        jdbc.update("UPDATE iam_refresh_session SET account_id=?,membership_id=? WHERE session_id=?",
+                account, personal == null ? null : personal.id(), sid);
         String raw = issued.refreshToken().getTokenValue();
         assertThatThrownBy(() -> rotateWeb(admin, raw)).isInstanceOf(OAuth2AuthenticationException.class);
         assertThat(jdbc.queryForObject("SELECT consumed_at IS NULL FROM iam_refresh_token WHERE session_id=?",
                 Boolean.class, sid)).isTrue();
         var legacy = new RefreshTokenStore.NewSession(UUID.randomUUID(), account, 2, session.tenant(),
-                "IAM_ADMIN", admin, "WEB", Set.of("openid", kind), "test");
+                personal, "IAM_ADMIN", admin, "WEB", Set.of("openid", kind), "test");
         assertThatThrownBy(() -> store.create(legacy, jwt -> {})).isInstanceOf(OAuth2AuthenticationException.class);
     }
 
@@ -122,7 +276,7 @@ class RefreshTokenIT extends SessionFixture {
         assertThatThrownBy(() -> store.create(input("WEB", sid), jwt -> { throw new IllegalStateException(); }))
                 .isInstanceOf(IllegalStateException.class);
         jdbc.update("INSERT INTO iam_auth_state_guard(state_key,operation_id) VALUES (?,gen_random_uuid())",
-                "iam:membership:" + account + ":" + tenant);
+                stateKey(jdbc, account, tenant));
         assertThatThrownBy(() -> create("WEB")).isInstanceOf(OAuth2AuthenticationException.class);
         jdbc.update("UPDATE iam_account SET account_token_version=3 WHERE account_id=?", account);
         assertThatThrownBy(() -> create("WEB")).isInstanceOf(OAuth2AuthenticationException.class);
@@ -188,7 +342,8 @@ class RefreshTokenIT extends SessionFixture {
         var result = rotateWeb(client, raw);
         assertThat(result.getRefreshToken().getTokenValue()).isNotEqualTo(raw);
         assertThat(result.getAdditionalParameters()).isEqualTo(switch (kind) {
-            case "WEB" -> Map.of("tenant_id", tenant.toString(), "tenant_fallback", false);
+            case "WEB" -> Map.of("tenant_id", tenant.toString(), "tenant_fallback", false,
+                    "membership_id", current(jdbc, account, tenant).id().toString(), "membership_version", 4L);
             case "tenant" -> Map.of("tenant_id", tenant.toString());
             default -> Map.of();
         });

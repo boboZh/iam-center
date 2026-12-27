@@ -133,8 +133,7 @@ final class CurrentIdentityController {
             var pending = headers.isEmpty() ? flows.read(request, false, portal) : null;
             T result = snapshot.execute(status -> {
                 Context context = pending == null ? bearer(headers, identity) : portalContext(pending, identity);
-                var tenants = context.choices().stream().map(TenantAuthorizationFlow.Choice::tenant_id).toList();
-                flow.requireAvailable(context.account(), tenants, context.audience());
+                flow.requireAvailable(context.account(), context.choices(), context.audience());
                 return query.apply(context);
             });
             return ResponseEntity.ok().cacheControl(CacheControl.noStore()).contentType(MediaType.APPLICATION_JSON).body(result);

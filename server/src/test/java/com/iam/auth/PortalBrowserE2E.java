@@ -26,7 +26,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.awaitility.Awaitility.await;
 
 /** 单独以 -Dit.test=PortalBrowserE2E 运行。浏览器和 Nginx 使用隔离的本地 HTTPS 端口。 */
-@ActiveProfiles("test")
+@ActiveProfiles("dev")
 @TestPropertySource(properties = "iam.sms.resend-seconds=1")
 class PortalBrowserE2E extends WebAuthFixture {
     @Autowired MockSmsGateway gateway;
@@ -219,6 +219,11 @@ class PortalBrowserE2E extends WebAuthFixture {
     void adminInvitation() throws Exception {
         var tenant = tenantAdmin();
         var number = Long.toString(PHONES.incrementAndGet());
+        jdbc.update("INSERT INTO iam_product(product_code,product_name) VALUES ('NO_ENTRY','无入口产品')");
+        jdbc.update("""
+                INSERT INTO iam_tenant_subscription(tenant_id,product_id,starts_at)
+                SELECT ?,id,? FROM iam_product WHERE product_code='NO_ENTRY'
+                """, tenant, java.sql.Timestamp.from(clock.instant().minusSeconds(30)));
         String prefix = "iam.invitation.entries." + jdbc.queryForObject(
                 "SELECT product_code FROM iam_product WHERE id=?", String.class, product) + ".";
         TestPropertySourceUtils.addInlinedPropertiesToEnvironment(environment,

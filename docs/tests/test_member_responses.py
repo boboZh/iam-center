@@ -61,6 +61,32 @@ class MemberResponses(unittest.TestCase):
                 self.assertFalse(validator.is_valid(bad))
             validator.validate(9007199254740991)
 
+    def test_product_admin_roster_is_distinct_from_candidates(self):
+        path = "/api/admin/tenants/{tenant_id}/subscribed-products"
+        product = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+        mid = "44444444-4444-4444-8444-444444444444"
+        products = response_validator(self.spec, path, "get")
+        item = dict(product_id=product, product_code="FORM", product_name="智能填报",
+                    starts_at=1800000000, expires_at=None, admin_count=1)
+        products.validate(dict(items=[item]))
+        for bad in (dict(admin_count=-1), dict(product_code="IAM_ADMIN"), dict(price=1)):
+            self.assertFalse(products.is_valid(dict(items=[{**item, **bad}])))
+        path += "/{product_id}/admins"
+        req = self.spec["paths"][path]["put"]["requestBody"]["content"]["application/json"]["schema"]
+        validator = Draft202012Validator({**req, "components": self.spec["components"]})
+        valid = dict(roster_version=1, membership_ids=[mid])
+        validator.validate(valid)
+        validator.validate(dict(valid, membership_ids=[]))
+        for bad in (dict(membership_ids=[mid, mid]), dict(roster_version=0), dict(account_id=mid)):
+            self.assertFalse(validator.is_valid({**valid, **bad}))
+        row = dict(membership_id=mid, account_id=member("ACTIVE")["account_id"], display_name="林禾",
+                   membership_status="DISABLED", account_status="ACTIVE", admin_version=2)
+        for method in ("get", "put"):
+            response = response_validator(self.spec, path, method)
+            roster = dict(product_id=product, roster_version=2, items=[row])
+            response.validate(roster)
+            self.assertFalse(response.is_valid(dict(roster, items=[dict(row, membership_status="REMOVED")])))
+
     def test_eligibility_requires_exact_distinct_ids_and_service_identity(self):
         self.assertEqual(self.operation["security"], [{"Service": []}])
         self.assertIn("503", self.operation["responses"])
@@ -82,11 +108,13 @@ class MemberResponses(unittest.TestCase):
             self.assertFalse(self.eligibility.is_valid(invalid))
 
     def test_search_only_accepts_active_members(self):
-        page = {"page": 1, "size": 20, "total": 1, "items": [member("ACTIVE")]}
+        row = dict(member("ACTIVE"), membership_id="44444444-4444-4444-8444-444444444444")
+        page = {"page": 1, "size": 20, "total": 1, "items": [row]}
+        self.assertFalse(self.search.is_valid(dict(page, items=[member("ACTIVE")])))
         self.search.validate(page)
         for status in ("DISABLED", "REMOVED", "UNKNOWN"):
             with self.subTest(status=status):
-                self.assertFalse(self.search.is_valid({**page, "items": [member(status)]}))
+                self.assertFalse(self.search.is_valid({**page, "items": [dict(row, member_status=status)]}))
 
     def test_batch_preserves_historical_statuses(self):
         for status in ("ACTIVE", "DISABLED", "REMOVED"):

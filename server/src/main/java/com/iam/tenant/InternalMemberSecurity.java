@@ -37,6 +37,7 @@ import org.springframework.web.servlet.handler.HandlerMappingIntrospector;
 
 @AutoConfiguration(after = {SecurityAutoConfiguration.class, ManagementWebSecurityAutoConfiguration.class})
 public class InternalMemberSecurity {
+    static final String RELATIONS = "/internal/iam/tenants/{tenant}/memberships";
     static final String PATH = "/internal/iam/tenants/{tenant}/members";
 
     @Bean
@@ -48,8 +49,10 @@ public class InternalMemberSecurity {
         var batch = new MvcRequestMatcher(mappings, PATH + "/batch");
         var activeBatch = new MvcRequestMatcher(mappings, PATH + "/active-batch");
         var grant = new MvcRequestMatcher(mappings, PATH + "/{account}/invitation-grant");
+        var verify = new MvcRequestMatcher(mappings, RELATIONS + "/verify");
+        var invitation = new MvcRequestMatcher(mappings, RELATIONS + "/{membership}/invitation-grant");
         var state = new MvcRequestMatcher(mappings, AuthStateLookup.PATH);
-        return http.securityMatcher(new OrRequestMatcher(search, batch, activeBatch, grant, state))
+        return http.securityMatcher(new OrRequestMatcher(search, batch, activeBatch, grant, verify, invitation, state))
                 .sessionManagement(session -> session.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
                 .csrf(csrf -> csrf.disable())
                 .authorizeHttpRequests(auth -> auth.anyRequest().authenticated())
@@ -64,6 +67,12 @@ public class InternalMemberSecurity {
                         if (recovery) {
                             route = state;
                             action = "AUTH_STATE";
+                        } else if (verify.matches(request)) {
+                            route = verify;
+                            action = MemberReadAccess.VERIFY;
+                        } else if (invitation.matches(request)) {
+                            route = invitation;
+                            action = "MEMBERSHIP_INVITATION_GRANT";
                         } else if (activeBatch.matches(request)) {
                             route = activeBatch;
                             action = "MEMBER_ACTIVE_BATCH";

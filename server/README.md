@@ -165,7 +165,7 @@ Redis 以 Cookie 摘要定位会话，AT 和 RT 加密保存，存活时间受 R
 
 `/api/admin/**` 需要设置 `IAM_ISSUER`，请求携带 `iam-admin-web` 的 Bearer AT。过滤器验证 RS256 签名与单元素数组 `aud=["IAM_ADMIN"]`，再从 PostgreSQL 核对会话归属、有效期、账号版本、保护记录与实时角色。租户管理会话还核对租户与成员状态、版本和路径租户。轮换集成测试用隔离数据库的真实签名密钥和测试会话签发管理令牌。
 
-- 租户管理会话仅可访问当前租户的成员接口。列表包含已移除的关系，手机号仅返回脱敏值。重入只新建普通关系，不返回密码。
+- 租户管理会话仅可访问当前租户的成员、邀请、有效订阅产品及产品管理员名单接口。成员列表包含已移除的关系，手机号仅返回脱敏值。重入只新建普通关系，不返回密码。
 - 平台管理员与超级管理员可管理租户、账号、产品、订阅和客户端，查询审计与签名密钥元数据，执行 Guard 和 Outbox 运维操作。应用不提供平台角色授撤，成员编辑仅允许称呼和启停，审计员仅可查询审计。
 - 平台管理员和超级管理员通过 `POST /api/admin/keys/rotate` 在线轮换，返回新 ACTIVE 元数据，独立审计动作是 `KEY_ROTATE`。基于同一旧钥的并发切换只有一次成功，冲突返回 409。旧钥在切换后 30 分钟内只验签，到期立即排除，下次定时刷新写入 RETIRED 和退役时间。可用 `GET /api/admin/keys` 核对状态。接口字段见 [OpenAPI](../docs/openapi-v1.yaml)。
 
@@ -318,6 +318,8 @@ mvn -Pintegration -Dtest=AliyunSmsGatewayTest,MockSmsGatewayTest \
 
 update 用 Patch.namePresent 区分省略称呼和显式清除。单改称呼不撤权，启停或移除只在状态变化时递增当前关系版本，禁用与移除同事务撤销该关系下的活动会话及 RT。恢复后需重新登录。每个租户只有建租时创建的一名专用管理员。成员接口不能提升个人账号，个人账号的历史角色也不生效。成员和全局账号操作在租户锁内保护唯一管理员，禁止停用或移除。
 
+[ProductAdminService](src/main/java/com/iam/tenant/ProductAdminService.java) 按有效订阅列出产品。只有租户专用管理员可写完整名单，提交 roster_version 和去重的 membership_ids。过时版本返回 409，结果不明先回读。临时停用保留记录，移除在同一事务撤销该关系下含停订产品的全部管理员授权。名单和个人授权分别计数，均不改变 entitlement_version。管理员身份以实时核验为准。
+
 ## 刷新会话归档
 
 V4 新增 `iam_refresh_session_archive`。每个实例默认每分钟归档最多 500 条空闲期限已到的刷新会话（空闲期限不晚于绝对期限）。通过 `iam.refresh-session.archive-cron` 调整 Spring 六段 cron 表达式，设为 `-` 可停用。正在加锁或仍有会话状态待发布的记录留待后续处理。
@@ -370,9 +372,11 @@ iam:
 
 登记客户端叶证书 DER 的 64 位小写十六进制 SHA-256 指纹。每张证书只能登记一次，每个服务只对应一个产品。轮换期间允许同一服务同时登记新旧证书，切换后撤下旧登记。来源填写直连地址或 CIDR。未登记任何服务时，内部成员接口默认拒绝所有调用。
 
-新增或恢复业务授权前可调用 [POST members/active-batch](../docs/store-copilot-integration.md#工单-20-有效成员核验) 核验目标账号。操作名为 `MEMBER_ACTIVE_BATCH`，沿用现有证书和来源登记。历史 `members/batch` 仅用于展示。
+Store 使用 [POST memberships/verify](../docs/store-copilot-integration.md#工单-20-有效成员核验) 实时核验任期，GET memberships/{membership_id}/invitation-grant 读取本次邀请依据。按服务证书确定产品，读主库。旧 members/active-batch 和账号邀请依据保留给原调用方。历史 members/batch 仅用于展示。
 
-成员检索、历史回填、有效成员核验和定向邀请依据按服务 ID 和操作分别限流，所有租户共享该服务的操作额度。`iam.internal.members-per-minute` 默认 120，可按实际调用量调整为正整数。通过身份和来源验证后开始计数，Redis 原子计数窗口为 60 秒。超出额度返回 429 和 `Retry-After`，限流或授权依赖不可用时拒绝读取并返回 503。独立审计记录服务、产品、路径租户、操作、请求 ID 和结果，不记录关键词或批量 ID 列表。
+`iam.internal.verify.per-minute.<服务 ID>` 单独配置每分钟正整数额度，缺少服务额度时 verify 返回 503。参见[部署登记](../deploy/clients/store-copilot/README.md)。回源默认每实例每服务 120 次/分钟。
+
+成员检索、历史回填、有效成员核验和定向邀请依据按服务 ID 和操作分别限流，所有租户共享该服务的操作额度。除 verify 外，`iam.internal.members-per-minute` 默认 120，可按实际调用量调整为正整数。通过身份和来源验证后开始计数，Redis 原子计数窗口为 60 秒。超出额度返回 429 和 `Retry-After`，限流或授权依赖不可用时拒绝读取并返回 503。独立审计记录服务、产品、路径租户、操作、请求 ID 和结果，不记录关键词或批量 ID 列表。
 
 ## 刷新会话
 
@@ -388,7 +392,7 @@ Web 的 `RefreshTokenRotationAuthenticationProvider` 接收 SAS 已通过 Basic 
 
 `POST /internal/iam/auth-state` 与成员接口共用 mTLS、证书产品映射和来源白名单。各实例按已登记的服务 ID 独立限流，`iam.internal.auth-state-per-minute` 默认 120 次，计数不依赖 Redis。指标 `iam.auth.state.lookup.limited` 记录限流，`iam.auth.state.lookup.pending` 记录需要补偿的请求。
 
-回源与内部成员接口均使用 UTF-8 JSON。使用 [回源协议](../docs/iam-cross-language-integration-guide.md) 中的 accountId、tenantId、productCode、sid。200 只代表同一 PostgreSQL 快照读取成功，业务方仍须检查 BLOCKED、撤销、版本和时间窗。缓存写入在事务外执行，保护态由原操作或受控恢复任务处理。Redis 不可用时同样返回数据库快照，未发布的普通状态和会话按键登记补偿。登记前按序取得状态锁并复核会话，已归档的会话不再排队。普通回源仅在读标记仍有效时修复损坏的缓存，不能覆盖保护态、已撤销会话或更新的版本。
+回源与内部成员接口均使用 UTF-8 JSON。使用 [回源协议](../docs/iam-cross-language-integration-guide.md) 中的 accountId、tenantId、membershipId、productCode、sid。200 只代表同一 PostgreSQL 快照读取成功，业务方仍须检查 BLOCKED、撤销、版本和时间窗。缓存写入在事务外执行，保护态由原操作或受控恢复任务处理。Redis 不可用时同样返回数据库快照，未发布的普通状态和会话按键登记补偿。登记前按序取得状态锁并复核会话，已归档的会话不再排队。普通回源仅在读标记仍有效时修复损坏的缓存，不能覆盖保护态、已撤销会话或更新的版本。
 
 ## 当前退出
 
@@ -485,13 +489,15 @@ iam.invitation.entries.FORM.client-id=<已登记的业务客户端标识>
 
 入口须与一个回调同源，不含用户信息、查询串或片段，不能直接指向回调。无需为每个租户单独配置。入口缺失时仍可入企，仅该产品标为 UNAVAILABLE。Portal 路由为 /invite，用户确认后从成功页逐项点击进入。邀请链接由管理员手动分享。管理写入每位管理员每分钟 30 次，确认每分钟每个会话 20 次、每 IP 120 次。邀请预会话和产品接续各有效 5 分钟。接入细节见[定向邀请接续](../docs/iam-cross-language-integration-guide.md#定向邀请接续)。
 
-## V12 至 V14 成员关系升级
+## V12 至 V15 成员关系升级
 
-三个增量只能在共同维护窗口依次升级。基线 [iam-v1.sql](../docs/iam-v1.sql) 用于结构核对。真实升级使用 Flyway，禁止直接导入基线。
+四个增量只能在共同维护窗口依次升级。基线 [iam-v1.sql](../docs/iam-v1.sql) 用于结构核对。真实升级使用 Flyway，禁止直接导入基线。
 
 **V12** 保留旧唯一性和两处外键。旧租户会话无法确定任期，全部撤销并登记清理，绝不能从当前成员或邀请反推历史。平台会话、SSO、已有归档、密码及微信绑定保留。偏好绑定原成员行，包含已移除行，仅用于排序。
 
 **V13** 验证原偏好三列映射，先建立并验证会话、偏好的三列外键，再移除两处旧外键及账号企业唯一约束。部分唯一索引只允许一条未移除关系。**V14** 验证平台会话不带关系，租户会话缺关系时只能已撤销。禁止旧进程继续写入、重用旧授权码或接续上下文。
+
+**V15** 升级后、开放写入前确认 `SELECT count(*) FROM iam_tenant_subscription WHERE roster_version <> 1` 与 `SELECT count(*) FROM iam_product_admin` 均为零。核对订阅与关系复合外键、撤销人和时间约束、product_admin_member 局部索引。首次授权后核对人员与名单版本均为 2，撤销后核对下一次按关系核验为 false。不得用旧库覆盖已提交的授权或任期变更。
 
 **调用方切换**　管理端 GET /members 获取关系、版本及候选标志。PATCH 和 DELETE 使用 /api/admin/tenants/{tenant_id}/memberships/{membership_id}?expected_version=版本。清理旧静态资源，旧页面须刷新后人工重试。业务 AT 在原 membership_version 基础上增加 membership_id，业务响应必含二者，管理响应保持原形状，租户管理 AT 保留原版本。更新 ACL，业务成员键为 `iam:membership:{A}:{T}:{M}`，回源增加 membershipId，见[固定样例](../deploy/clients/store-copilot/identity.example.json)。放行前须确认全部业务消费者同步，M2 联撤、按关系核验和接续依据齐备，并通过隔离联验。
 

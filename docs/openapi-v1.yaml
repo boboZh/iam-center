@@ -1,9 +1,9 @@
 openapi: 3.1.0
 info:
   title: 统一身份认证与租户授权中心
-  version: 1.0.0
+  version: 2.0.0
   description: |
-    成功响应直接返回所列 JSON 或 204。时间为 Unix 秒。管理接口要求 IAM_ADMIN，members 和 invitations 路径仅限当前租户的唯一专用管理员，其余限平台角色。个人账号不能提升为租户管理员。
+    成功响应直接返回所列 JSON 或 204。时间为 Unix 秒。管理接口要求 IAM_ADMIN，members、memberships、invitations 和 subscribed-products 路径仅限当前租户的唯一专用管理员，其余限平台角色。个人账号不能提升为租户管理员。
     参数校验在写入前完成，非法输入返回 400 INVALID_REQUEST，回调白名单格式、总长或精确匹配失败返回 400 INVALID_REDIRECT_URI。
     OAuth 端点遵循各自响应格式。详见同目录 IAM 跨语言接入规范。
     客户端不设独立启停。业务端共用关联产品和租户订阅的授权规则，iam-admin-web 按管理角色授权，无需业务产品或订阅。
@@ -2016,6 +2016,119 @@ paths:
       tags:
       - 平台管理
       description: IAM_ADMIN，平台管理会话。审计员仅可查审计，仅专用账号可管理。
+  /api/admin/tenants/{tenant_id}/subscribed-products:
+    get:
+      operationId: listSubscribedProducts
+      summary: 当前企业生效产品，按产品码排序，人数含暂停项
+      security: [{AT: []}]
+      parameters:
+      - name: tenant_id
+        in: path
+        required: true
+        schema:
+          $ref: '#/components/schemas/CanonicalUuid'
+      responses:
+        '200':
+          description: 成功，no-store
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SubscribedProducts'
+        '400':
+          $ref: '#/components/responses/Error400'
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+        '429':
+          $ref: '#/components/responses/Error429'
+        '503':
+          $ref: '#/components/responses/Error503'
+  /api/admin/tenants/{tenant_id}/subscribed-products/{product_id}/admins:
+    get:
+      operationId: getProductAdmins
+      summary: 按成员关系排序的完整保留名单
+      security: [{AT: []}]
+      parameters:
+      - name: tenant_id
+        in: path
+        required: true
+        schema:
+          $ref: '#/components/schemas/CanonicalUuid'
+      - name: product_id
+        in: path
+        required: true
+        schema:
+          $ref: '#/components/schemas/CanonicalUuid'
+      responses:
+        '200':
+          description: 成功，no-store
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProductAdminRoster'
+        '400':
+          $ref: '#/components/responses/Error400'
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+        '429':
+          $ref: '#/components/responses/Error429'
+        '503':
+          $ref: '#/components/responses/Error503'
+    put:
+      operationId: replaceProductAdmins
+      summary: 按名单版本全量替换，空数组清空，结果不明须先 GET 核对
+      security: [{AT: []}]
+      parameters:
+      - name: tenant_id
+        in: path
+        required: true
+        schema:
+          $ref: '#/components/schemas/CanonicalUuid'
+      - name: product_id
+        in: path
+        required: true
+        schema:
+          $ref: '#/components/schemas/CanonicalUuid'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ReplaceProductAdmins'
+      responses:
+        '200':
+          description: 成功，no-store
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProductAdminRoster'
+        '400':
+          $ref: '#/components/responses/Error400'
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+        '409':
+          $ref: '#/components/responses/Error409'
+        '429':
+          $ref: '#/components/responses/Error429'
+        '503':
+          $ref: '#/components/responses/Error503'
+        '500':
+          description: 事务结果不明，先回读，不能自动重放
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [code, message, request_id]
+                properties:
+                  code: {const: INTERNAL_ERROR}
+                  message: {type: string, pattern: '\S'}
+                  request_id: {$ref: '#/components/schemas/CanonicalUuid'}
   /api/admin/tenants/{tenant_id}/members:
     get:
       operationId: listMembers
@@ -2749,6 +2862,71 @@ paths:
               sid: 33333333-3333-4333-8333-333333333333
       tags:
       - 内部协同
+  /internal/iam/tenants/{tenant_id}/memberships/verify:
+    post:
+      operationId: verifyMemberships
+      summary: 按服务证书所属产品实时核验本企业个人关系
+      description: 每个请求关系恰好一行，按 ID 关联，顺序不保证。非本企业、非个人或未知仅返回 UNKNOWN。保护或服务不可用时整批失败。无查询参数，禁止透传用户令牌和跨请求缓存。
+      security: [{Service: []}]
+      parameters:
+      - name: tenant_id
+        in: path
+        required: true
+        schema: {$ref: '#/components/schemas/CanonicalUuid'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/VerifyMembershipsRequest'}
+      responses:
+        '200':
+          description: 成功，no-store
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/VerifyMembershipsResponse'}
+        '400':
+          $ref: '#/components/responses/Error400'
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+        '429':
+          $ref: '#/components/responses/Error429'
+        '503':
+          $ref: '#/components/responses/Error503'
+  /internal/iam/tenants/{tenant_id}/memberships/{membership_id}/invitation-grant:
+    get:
+      operationId: membershipInvitationGrant
+      summary: 读取本次入企对调用产品的邀请依据
+      description: 有效个人无此产品依据时 invitation_id 为 null。失效或未知返回 404 MEMBERSHIP_NOT_FOUND，不能据此推断离企。无查询参数或请求体。
+      security: [{Service: []}]
+      parameters:
+      - name: tenant_id
+        in: path
+        required: true
+        schema: {$ref: '#/components/schemas/CanonicalUuid'}
+      - name: membership_id
+        in: path
+        required: true
+        schema: {$ref: '#/components/schemas/MembershipId'}
+      responses:
+        '200':
+          description: 成功，no-store
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/MembershipInvitationGrant'}
+        '400':
+          $ref: '#/components/responses/Error400'
+        '401':
+          $ref: '#/components/responses/Error401'
+        '403':
+          $ref: '#/components/responses/Error403'
+        '404':
+          $ref: '#/components/responses/Error404'
+        '429':
+          $ref: '#/components/responses/Error429'
+        '503':
+          $ref: '#/components/responses/Error503'
   /internal/iam/tenants/{tenant_id}/members:
     get:
       operationId: searchMembers
@@ -3815,6 +3993,7 @@ components:
           type: string
           enum:
           - AUTH_CONTEXT_NOT_FOUND
+          - MEMBERSHIP_NOT_FOUND
           - NOT_FOUND
         message:
           type: string
@@ -4286,6 +4465,65 @@ components:
           - ACTIVE
           - DISABLED
           - REMOVED
+    CanonicalUuid:
+      type: string
+      format: uuid
+      pattern: '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+    SafeVersion:
+      type: integer
+      minimum: 1
+      maximum: 9007199254740991
+    SubscribedProducts:
+      type: object
+      additionalProperties: false
+      required: [items]
+      properties:
+        items:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required: [product_id, product_code, product_name, starts_at, expires_at, admin_count]
+            properties:
+              product_id: {$ref: '#/components/schemas/CanonicalUuid'}
+              product_code:
+                type: string
+                pattern: '^[A-Z][A-Z0-9_]{0,31}$'
+                not: {const: IAM_ADMIN}
+              product_name: {type: string, pattern: '\S'}
+              starts_at: {type: integer, minimum: 0, maximum: 253402300799}
+              expires_at: {type: [integer, 'null'], minimum: 0, maximum: 253402300799}
+              admin_count: {type: integer, minimum: 0, maximum: 9007199254740991}
+    ReplaceProductAdmins:
+      type: object
+      additionalProperties: false
+      required: [roster_version, membership_ids]
+      properties:
+        roster_version: {$ref: '#/components/schemas/SafeVersion'}
+        membership_ids:
+          type: array
+          uniqueItems: true
+          items: {$ref: '#/components/schemas/MembershipId'}
+    ProductAdminRoster:
+      type: object
+      additionalProperties: false
+      required: [product_id, roster_version, items]
+      properties:
+        product_id: {$ref: '#/components/schemas/CanonicalUuid'}
+        roster_version: {$ref: '#/components/schemas/SafeVersion'}
+        items:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required: [membership_id, account_id, display_name, membership_status, account_status, admin_version]
+            properties:
+              membership_id: {$ref: '#/components/schemas/MembershipId'}
+              account_id: {$ref: '#/components/schemas/CanonicalUuid'}
+              display_name: {type: string, pattern: '\S'}
+              membership_status: {type: string, enum: [ACTIVE, DISABLED]}
+              account_status: {type: string, enum: [ACTIVE, DISABLED]}
+              admin_version: {$ref: '#/components/schemas/SafeVersion'}
     AdminMembership:
       type: object
       additionalProperties: false
@@ -4909,14 +5147,75 @@ components:
         session:
           $ref: '#/components/schemas/SessionState'
     ActiveMember:
-      description: 有效成员检索仅返回有效账号下未移除的 ACTIVE 成员。
-      allOf:
-      - $ref: '#/components/schemas/Member'
-      - type: object
-        properties:
-          member_status:
-            type: string
-            const: ACTIVE
+      type: object
+      additionalProperties: false
+      required: [membership_id, account_id, display_name, phone_masked, member_status]
+      properties:
+        membership_id: {$ref: '#/components/schemas/MembershipId'}
+        account_id: {$ref: '#/components/schemas/CanonicalUuid'}
+        display_name: {type: string, pattern: '\S'}
+        phone_masked: {type: [string, 'null'], pattern: '\S'}
+        member_status: {const: ACTIVE}
+    VerifyMembershipsRequest:
+      type: object
+      additionalProperties: false
+      required: [membership_ids]
+      properties:
+        membership_ids:
+          type: array
+          minItems: 1
+          maxItems: 200
+          uniqueItems: true
+          items: {$ref: '#/components/schemas/MembershipId'}
+    VerifyMembershipsResponse:
+      type: object
+      additionalProperties: false
+      required: [items]
+      properties:
+        items:
+          type: array
+          uniqueItems: true
+          minItems: 1
+          maxItems: 200
+          items:
+            oneOf:
+            - type: object
+              additionalProperties: false
+              required: [membership_id, membership_status]
+              properties:
+                membership_id: {$ref: '#/components/schemas/MembershipId'}
+                membership_status: {const: UNKNOWN}
+            - type: object
+              additionalProperties: false
+              required: [membership_id, account_id, membership_status, account_status, membership_version, display_name, product_admin, admin_version]
+              properties:
+                membership_id: {$ref: '#/components/schemas/MembershipId'}
+                account_id: {$ref: '#/components/schemas/CanonicalUuid'}
+                membership_status: {type: string, enum: [ACTIVE, DISABLED, REMOVED]}
+                account_status: {type: string, enum: [ACTIVE, DISABLED]}
+                membership_version: {$ref: '#/components/schemas/SafeVersion'}
+                display_name: {type: string, pattern: '\S'}
+                product_admin: {type: boolean}
+                admin_version: {$ref: '#/components/schemas/SafeVersion'}
+              if:
+                properties:
+                  product_admin: {const: true}
+              then:
+                properties:
+                  membership_status: {const: ACTIVE}
+                  account_status: {const: ACTIVE}
+                  admin_version: {minimum: 2}
+    MembershipInvitationGrant:
+      type: object
+      additionalProperties: false
+      required: [membership_id, account_id, invitation_id]
+      properties:
+        membership_id: {$ref: '#/components/schemas/MembershipId'}
+        account_id: {$ref: '#/components/schemas/CanonicalUuid'}
+        invitation_id:
+          anyOf:
+          - {$ref: '#/components/schemas/CanonicalUuid'}
+          - {type: 'null'}
     InvitationProductIds:
       type: array
       description: 本次受邀产品，按选择顺序排列。空数组表示仅加入企业。

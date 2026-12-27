@@ -170,3 +170,24 @@ export interface AdminMembership {
   iam_role: 'TENANT_ADMIN' | 'MEMBER'
   joined_at: number
 }
+
+export interface SubscribedProduct extends Omit<Product, 'status'> {
+  starts_at: number
+  expires_at: number | null
+  admin_count: number
+}
+
+export interface ProductAdmin {
+  membership_id: string
+  account_id: string
+  display_name: string
+  account_status: Status
+  membership_status: Status
+  admin_version: number
+}
+
+export interface AdminRoster {
+  product_id: string
+  roster_version: number
+  items: ProductAdmin[]
+}

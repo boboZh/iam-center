@@ -3,6 +3,7 @@ import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { explain, initialize, login, logout, roles, sessionNotice, user, type Entry } from './api'
 import Tenants from './Tenants.vue'
 import Products from './Products.vue'
+import SubscribedProducts from './SubscribedProducts.vue'
 import Accounts from './Accounts.vue'
 import Members from './Members.vue'
 import Clients from './Clients.vue'
@@ -35,7 +36,8 @@ const membersPage = { path:'/tenant/members', title:'成员管理', icon:'users-
 const pages = computed(() => {
   const start = { path: home.value, title: '管理首页', icon: 'layout-dashboard', view: null }
   if (!user.value) return [start]
-  if (user.value.entry === 'tenant') return [start, membersPage]
+  if (user.value.entry === 'tenant') return [start, membersPage,
+    { path:'/tenant/products', title:'产品管理', icon:'boxes', view:SubscribedProducts }]
   if (user.value.role === 'PLATFORM_AUDITOR') return [start, auditPage]
   return [start, ...platformPages, auditPage]
 })

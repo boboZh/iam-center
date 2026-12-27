@@ -1,4 +1,5 @@
 """IAM 提供方 V1 样例与部署摘录检查。无需相邻的消费端仓库。"""
+from copy import deepcopy
 import importlib.util
 import json
 import re
@@ -39,6 +40,8 @@ class Registration(unittest.TestCase):
             else:
                 self.assertTrue(config["server"]["ssl"]["enabled"])
                 self.assertEqual(config["server"]["ssl"]["client-auth"], "want")
+                self.assertEqual(config["iam"]["internal"]["verify"]["per-minute"]["store-copilot"],
+                                 "${STORE_VERIFY_PER_MINUTE}")
                 service = config["iam"]["internal"]["services"][0]
                 self.assertEqual(set(service), set(self.data["iam"]["internal"]["services"][0]))
 
@@ -79,6 +82,12 @@ class Registration(unittest.TestCase):
         self.data["web"]["redirect_uris"].append(entry["url"])
         with self.assertRaisesRegex(registration.Mismatch, "^invitation URL$"):
             registration.check(self.data)
+
+    def test_requires_an_independent_verification_quota(self):
+        for value in (None, 0, -1, "37", True, 2**31):
+            self.data["iam"]["internal"]["verify"]["per-minute"]["store-copilot"] = value
+            with self.assertRaises(registration.Mismatch):
+                registration.check(self.data)
 
     def test_rejects_deployment_drift(self):
         data = self.data
@@ -169,16 +178,126 @@ class Provider(unittest.TestCase):
                     self.assertFalse(check.is_valid({**state, key: dict(state[key], membershipId=invalid)}))
         self.assertEqual(IDENTITY["revokedSession"]["membershipId"], request["membershipId"])
 
+    def test_handoff_examples_follow_exact_relationship(self):
+        root = "/internal/iam/tenants/{tenant_id}"
+        for suffix, method, names in (
+            ("/members", "get", ["directory"]),
+            ("/memberships/verify", "post", ["verifyResponse", "afterRevocation"]),
+            ("/memberships/{membership_id}/invitation-grant", "get", ["invitationGrant", "noInvitation"]),
+        ):
+            operation = SPEC["paths"][root + suffix][method]
+            response = validator(operation["responses"]["200"]["content"]["application/json"]["schema"])
+            for name in names:
+                response.validate(IDENTITY[name])
+            if method == "post":
+                validator(operation["requestBody"]["content"]["application/json"]["schema"]).validate(
+                    IDENTITY["verifyRequest"])
+        if SPEC is registration.SPEC:
+            for schema, key in (("SubscribedProducts", "subscribedProducts"),
+                                ("ReplaceProductAdmins", "replaceAdmins"), ("ProductAdminRoster", "roster")):
+                validator(SPEC["components"]["schemas"][schema]).validate(IDENTITY[key])
+        mid = IDENTITY["business"]["membership_id"]
+        for name, version, active in (("verifyResponse", 2, True), ("afterRevocation", 3, False)):
+            items = IDENTITY[name]["items"]
+            self.assertCountEqual([item["membership_id"] for item in items], IDENTITY["verifyRequest"]["membership_ids"])
+            known = next(item for item in items if item["membership_id"] == mid)
+            self.assertEqual(known["membership_version"], IDENTITY["business"]["membership_version"])
+            self.assertEqual(known["account_id"], IDENTITY["invitationGrant"]["account_id"])
+            self.assertEqual((known["admin_version"], known["product_admin"]), (version, active))
+
+    def test_membership_verification_and_invitation(self):
+        root = "/internal/iam/tenants/{tenant_id}/memberships"
+        operation = SPEC["paths"][root + "/verify"]["post"]
+        request = validator(operation["requestBody"]["content"]["application/json"]["schema"])
+        response = validator(operation["responses"]["200"]["content"]["application/json"]["schema"])
+        ids = [f"aaaa0000-0000-4000-8000-{i:012d}" for i in range(201)]
+        for values in (ids[:1], ids[:200]):
+            request.validate(dict(membership_ids=values))
+        for bad in ([], ids, ids[:1] * 2, [ids[0].upper()], [None], [1]):
+            self.assertFalse(request.is_valid(dict(membership_ids=bad)))
+        known = dict(membership_id=ids[0], account_id=SAMPLE["member"]["account_id"], account_status="ACTIVE",
+                     membership_status="ACTIVE", display_name="林禾", membership_version=1,
+                     product_admin=True, admin_version=2)
+        unknown = dict(membership_id=ids[1], membership_status="UNKNOWN")
+        response.validate(dict(items=[unknown, known]))
+        response.validate(dict(items=[dict(known, membership_status="REMOVED", product_admin=False)]))
+        for bad in (dict(unknown, account_id=ids[0]), dict(known, product_admin=1), dict(known, admin_version=0),
+                    dict(known, membership_status="DISABLED"), dict(known, role="admin")):
+            self.assertFalse(response.is_valid(dict(items=[bad])))
+        for field in known:
+            self.assertFalse(response.is_valid(dict(items=[{k: v for k, v in known.items() if k != field}])))
+        op = SPEC["paths"][root + "/{membership_id}/invitation-grant"]["get"]
+        self.assertIn("404", op["responses"])
+        grant = validator(op["responses"]["200"]["content"]["application/json"]["schema"])
+        row = dict(membership_id=ids[0], account_id=known["account_id"], invitation_id=None)
+        grant.validate(row)
+        grant.validate(dict(row, **SAMPLE["grant"]))
+        self.assertFalse(grant.is_valid(SAMPLE["grant"]))
+
+    def test_consumed_operations_and_referenced_components(self):
+        root = "/internal/iam/tenants/{tenant_id}"
+        expected = {"/.well-known/openid-configuration", "/.well-known/jwks.json", "/oauth2/authorize",
+                    "/oauth2/token", "/api/auth/wechat/login", "/api/auth/wechat/bind", "/api/auth/refresh",
+                    "/api/auth/switch-tenant", "/api/auth/logout", "/api/iam/me", "/internal/iam/auth-state",
+                    root + "/members", root + "/members/batch", root + "/memberships/verify",
+                    root + "/memberships/{membership_id}/invitation-grant"}
+        self.assertEqual(registration.SPEC["info"]["version"], "2.0.0")
+        if SPEC is not registration.SPEC:
+            self.assertEqual(set(SPEC["paths"]), expected)
+        self.assert_consumed_components(SPEC, expected)
+
+    def test_rejects_old_consumer_version(self):
+        consumer = deepcopy(registration.SPEC)
+        consumer["info"]["version"] = "1.0.0"
+        with self.assertRaisesRegex(AssertionError, "info.*version"):
+            self.assert_consumed_components(consumer, {"/oauth2/token"})
+
+    def test_rejects_client_scheme_drift(self):
+        consumer = deepcopy(registration.SPEC)
+        consumer["components"]["securitySchemes"]["Client"]["scheme"] = "bearer"
+        with self.assertRaisesRegex(AssertionError, "securitySchemes.*Client"):
+            self.assert_consumed_components(consumer, {"/oauth2/token"})
+
+    def assert_consumed_components(self, spec, expected):
+        checked = set()
+
+        def compare(pointer):
+            if pointer in checked:
+                return
+            checked.add(pointer)
+            provider, consumer = registration.SPEC, spec
+            for key in pointer:
+                provider, consumer = provider[key], consumer[key]
+            self.assertEqual(consumer, provider, pointer)
+            for ref in re.findall(r'"\$ref": "#/([^"]+)"', json.dumps(provider)):
+                compare(tuple(ref.split("/")))
+
+        compare(("info", "version"))
+        schemes = {"Service", "AT"}
+        for path in expected:
+            compare(("paths", path))
+            # security 通过名称引用认证方案，无法沿 $ref 找到。
+            for operation in spec["paths"][path].values():
+                if isinstance(operation, dict):
+                    for requirement in operation.get("security", []):
+                        schemes.update(requirement)
+        for scheme in sorted(schemes):
+            compare(("components", "securitySchemes", scheme))
+
     def test_internal_service_contract(self):
         paths = SPEC["paths"]
         directory = "/internal/iam/tenants/{tenant_id}/members"
         self.assertEqual(SPEC["components"]["securitySchemes"]["Service"]["type"], "mutualTLS")
-        for path in (directory, directory + "/batch", directory + "/{account_id}/invitation-grant",
-                     "/internal/iam/auth-state"):
+        relations = "/internal/iam/tenants/{tenant_id}/memberships"
+        for path in (directory, directory + "/batch", relations + "/verify",
+                     relations + "/{membership_id}/invitation-grant", "/internal/iam/auth-state"):
             for operation in paths[path].values():
                 self.assertEqual(operation["security"], [{"Service": []}])
-        grant = paths[directory + "/{account_id}/invitation-grant"]["get"]["responses"]["200"]
-        validator(grant["content"]["application/json"]["schema"]).validate(SAMPLE["grant"])
+        # 旧账号接口只在 IAM 提供方保留，不要求 Store 继续消费。
+        if SPEC is registration.SPEC:
+            grant = paths[directory + "/{account_id}/invitation-grant"]["get"]["responses"]["200"]
+            validator(grant["content"]["application/json"]["schema"]).validate(SAMPLE["grant"])
+            self.assertEqual(paths[directory + "/active-batch"]["post"]["security"], [{"Service": []}])
         validator(SPEC["components"]["schemas"]["ActiveMember"]).validate(SAMPLE["member"])
         op = paths["/internal/iam/auth-state"]["post"]
         provider = registration.SPEC["paths"]["/internal/iam/auth-state"]["post"]

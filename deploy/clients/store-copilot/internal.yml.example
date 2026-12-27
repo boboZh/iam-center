@@ -16,3 +16,7 @@ iam:
         sources: ["${STORE_SOURCE_CIDR}"]
     auth-state-per-minute: 120
     members-per-minute: 120
+    # 按 service-id 独立分配。使用联验确定的每分钟正整数额度。
+    verify:
+      per-minute:
+        store-copilot: ${STORE_VERIFY_PER_MINUTE}

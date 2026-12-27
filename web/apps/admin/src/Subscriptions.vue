@@ -11,7 +11,7 @@ interface Subscription {
   expires_at:number|null
   entitlement_version:number
 }
-const props = defineProps<{tenant:Tenant}>()
+const props = defineProps<{tenant:Tenant; guided?:boolean}>()
 defineEmits<{close:[]}>()
 const path = 'tenants/' + props.tenant.tenant_id + '/subscriptions'
 const subscriptions = ref(new Map<string,Subscription>())
@@ -97,11 +97,12 @@ function state(s:Subscription) {
 </script>
 <template>
   <section class="panel bar">
-    <button @click="$emit('close')">‹ 返回租户</button>
+    <button @click="$emit('close')">{{ guided && !subscriptions.size ? '跳过，返回租户' : '‹ 返回租户' }}</button>
     <h2>{{ tenant.tenant_name }} · 产品订阅</h2>
     <span>{{ tenant.tenant_code }}</span>
     <button :disabled="loading || !!product" @click="load">重新读取订阅</button>
   </section>
+  <p v-if="guided && !subscriptions.size">租户已创建。可现在开通产品，也可稍后从租户列表进入「产品订阅」。</p>
   <p v-if="error" role="alert">{{ error }}</p>
   <p v-else-if="loading">正在读取订阅…</p>
   <p v-else-if="conflict" role="alert">{{ conflict }}</p>

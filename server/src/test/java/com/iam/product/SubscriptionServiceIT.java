@@ -245,4 +245,18 @@ class SubscriptionServiceIT extends ContainerIntegrationTest {
                 INSERT INTO iam_tenant(tenant_code, tenant_name) VALUES (?, '测试') RETURNING tenant_id
                 """, UUID.class, "t" + UUID.randomUUID().toString().substring(0, 8));
     }
+
+    @Test
+    void reactivationPreservesRowAndRosterWithoutAssigningAnyone() {
+        subscriptions.put(actor, tenant, product, body);
+        UUID id = jdbc.queryForObject("""
+                UPDATE iam_tenant_subscription SET roster_version=5 WHERE tenant_id=? AND product_id=? RETURNING id
+                """, UUID.class, tenant, product);
+        subscriptions.put(actor, tenant, product, body.put("expected_version", 1).put("status", "DISABLED"));
+        subscriptions.put(actor, tenant, product, body.put("expected_version", 2).put("status", "ACTIVE"));
+        assertThat(jdbc.queryForObject("""
+                SELECT count(*) FROM iam_tenant_subscription WHERE id=? AND roster_version=5 AND entitlement_version=3
+                """, Integer.class, id)).isOne();
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM iam_product_admin WHERE tenant_id=?", Integer.class, tenant)).isZero();
+    }
 }

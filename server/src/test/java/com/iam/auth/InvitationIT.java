@@ -773,4 +773,24 @@ class InvitationIT extends WebAuthFixture {
         assertThat(post(SEND, session.cookie(), Map.of("purpose","ACCEPT_INVITATION","invitation_token",token))
                 .statusCode()).isEqualTo(403);
     }
+
+    @Test
+    void invitationFollowsSubscriptionBoundariesButNeverGrantsAdmin() throws Exception {
+        configureEntry("https://app.test/start");
+        UUID tenant = subscribedTenant();
+        String token = invite(tenant, phone, product);
+        String session = portal.create(account, 1).cookie();
+        var start = clock.instant().plusSeconds(1);
+        jdbc.update("UPDATE iam_tenant_subscription SET starts_at=?,expires_at=? WHERE tenant_id=?",
+                Timestamp.from(start), Timestamp.from(start.plusSeconds(2)), tenant);
+        for (boolean expected : List.of(false, true, true, false)) {
+            var preview = post(PREVIEW, session, Map.of("invitation_token", token));
+            assertThat(json.readTree(preview.body()).at("/products/0/available").booleanValue()).isEqualTo(expected);
+            clock.advance(java.time.Duration.ofSeconds(1));
+        }
+        jdbc.update("UPDATE iam_tenant_subscription SET expires_at=NULL,entitlement_version=2 WHERE tenant_id=?", tenant);
+        var result = post(ACCEPT, session, Map.of("invitation_token", token, "confirm", true));
+        assertThat(json.readTree(result.body()).at("/products/0/next").asText()).isEqualTo("OPEN_PRODUCT");
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM iam_product_admin WHERE tenant_id=?", Integer.class, tenant)).isZero();
+    }
 }

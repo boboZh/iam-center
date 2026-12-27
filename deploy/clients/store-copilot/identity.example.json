@@ -81,5 +81,103 @@
     "idleExpiresAt": 1800604800,
     "absoluteExpiresAt": 1802592000,
     "membershipId": "44444444-4444-4444-8444-444444444444"
+  },
+  "subscribedProducts": {
+    "items": [
+      {
+        "product_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+        "product_code": "FORM",
+        "product_name": "智能填报",
+        "starts_at": 1800000000,
+        "expires_at": null,
+        "admin_count": 1
+      }
+    ]
+  },
+  "replaceAdmins": {
+    "roster_version": 1,
+    "membership_ids": [
+      "44444444-4444-4444-8444-444444444444"
+    ]
+  },
+  "roster": {
+    "product_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+    "roster_version": 2,
+    "items": [
+      {
+        "membership_id": "44444444-4444-4444-8444-444444444444",
+        "account_id": "11111111-1111-4111-8111-111111111111",
+        "display_name": "林禾",
+        "membership_status": "ACTIVE",
+        "account_status": "ACTIVE",
+        "admin_version": 2
+      }
+    ]
+  },
+  "directory": {
+    "items": [
+      {
+        "membership_id": "44444444-4444-4444-8444-444444444444",
+        "account_id": "11111111-1111-4111-8111-111111111111",
+        "display_name": "林禾",
+        "member_status": "ACTIVE",
+        "phone_masked": "138****1234"
+      }
+    ],
+    "page": 1,
+    "size": 20,
+    "total": 1
+  },
+  "verifyRequest": {
+    "membership_ids": [
+      "44444444-4444-4444-8444-444444444444",
+      "55555555-5555-4555-8555-555555555556"
+    ]
+  },
+  "verifyResponse": {
+    "items": [
+      {
+        "membership_id": "55555555-5555-4555-8555-555555555556",
+        "membership_status": "UNKNOWN"
+      },
+      {
+        "membership_id": "44444444-4444-4444-8444-444444444444",
+        "account_id": "11111111-1111-4111-8111-111111111111",
+        "display_name": "林禾",
+        "membership_status": "ACTIVE",
+        "account_status": "ACTIVE",
+        "admin_version": 2,
+        "membership_version": 4,
+        "product_admin": true
+      }
+    ]
+  },
+  "afterRevocation": {
+    "items": [
+      {
+        "membership_id": "44444444-4444-4444-8444-444444444444",
+        "account_id": "11111111-1111-4111-8111-111111111111",
+        "display_name": "林禾",
+        "membership_status": "ACTIVE",
+        "account_status": "ACTIVE",
+        "admin_version": 3,
+        "membership_version": 4,
+        "product_admin": false
+      },
+      {
+        "membership_id": "55555555-5555-4555-8555-555555555556",
+        "membership_status": "UNKNOWN"
+      }
+    ]
+  },
+  "invitationGrant": {
+    "membership_id": "44444444-4444-4444-8444-444444444444",
+    "account_id": "11111111-1111-4111-8111-111111111111",
+    "invitation_id": "66666666-6666-4666-8666-666666666666"
+  },
+  "noInvitation": {
+    "membership_id": "44444444-4444-4444-8444-444444444444",
+    "account_id": "11111111-1111-4111-8111-111111111111",
+    "invitation_id": null
   }
 }

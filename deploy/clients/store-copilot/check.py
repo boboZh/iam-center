@@ -77,7 +77,10 @@ def check(data):
             "invitation URL / BASE_URL")
 
     require(config["redis_reader"] == code.lower() + "_auth_reader", "redis_reader")
-    services = data["iam"]["internal"]["services"]
+    internal_config = data["iam"]["internal"]
+    capacity = internal_config["verify"]["per-minute"]["store-copilot"]
+    require(type(capacity) is int and 0 < capacity <= 2147483647, "store-copilot verify per-minute")
+    services = internal_config["services"]
     require(bool(services), "services")
     fingerprints = set()
     for service in services:

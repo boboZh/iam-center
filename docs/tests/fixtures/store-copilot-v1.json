@@ -15,6 +15,7 @@
     "membership_id": "66666666-6666-4666-8666-666666666666", "membership_version": 1
   },
   "member": {
+    "membership_id": "66666666-6666-4666-8666-666666666666",
     "account_id": "33333333-3333-4333-8333-333333333333", "display_name": "联调员工",
     "phone_masked": "138****0000", "member_status": "ACTIVE"
   },

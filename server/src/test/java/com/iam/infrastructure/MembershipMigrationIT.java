@@ -50,9 +50,9 @@ class MembershipMigrationIT extends ContainerIntegrationTest {
     }
 
     @Test
-    void sqlBaselineMatchesV14MembershipMetadata(@Autowired org.springframework.transaction.support.TransactionTemplate tx)
+    void sqlBaselineMatchesV15MembershipMetadata(@Autowired org.springframework.transaction.support.TransactionTemplate tx)
             throws Exception {
-        migration("migrated", "14").migrate();
+        migration("migrated", "15").migrate();
         String baseline = Files.readString(Path.of("../docs/iam-v1.sql"));
         tx.executeWithoutResult(status -> {
             jdbc.execute("CREATE SCHEMA documented");
@@ -69,7 +69,8 @@ class MembershipMigrationIT extends ContainerIntegrationTest {
         return jdbc.queryForList("""
                 WITH tables AS (
                     SELECT oid,relname FROM pg_class WHERE relnamespace=?::regnamespace AND relname IN
-                       ('iam_account_tenant','iam_recent_tenant','iam_refresh_session','iam_refresh_session_archive','iam_audit_log')
+                       ('iam_account_tenant','iam_recent_tenant','iam_refresh_session','iam_refresh_session_archive',
+                        'iam_audit_log','iam_tenant_subscription','iam_product_admin')
                 ), definitions AS (
                     SELECT relname || ' column ' || attname || ' ' || format_type(atttypid,atttypmod)
                         || ' ' || attnotnull AS definition
@@ -248,6 +249,12 @@ class MembershipMigrationIT extends ContainerIntegrationTest {
         assertThatThrownBy(() -> outbox.retry(key)).hasMessage("AUTH_STATE_UNAVAILABLE");
         assertThat(jdbc.queryForObject("SELECT retry_count FROM iam_auth_state_outbox WHERE state_key=?", Integer.class, key))
                 .isOne();
+        Long oldestMillis = jdbc.queryForObject("""
+                SELECT (extract(epoch FROM clock_timestamp() - min(created_at)) * 1000)::bigint
+                FROM iam_auth_state_outbox
+                """, Long.class);
+        assertThat(oldestMillis).isNotNull();
+        long retryStarted = System.nanoTime();
         outbox.retry(key);
         assertThat(redis.hasKey(key)).isFalse();
         assertThat(redis.hasKey("iam:pending-read:" + key)).isFalse();
@@ -255,6 +262,8 @@ class MembershipMigrationIT extends ContainerIntegrationTest {
         assertThat(redis.hasKey(key)).isFalse();
         outbox.retryDue();
         assertThat(jdbc.queryForObject("SELECT count(*) FROM iam_auth_state_outbox", Integer.class)).isZero();
+        System.out.printf("M2 outbox initial=3 retry=1 oldest-ms=%d drained=0 recovery-us=%d%n",
+                oldestMillis, (System.nanoTime() - retryStarted) / 1000);
         UUID known = UUID.randomUUID();
         UUID membership = jdbc.queryForObject("""
                 INSERT INTO iam_refresh_session(session_id,account_id,tenant_id,membership_id,client_id,client_type,
@@ -270,6 +279,15 @@ class MembershipMigrationIT extends ContainerIntegrationTest {
                 Boolean.class, revoked)).isTrue();
         assertThat(jdbc.queryForObject("SELECT count(*) FROM iam_refresh_token WHERE session_id=?", Integer.class, revoked))
                 .isZero();
+        // 在同一份有历史任期、退场会话和已归档数据的 V11 夹具上完成剩余迁移。
+        String afterCleanup = preservedData();
+        var finalUpgrade = migration("public", "15");
+        assertThat(finalUpgrade.migrate().migrationsExecuted).isEqualTo(3);
+        assertThat(finalUpgrade.migrate().migrationsExecuted).isZero();
+        assertThat(preservedData()).isEqualTo(afterCleanup);
+        assertThat(jdbc.queryForList("SELECT roster_version FROM iam_tenant_subscription", Long.class)).containsExactly(1L);
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM iam_product_admin", Integer.class)).isZero();
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM iam_auth_state_outbox", Integer.class)).isZero();
     }
 
     private String preservedData() {
@@ -281,7 +299,7 @@ class MembershipMigrationIT extends ContainerIntegrationTest {
                     (SELECT jsonb_agg(p ORDER BY invitation_id) FROM iam_invitation_product p),
                     (SELECT jsonb_agg(c ORDER BY registered_client_id) FROM iam_client_metadata c),
                     (SELECT jsonb_agg(w) FROM iam_external_identity w),
-                    (SELECT jsonb_agg(t) FROM iam_tenant_subscription t),
+                    (SELECT jsonb_agg(to_jsonb(t)-'roster_version') FROM iam_tenant_subscription t),
                     (SELECT jsonb_agg(sso) FROM iam_sso_session sso),
                     (SELECT jsonb_agg(to_jsonb(r)-'membership_id' ORDER BY account_id) FROM iam_recent_tenant r),
                     (SELECT jsonb_agg(to_jsonb(h)-'membership_id') FROM iam_refresh_session_archive h),

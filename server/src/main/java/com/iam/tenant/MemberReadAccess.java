@@ -2,6 +2,7 @@ package com.iam.tenant;
 
 import java.time.Clock;
 import java.time.OffsetDateTime;
+import java.util.Map;
 import java.util.UUID;
 import java.util.function.Supplier;
 
@@ -9,6 +10,8 @@ import com.iam.common.BusinessException;
 import com.iam.common.ErrorCode;
 import com.iam.infrastructure.RedisRateLimiter;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.boot.context.properties.ConfigurationProperties;
+import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.dao.DataAccessException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Component;
@@ -19,7 +22,18 @@ import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.util.Assert;
 
 @Component
+@EnableConfigurationProperties(MemberReadAccess.VerifyLimits.class)
 class MemberReadAccess {
+    static final String VERIFY = "MEMBERSHIP_VERIFY";
+
+    @ConfigurationProperties("iam.internal.verify")
+    record VerifyLimits(Map<String, Integer> perMinute) {
+        VerifyLimits {
+            perMinute = perMinute == null ? Map.of() : Map.copyOf(perMinute);
+            perMinute.values().forEach(value -> Assert.isTrue(value > 0, "Invalid verification rate limit"));
+        }
+    }
+    private final VerifyLimits limits;
     record Scope(UUID tenant, String product) {}
     private record Subscription(boolean allowed, boolean guarded) {}
 
@@ -30,7 +44,8 @@ class MemberReadAccess {
     private final Clock clock;
 
     MemberReadAccess(RedisRateLimiter limiter, @Value("${iam.internal.members-per-minute:120}") int perMinute,
-                     PlatformTransactionManager manager, JdbcTemplate jdbc, Clock clock) {
+                     PlatformTransactionManager manager, JdbcTemplate jdbc, Clock clock, VerifyLimits limits) {
+        this.limits = limits;
         Assert.isTrue(perMinute > 0, "Invalid member rate limit");
         this.limiter = limiter;
         this.perMinute = perMinute;
@@ -42,6 +57,13 @@ class MemberReadAccess {
     }
 
     void limit(String service, String action) {
+        if (VERIFY.equals(action)) {
+            // 未分配容量时只关闭核验，不能借用目录或回源额度。
+            Integer capacity = limits.perMinute().get(service);
+            if (capacity == null) throw new BusinessException(ErrorCode.AUTH_STATE_UNAVAILABLE);
+            limiter.check(60, new RedisRateLimiter.Limit("verify:" + service, capacity));
+            return;
+        }
         limiter.check(60, new RedisRateLimiter.Limit("members:" + service + ":" + action, perMinute));
     }
 

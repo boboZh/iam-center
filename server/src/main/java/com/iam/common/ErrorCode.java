@@ -28,6 +28,7 @@ public enum ErrorCode {
     FORBIDDEN_ADMIN_SCOPE(403, "超出管理权限范围"),
     ACCESS_DENIED(403, "无权访问，请联系管理员"),
 
+    MEMBERSHIP_NOT_FOUND(404, "未找到有效成员关系"),
     AUTH_CONTEXT_NOT_FOUND(404, "授权上下文不存在"),
     NOT_FOUND(404, "资源不存在"),
     UNBOUND_EXTERNAL_IDENTITY(409, "请先绑定手机号"),

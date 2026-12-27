@@ -59,7 +59,8 @@ class InternalMemberController {
     }
 
     record Member(UUID account_id, String display_name, String phone_masked, String member_status) {}
-    record Page(List<Member> items, long page, int size, long total) {}
+    record ActiveMember(UUID membership_id, UUID account_id, String display_name, String phone_masked, String member_status) {}
+    record Page(List<ActiveMember> items, long page, int size, long total) {}
 
     private static Member member(ResultSet row, int index) throws SQLException {
         String phone = row.getString("phone");
@@ -70,6 +71,7 @@ class InternalMemberController {
     @GetMapping
     Page search(@AuthenticationPrincipal Scope scope, @RequestParam MultiValueMap<String, String> params,
                 HttpServletRequest request) {
+        if (request.getContentLengthLong() > 0 || request.getHeader("Transfer-Encoding") != null) throw invalid();
         // Tomcat 会跳过解码失败的参数。绑定后检查解析结果，避免将丢失的筛选条件当作未提供。
         if (Boolean.TRUE.equals(request.getAttribute(Globals.PARAMETER_PARSE_FAILED_ATTR))) {
             throw invalid();
@@ -102,7 +104,10 @@ class InternalMemberController {
         args.add((page - 1) * size);
         String sql = """
                 WITH matching AS NOT MATERIALIZED (
-                    SELECT account_id, coalesce(nullif(member_name,''),display_name) AS name, phone, m.status, joined_at
+                    SELECT m.id,account_id, coalesce(nullif(member_name,''),display_name) AS name, phone, m.status, joined_at,
+                        EXISTS (SELECT FROM iam_auth_state_guard WHERE state_key IN (
+                            'iam:account:ver:' || a.account_id,
+                            'iam:membership:' || m.account_id || ':' || m.tenant_id || ':' || m.id)) AS guarded
                     FROM iam_account a JOIN iam_account_tenant m USING (account_id)
                     WHERE m.tenant_id=? AND a.account_type='PERSONAL' AND a.status='ACTIVE' AND m.status='ACTIVE' AND m.removed_at IS NULL
                     %s
@@ -111,17 +116,23 @@ class InternalMemberController {
                 LEFT JOIN (SELECT * FROM matching ORDER BY joined_at DESC, account_id LIMIT ? OFFSET ?) entries ON true
                 ORDER BY joined_at DESC, account_id
                 """.formatted(condition);
-        return access.read(scope, () -> jdbc.query(sql, rows -> {
-            rows.next();
-            long total = rows.getLong("total");
-            var items = new ArrayList<Member>();
-            do {
-                if (rows.getObject("account_id") != null) {
-                    items.add(member(rows, items.size()));
-                }
-            } while (rows.next());
-            return new Page(items, page, size, total);
-        }, args.toArray()));
+        return access.readEligibility(scope, () -> {
+            if (!Set.of("keyword", "page", "size").containsAll(params.keySet())) throw invalid();
+            return jdbc.query(sql, rows -> {
+                rows.next();
+                long total = rows.getLong("total");
+                var items = new ArrayList<ActiveMember>();
+                do {
+                    if (rows.getObject("account_id") != null) {
+                        if (rows.getBoolean("guarded")) throw new BusinessException(ErrorCode.AUTH_STATE_UNAVAILABLE);
+                        Member entry = member(rows, items.size());
+                        items.add(new ActiveMember(rows.getObject("id", UUID.class), entry.account_id(),
+                                entry.display_name(), entry.phone_masked(), entry.member_status()));
+                    }
+                } while (rows.next());
+                return new Page(items, page, size, total);
+            }, args.toArray());
+        });
     }
 
     record InvitationGrant(UUID invitation_id) {}
@@ -154,7 +165,7 @@ class InternalMemberController {
     @PostMapping(value = "/batch", consumes = MediaType.APPLICATION_JSON_VALUE)
     List<Member> batch(@AuthenticationPrincipal Scope scope, @RequestHeader(HttpHeaders.CONTENT_TYPE) MediaType type,
                        InputStream body) {
-        var ids = accountIds(type, body);
+        var ids = ids(type, body, "account_ids");
         // 保留本租户原成员关系的状态和称呼，不按当前账号可用性过滤历史责任人。
         return access.read(scope, () -> jdbc.query("""
                 SELECT DISTINCT ON (account_id) account_id, coalesce(nullif(member_name,''),display_name) AS name, phone, m.status
@@ -164,14 +175,14 @@ class InternalMemberController {
                 """, InternalMemberController::member, scope.tenant(), new SqlArrayValue("uuid", ids.toArray())));
     }
 
-    record ActiveMember(UUID account_id, String display_name) {}
-    record ActiveMembers(List<ActiveMember> items) {}
+    record EligibleAccount(UUID account_id, String display_name) {}
+    record ActiveMembers(List<EligibleAccount> items) {}
 
     @PostMapping(value = "/active-batch", consumes = MediaType.APPLICATION_JSON_VALUE)
     ActiveMembers activeBatch(@AuthenticationPrincipal Scope scope, @RequestHeader(HttpHeaders.CONTENT_TYPE) MediaType type,
                               InputStream body, HttpServletRequest request, HttpServletResponse response) {
         if (request.getQueryString() != null) throw invalid();
-        var ids = accountIds(type, body);
+        var ids = ids(type, body, "account_ids");
         response.setHeader(HttpHeaders.CACHE_CONTROL, "no-store");
         String sql = """
                 SELECT a.account_id, coalesce(nullif(m.member_name,''),a.display_name) AS name,
@@ -183,12 +194,12 @@ class InternalMemberController {
                 WHERE m.tenant_id=? AND m.account_id=ANY(?::uuid[]) AND a.account_type='PERSONAL' AND m.status<>'REMOVED'
                 """;
         return access.readEligibility(scope, () -> {
-            var items = new ArrayList<ActiveMember>();
+            var items = new ArrayList<EligibleAccount>();
             jdbc.query(sql, row -> {
                 // 先检查保护，再过滤无效成员，避免把变更中的账号当成已明确停用。
                 if (row.getBoolean("guarded")) throw new BusinessException(ErrorCode.AUTH_STATE_UNAVAILABLE);
                 if (row.getBoolean("active")) {
-                    items.add(new ActiveMember(row.getObject("account_id", UUID.class), row.getString("name")));
+                    items.add(new EligibleAccount(row.getObject("account_id", UUID.class), row.getString("name")));
                 }
             }, scope.tenant(), new SqlArrayValue("uuid", ids.toArray()));
             return new ActiveMembers(items);
@@ -196,10 +207,10 @@ class InternalMemberController {
     }
 
     // 流式读取唯一允许的字段，遇到第 201 个元素立即拒绝，不构造无界列表。
-    private static Set<UUID> accountIds(MediaType type, InputStream body) {
+    static Set<UUID> ids(MediaType type, InputStream body, String field) {
         if (!InternalJson.supportsUtf8(type)) throw invalid();
         try (var input = JSON.createParser(InternalJson.utf8Body(body))) {
-            if (input.nextToken() != JsonToken.START_OBJECT || !"account_ids".equals(input.nextFieldName())
+            if (input.nextToken() != JsonToken.START_OBJECT || !field.equals(input.nextFieldName())
                     || input.nextToken() != JsonToken.START_ARRAY) {
                 throw invalid();
             }

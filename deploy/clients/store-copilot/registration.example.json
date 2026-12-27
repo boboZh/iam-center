@@ -43,7 +43,7 @@
       "url": "https://store.example.test/",
       "client-id": "cli_11111111111141118111111111111111"
     }}},
-    "internal": {"services": [{
+    "internal": {"verify": {"per-minute": {"store-copilot": 37}}, "services": [{
       "service-id": "store-copilot",
       "product-code": "FORM",
       "certificate-sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",

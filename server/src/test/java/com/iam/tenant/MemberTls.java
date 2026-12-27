@@ -19,6 +19,10 @@ public final class MemberTls {
     private final String password = UUID.randomUUID().toString();
     public final HttpClient service;
     public final HttpClient anonymous;
+    final HttpClient other;
+    final HttpClient denied;
+    final String otherFingerprint;
+    final String deniedFingerprint;
     final String fingerprint;
     final Path server;
     final Path trust;
@@ -40,17 +44,34 @@ public final class MemberTls {
             trusted.setCertificateEntry("server", serverKeys.getCertificate("test"));
             var tm = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm());
             tm.init(trusted);
-            var km = KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm());
-            km.init(clientKeys, password.toCharArray());
-            var ssl = SSLContext.getInstance("TLS");
-            ssl.init(km.getKeyManagers(), tm.getTrustManagers(), null);
-            service = HttpClient.newBuilder().sslContext(ssl).build();
+            service = client(tm, clientKeys);
+            var otherKeys = KeyStore.getInstance(generate().toFile(), password.toCharArray());
+            otherFingerprint = trustClient(otherKeys);
+            other = client(tm, otherKeys);
+            var deniedKeys = KeyStore.getInstance(generate().toFile(), password.toCharArray());
+            deniedFingerprint = trustClient(deniedKeys);
+            denied = client(tm, deniedKeys);
             var guest = SSLContext.getInstance("TLS");
             guest.init(null, tm.getTrustManagers(), null);
             anonymous = HttpClient.newBuilder().sslContext(guest).build();
         } catch (Exception ex) {
             throw new IllegalStateException(ex);
         }
+    }
+
+    private HttpClient client(TrustManagerFactory tm, KeyStore keys) throws Exception {
+        var km = KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm());
+        km.init(keys, password.toCharArray());
+        var ssl = SSLContext.getInstance("TLS");
+        ssl.init(km.getKeyManagers(), tm.getTrustManagers(), null);
+        return HttpClient.newBuilder().sslContext(ssl).build();
+    }
+
+    private String trustClient(KeyStore keys) throws Exception {
+        var der = keys.getCertificate("test").getEncoded();
+        Files.writeString(trust, "-----BEGIN CERTIFICATE-----\n" + Base64.getMimeEncoder().encodeToString(der)
+                + "\n-----END CERTIFICATE-----\n", java.nio.file.StandardOpenOption.APPEND);
+        return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(der));
     }
 
     private Path generate() throws Exception {

@@ -1,4 +1,4 @@
--- IAM V1 / PostgreSQL 16。V14 空 schema 结构基线。部署通过 Flyway 升级，禁止在存量库直接执行本文件。
+-- IAM V1 / PostgreSQL 16。V15 空 schema 结构基线。部署通过 Flyway 升级，禁止在存量库直接执行本文件。
 -- 服务按统一 Clock 写入 UTC 时间，期限精确到整秒。版本不得回退，限制在 JS 安全整数内。
 -- V1 core
 CREATE DOMAIN iam_version AS bigint CHECK (VALUE BETWEEN 1 AND 9007199254740991);
@@ -409,3 +409,28 @@ ALTER TABLE iam_refresh_session ADD CONSTRAINT refresh_session_membership_scope 
     AND (tenant_id IS NULL OR membership_id IS NOT NULL OR status='REVOKED')
 ) NOT VALID;
 ALTER TABLE iam_refresh_session VALIDATE CONSTRAINT refresh_session_membership_scope;
+
+-- V15 产品管理员保留名单和独立版本。
+ALTER TABLE iam_tenant_subscription
+    ADD COLUMN roster_version iam_version NOT NULL DEFAULT 1;
+
+CREATE TABLE iam_product_admin (
+    tenant_id uuid NOT NULL,
+    product_id uuid NOT NULL,
+    membership_id uuid NOT NULL,
+    account_id uuid NOT NULL,
+    admin_version iam_version NOT NULL,
+    granted_at timestamptz NOT NULL,
+    granted_by uuid NOT NULL REFERENCES iam_account(account_id),
+    revoked_at timestamptz,
+    revoked_by uuid REFERENCES iam_account(account_id),
+    PRIMARY KEY (tenant_id,product_id,membership_id),
+    FOREIGN KEY (tenant_id,product_id)
+        REFERENCES iam_tenant_subscription(tenant_id,product_id),
+    FOREIGN KEY (membership_id,account_id,tenant_id)
+        REFERENCES iam_account_tenant(id,account_id,tenant_id),
+    CHECK ((revoked_at IS NULL) = (revoked_by IS NULL)),
+    CHECK (revoked_at IS NULL OR revoked_at >= granted_at)
+);
+CREATE INDEX product_admin_member
+    ON iam_product_admin(membership_id,product_id) WHERE revoked_at IS NULL;

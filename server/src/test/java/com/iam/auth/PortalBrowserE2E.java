@@ -147,7 +147,15 @@ class PortalBrowserE2E extends WebAuthFixture {
     @Test
     void adminTenants() throws Exception {
         platformAccount("PLATFORM_ADMIN");
+        jdbc.update("INSERT INTO iam_product(product_code,product_name) VALUES ('GUIDED','引导开通')");
         browser("admin-tenants", "platform");
+        assertThat(jdbc.queryForObject("""
+                SELECT count(*) FROM iam_tenant t JOIN iam_tenant_subscription s USING(tenant_id)
+                JOIN iam_product p ON p.id=s.product_id
+                WHERE t.tenant_code='orchid' AND p.product_code='GUIDED' AND s.status='ACTIVE'
+                  AND s.entitlement_version=1 AND s.roster_version=1 AND s.expires_at IS NULL
+                  AND NOT EXISTS (SELECT FROM iam_product_admin g WHERE g.tenant_id=t.tenant_id)
+                """, Integer.class)).isOne();
         assertThat(jdbc.queryForObject("""
                 SELECT count(*) FROM iam_tenant t JOIN iam_account_tenant m USING(tenant_id) JOIN iam_account a USING(account_id)
                 WHERE tenant_code='orchid' AND tenant_name='兰庭' AND t.status='ACTIVE' AND username='orchid_admin'
@@ -277,6 +285,7 @@ class PortalBrowserE2E extends WebAuthFixture {
                 WHERE m.tenant_id=? AND r.product_id=? AND a.phone=? AND a.account_type='PERSONAL'
                 AND a.password_hash IS NOT NULL AND a.account_token_version=3 AND NOT a.must_change_password
                 AND m.iam_role='MEMBER' AND m.status='ACTIVE' AND i.status='ACCEPTED' AND i.accepted_account_id=a.account_id
+                AND NOT EXISTS (SELECT FROM iam_product_admin g WHERE g.membership_id=m.id)
                 """, Integer.class, tenant, product, number)).isOne();
     }
 
@@ -356,6 +365,9 @@ class PortalBrowserE2E extends WebAuthFixture {
     void adminJourney() throws Exception {
         platformAccount("PLATFORM_ADMIN");
         browser("admin-journey", "platform");
+        assertThat(jdbc.queryForObject("""
+                SELECT count(*) FROM iam_tenant JOIN iam_tenant_subscription USING(tenant_id) WHERE tenant_code='journey'
+                """, Integer.class)).isZero();
         assertThat(jdbc.queryForObject("""
                 SELECT count(*) FROM iam_tenant t JOIN iam_account_tenant m USING(tenant_id)
                 JOIN iam_account a USING(account_id)

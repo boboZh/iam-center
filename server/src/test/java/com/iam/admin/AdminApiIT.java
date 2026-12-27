@@ -1318,4 +1318,22 @@ class AdminApiIT extends ContainerIntegrationTest {
         assertThat(jdbc.queryForObject("SELECT count(*) FROM iam_tenant WHERE tenant_code='blocked'", Integer.class))
                 .isZero();
     }
+    @Test
+    void rosterUnknownCommitIsReadBackWithoutReplaying() throws Exception {
+        UUID product = jdbc.queryForObject("INSERT INTO iam_product(product_code,product_name) VALUES ('UNSURE','测试') RETURNING id", UUID.class);
+        jdbc.update("INSERT INTO iam_tenant_subscription(tenant_id,product_id,starts_at) VALUES (?,?,to_timestamp(0))", tenant, product);
+        UUID member = jdbc.queryForObject("INSERT INTO iam_account_tenant(account_id,tenant_id) VALUES (?,?) RETURNING id",
+                UUID.class, personal(), tenant);
+        String path = TENANTS + "/" + tenant + "/subscribed-products/" + product + "/admins";
+        doAnswer(call -> {
+            call.callRealMethod();
+            throw new TransactionSystemException("commit outcome unknown");
+        }).doCallRealMethod().when(transactions).commit(argThat(status -> status.isNewTransaction()));
+        mvc.perform(put(path).header("Authorization", local).contentType("application/json")
+                        .content("{\"roster_version\":1,\"membership_ids\":[\"" + member + "\"]}"))
+                .andExpect(status().isInternalServerError()).andExpect(jsonPath("$.code").value("INTERNAL_ERROR"));
+        mvc.perform(get(path).header("Authorization", local)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.roster_version").value(2))
+                .andExpect(jsonPath("$.items[0].membership_id").value(member.toString()));
+    }
 }

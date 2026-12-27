@@ -48,6 +48,8 @@ final class AdminAuditRoute {
         String tenants = "/api/admin/tenants";
         String members = tenants + "/{tenant}/members";
         String membership = tenants + "/{tenant}/memberships/{id}";
+        String subscribed = tenants + "/{tenant}/subscribed-products";
+        String admins = subscribed + "/{product}/admins";
         String subscriptions = tenants + "/{tenant}/subscriptions";
         String products = "/api/admin/products";
         String clients = "/api/admin/clients";
@@ -80,6 +82,9 @@ final class AdminAuditRoute {
                 new Route(mvc.pattern(PATCH, membership), "MEMBER_UPDATE", "iam_account_tenant", "id"),
                 new Route(memberRemoval, "MEMBER_REMOVE", "iam_account_tenant", "id"),
 
+                new Route(mvc.pattern(GET, subscribed), "SUBSCRIBED_PRODUCT_LIST", "iam_tenant_subscription"),
+                new Route(mvc.pattern(GET, admins), "ADMIN_ROSTER_GET", "iam_product_admin", "product"),
+                new Route(mvc.pattern(PUT, admins), "ADMIN_ROSTER_PUT", "iam_product_admin", "product"),
                 new Route(mvc.pattern(GET, products), "PRODUCT_LIST", "iam_product"),
                 new Route(mvc.pattern(POST, products), "PRODUCT_CREATE", "iam_product"),
                 new Route(mvc.pattern(PATCH, products + "/{id}"), "PRODUCT_UPDATE", "iam_product", "id"),

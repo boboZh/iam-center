@@ -1,5 +1,52 @@
 # 开发进度
 
+## 2026-12-27 21:35（北京时间） · IAM–Store RBAC M2 审查修复与回归
+
+- **契约与交接**　按 [Q15](docs/open-questions.md) 将 IAM OpenAPI 升至 2.0.0，保留文件名与 URL。同步接入规范、业务流程和交接说明。消费子集比对增加版本和操作引用的全部认证方案。新版 SHA-256 为 `7f115fa36f1f51a6afc6d3484f2217796eaafd8fac674dc5265b810ce2e4764c`。Store 在 M4 跟进，未联签。
+- **名单管理**　名单 PUT 严格按 UTF-8 解码。锁内复核区分管理资格不符与保护态，后者返回 503。名单变更及离企联撤分批更新版本、授权和逐人审计，逐项核对影响行数。页面按入企关系匹配在册搜索结果，显示脱敏号码与关系标识，支持同名人员核对。关闭或到期后丢弃旧保存、冲突回读和解锁操作。
+- **复现与修正**　旧构建复现非 UTF-8 写入成功、保护误报 403、未批处理、同名无法核对、旧响应解除新弹窗锁。首次专项复测发现计数包含 JDBC 内部重载、取消按钮定位重名，已修正测试并复测。初始全量测试 Redis 随机端口与已有 Cursor 监听冲突，3 项报错。ACL 首次受沙箱套接字限制。均在隔离环境重跑通过。
+- **验证完成**　server 下 `mvn -Pintegration -DforkCount=2 verify` 通过 204 单测和 745 集成，独立同源副本 `mvn -Pintegration -Dit.test=PortalBrowserE2E verify` 通过 25 浏览器用例，均零跳过。OpenAPI 校验、54 项 Python 契约测试、登记摘录、部署与 ACL 脚本、web 类型检查与构建、9 项 Node 测试、Portal 和管理页面测试通过。核对 390 和 1280 像素截图、同名撤销和 200/409/500 迟到响应。提供方导出 15 路径样例 16 项通过，版本和 Client 漂移均被拒绝。测试临时容器已退出，原有 6 个容器和 Cursor 未动，测试服务无残留监听。
+- **待联验**　M4 消费仓比对、真实部署容量与通道联签及 M9-I01 双仓体验沿用下方 M2-S06 待验范围。本次只验证 IAM 提供方。
+
+## 2026-12-27 21:16（北京时间） · IAM–Store RBAC M2-S06 提供方契约与联验
+
+- **实现**　现行跨语言规范、业务流程、契约复核、Store 接入手册和 server、web、部署 README 对齐 A1 和 C01–C06。deploy/clients/store-copilot 下 identity.example.json 交付名单、按关系核验、撤销前后与定向依据夹具。internal.yml.example、registration.example.json、check.py 和 test_store_copilot.py 核对独立核验额度与样例。InternalMembersIT 串联管理写入和产品证书读，MembershipMigrationIT 验证含历史数据的 V11 至 V15。无额外 DDL 或路由，无冻结契约偏差。
+- **版本与升级**　基于 b5106dd 工作树，Java 21.0.6、Maven 3.9.9、PostgreSQL 16.16、Node 22.22.0、Python 3.11。OpenAPI 60 路径 66 操作，SHA-256 为 5f52dcd23393f2dccfeffa528ff1bfc7e2bd7d06a67bbdee34a0bf8c0d859e18。V15 增量与 SQL 基线对应段相同，空库升级与七表元数据核对通过。隔离 V11 夹具 pg_dump / pg_restore 前后版本、账号、成员、会话、RT、偏好、邀请计数均为 11/4/3/4/5/2/2。原夹具经 V12 撤销 3 个旧租户会话和 4 条 RT，清理后升 V15，原数据一致，名单版本 1、授权 0，重复迁移 0 项。
+- **采样**　末次隔离复测，名单版本 2、3、4 的管理响应后，下一次 mTLS 读取依次为 true、false、true，分别耗时 20.306、28.647、13.098 ms。移除后重入管理员为 false。4 并发共 37 批，每批 200 项（1 已知、199 未知），客户端 P95/P99 为 18.651/22.827 ms，测试额度 37，下一批 429（request_id 前缀 ba205d7f），目录仍 200。V12 Outbox 初始 3 条，注入 Redis 失败，目标重试计数 1，最老积压 578 ms，恢复后主动重试到清零 12.738 ms，旧值迟到未复活。
+- **后端验证完成**　mvn -f server/pom.xml test 204 项。在 server 执行 mvn -Pintegration verify（204 单测、742 集成）、mvn -Pintegration -Dit.test=ClientServiceIT,WechatRegistrationsIT verify（14 专项）、mvn -Pintegration -Dit.test=PortalBrowserE2E verify（25 浏览器）。核对无 FORM 登记、禁止手填、冲突回滚、轮换、无 status、跨客户端隔离和停用重放。补充脱敏请求标识及积压计时后，mvn -Pintegration -Dtest=ArchitectureTest -Dit.test=InternalMembersIT,MembershipMigrationIT verify 再过 5+28 项。均退出 0、零跳过，专项与全量有重叠。
+- **其他验证完成**　沿用 S02 离线 Python 环境和 S04 NODE_PATH。python3 -m openapi_spec_validator docs/openapi-v1.yaml、python3 -B -m unittest discover -s docs/tests（52 项）、python3 deploy/clients/store-copilot/check.py deploy/clients/store-copilot/registration.example.json、sh deploy/tests/up_test.sh && sh deploy/tests/acl_test.sh 通过。web 下 npm run typecheck && npm run build、node --experimental-strip-types --test apps/admin/tests/*.test.mjs apps/portal/tests/*.test.mjs（9 项）、node apps/portal/tests/pages.cjs && node apps/admin/tests/pages.cjs 通过。git diff --check 与新文件空白检查通过。以上均退出 0。本轮日志 169 个端口无监听，Testcontainers 无运行容器。
+- **联合发布依赖，未验**　只读核对相邻 Store 仍使用账号版邀请依据、active-batch 和二段成员键。用提供方临时导出的 15 操作子集测试比对器，14 项通过，篡改上限及加回旧路径两个反例均如期退出 1。未将临时样例作为双方比对。待 M4 同步后按 I11 跑相邻契约、消费测试与 SHA256SUMS。未接真实环境，实际拓扑的恢复演练、双端登记、证书轮换、双产品隔离、Redis ACL、回源与核验峰值、重试额度、时延预算、真实短信和微信通道待联签。本机采样不作为上线容量。两仓完成后在 M9-I01 集中验收建租引导、名单编辑和撤权后业务体验。
+
+## 2026-12-27 21:03（北京时间） · IAM–Store RBAC M2-S05 建租订阅引导与邀请直达回归
+
+- **实现**　Tenants.vue 以创建响应中的 tenant 进入订阅引导。Credentials.vue 保留一次性凭证和复制，关闭后清除。Subscriptions.vue 可开通或跳过，开通失败保留租户。邀请默认全选、手动清空和逐项直达沿用已有页面。
+- **核对**　tenants.cjs、journey.cjs、invitation.cjs 与 PortalBrowserE2E 核对编码并发冲突、关闭凭证、跳过零订阅、失败重试开通、无效入口与成功入口并存，数据库无自动指定。SubscriptionServiceIT、InvitationIT 补重购沿用原行和名单版本、起始与截止秒、恢复后直达。无契约偏差。体验留 M9-I01。
+- **测试完成**　`mvn -f server/pom.xml test` 204 项，web 下 npm run typecheck、npm run build 和 node apps/portal/tests/pages.cjs && node apps/admin/tests/pages.cjs 通过。沿用 S04 NODE_PATH，`mvn -f server/pom.xml -Pintegration -Dit.test=TenantServiceIT,SubscriptionServiceIT,ProductServiceIT,InvitationIT,PortalBrowserE2E verify` 204+85 项零跳过通过，含 25 项浏览器。git diff --check 通过，日志 11 个端口含网关均释放。
+
+## 2026-12-27 20:59（北京时间） · IAM–Store RBAC M2-S04 租户产品管理页面
+
+- **实现**　App.vue 增租户产品入口。api.ts、SubscribedProducts.vue 实现有效期、完整保留名单和分页候选，按关系保留跨页选择。保存前重读，版本冲突展示变化并等待再次确认，写入未确认只回读。到期关闭入口，读取失败保留草稿并可重试。
+- **核对**　pages.cjs、subscribed-products.cjs 用同一浏览器上下文两标签验证跨页、多选、暂停、清空、旧请求、409 与 500、续费和零订阅，检查 1280 和 390 像素截图及提交数据。模拟同源 BFF，无契约偏差。实际用户操作体验留 M9-I01。
+- **测试完成**　`mvn -f server/pom.xml test` 204 项，web 下 npm run typecheck、npm run build 通过。NODE_PATH 使用本机 Playwright，node apps/admin/tests/pages.cjs 初次宽度检查同时选中隐藏退出框，改为可见对话框并补迟到响应测试后重建复测通过。git diff --check 通过，浏览器退出，未启动开发服务。
+
+## 2026-12-27 20:54（北京时间） · IAM–Store RBAC M2-S03 关系目录、实时核验与邀请依据
+
+- **实现**　InternalMemberController 分离目录与旧 batch，InternalMembershipController 按租户、服务产品和关系做只读核验及本次邀请读取。InternalMemberSecurity 注册独立审计动作，MemberReadAccess 按 iam.internal.verify.per-minute.<服务 ID> 分配核验额度，未配置拒绝核验，不借用目录额度。ErrorCode、OpenAPI、消费子集比对、夹具及 mTLS 用例同步。
+- **核对**　合成双产品证书与错误来源，单项与 200 项各一次人员查询，含禁用、移除和未知混合，已知八字段，未知两字段。撤销后下一次读为 false 和版本 3，停订 403，失效依据 404，无目标 200 null。限流 429 与依赖失败 503 分开。额度 37 和 11 只用于测试，无契约偏差，实际容量待联签。
+- **测试完成**　`mvn -f server/pom.xml test` 204 项。首轮 SQL 计数重复统计 JdbcTemplate 内部重载，改为统计业务入口后 `mvn -f server/pom.xml -Pintegration -Dit.test=InternalMembersIT,AuthStateLookupIT,InvitationIT,SecurityAuditIT verify` 204+63 项零跳过通过。按 S02 离线环境跑 50 项契约测试及 OpenAPI 通过，git diff --check 通过，16 个日志端口无监听。
+
+## 2026-12-27 20:48（北京时间） · IAM–Store RBAC M2-S02 租户有效产品和管理员名单接口
+
+- **实现**　SubscribedProductController、AdminSecurity、AdminAccess、AdminJson、AdminAuditRoute 实现租户范围和请求审计。ProductAdminService 按快照读取有效产品及保留名单，GET/PUT 共用名单结构。同步 OpenAPI、test_member_responses 与 HTTP 测试。复用已有 BFF 同源校验。
+- **核对**　AdminBffIT 验证空名单、指定、缺 Origin/CSRF、过期空列表和拒绝。ProductAdminApiIT、AdminApiIT 核实越权、过时写入、暂停保留、保护、重复键、Accept 拒绝及提交后断连返回 500，GET 确认只增一次。审计通过 request_id 关联。无契约偏差。
+- **测试完成**　`mvn -f server/pom.xml test` 203 项，`mvn -f server/pom.xml -Pintegration -Dit.test=ProductAdminApiIT,AdminApiIT,AdminBffIT,SubscriptionServiceIT verify` 203+101 项零跳过通过。沙箱限制 uv 缓存写锁，经允许在离线环境 `uv run --offline --python 3.11 --with pyyaml --with jsonschema --with openapi-spec-validator python3 -B -m` 下跑 unittest discover -s docs/tests（48 项）及 openapi_spec_validator docs/openapi-v1.yaml 通过。git diff --check 通过，9 个日志端口无监听。
+
+## 2026-12-27 20:44（北京时间） · IAM–Store RBAC M2-S01 管理员授权表与离企联撤
+
+- **实现**　V15__product_admin.sql 与 docs/iam-v1.sql 增授权表、复合外键、局部索引及名单版本。ProductAdminService 锁定账号、租户、产品、订阅、关系和授权，按差分写入。TenantAdminAccess 复用专用账号和会话复查。MemberService 正式移除按产品顺序联撤，MembershipAudit 同事务逐项记版本及原因。未开放路由。
+- **核对**　ProductAdminServiceIT 检查首次授予 2、撤销 3、再授 4，多人清空名单只升一次。禁用保留，移除含停订产品，重入不继承，其他企业、人员和订阅授权版本不变。并发移除无残留，审计故障整体回滚。MemberServiceIT 调整构造，MembershipMigrationIT 对比 V15 与基线七表。无契约偏差。
+- **测试完成**　`mvn -f server/pom.xml test` 203 项，`mvn -f server/pom.xml -Pintegration -Dit.test=ProductAdminServiceIT,MemberServiceIT,SubscriptionServiceIT,MembershipMigrationIT,SecurityAuditIT verify` 203+34 项零跳过通过。git diff --check 通过，隔离测试已退出，日志中 10 个端口无监听。
+
 ## 2026-12-27 20:26（北京时间） · 成员操作会话期限与邀请加载失败
 
 - **变更**　成员操作取得管理员会话共享锁后再核对空闲与绝对截止时间。邀请产品读取失败时暂停新建提交，重试后保留仍有效的选择。成功读取空列表或手动取消全部产品仍可仅入企，撤销和重新生成不受影响。

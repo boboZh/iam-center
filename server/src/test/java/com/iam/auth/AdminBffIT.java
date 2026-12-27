@@ -632,4 +632,27 @@ class AdminBffIT extends WebAuthFixture {
                 });
         assertThat(consumed()).isOne();
     }
+    @Test
+    void tenantRosterViaSameOriginProxy() throws Exception {
+        var tenant = tenantAdmin();
+        var browser = authenticated("tenant");
+        var path = TENANTS + "/" + tenant + "/subscribed-products";
+        var roster = path + "/" + product + "/admins";
+        var member = jdbc.queryForObject("""
+                WITH person AS (INSERT INTO iam_account(phone,display_name,account_type)
+                    VALUES (?,'受邀成员','PERSONAL') RETURNING account_id)
+                INSERT INTO iam_account_tenant(account_id,tenant_id) SELECT account_id,? FROM person RETURNING id
+                """, java.util.UUID.class, phone, tenant);
+        var body = json.writeValueAsString(Map.of("roster_version", 1, "membership_ids", List.of(member)));
+        assertThat(bff("GET", roster, browser, null, null).body()).contains("\"items\":[]");
+        assertThat(bff("PUT", roster, browser, null, body).statusCode()).isEqualTo(403);
+        assertThat(bff("PUT", roster, new Browser(browser.cookie(), null), SITE, body).statusCode()).isEqualTo(403);
+        var saved = bff("PUT", roster, browser, SITE, body);
+        assertThat(saved.statusCode()).as(saved.body()).isEqualTo(200);
+        assertThat(bff("GET", roster, browser, null, null).body()).isEqualTo(saved.body()).contains(member.toString());
+        jdbc.update("UPDATE iam_tenant_subscription SET expires_at=? WHERE tenant_id=?",
+                java.sql.Timestamp.from(clock.instant()), tenant);
+        assertThat(bff("GET", path, browser, null, null).body()).isEqualTo("{\"items\":[]}");
+        assertThat(bff("PUT", roster, browser, SITE, body).statusCode()).isEqualTo(403);
+    }
 }

@@ -242,5 +242,5 @@ async function exercise(browser) {
 
 ;(async () => {
   const browser = await chromium.launch({ channel: 'chrome' })
-  try { await exercise(browser) } finally { await browser.close() }
+  try { await exercise(browser); await require('./subscribed-products.cjs')(browser) } finally { await browser.close() }
 })().catch(error => { console.error(error); process.exitCode = 1 })

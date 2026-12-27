@@ -47,6 +47,7 @@ public class AdminSecurity {
         var guardRoute = new MvcRequestMatcher(mappings, "/api/admin/auth-state/guards/**");
         var members = new MvcRequestMatcher(mappings, "/api/admin/tenants/{tenant}/members");
         var memberships = new MvcRequestMatcher(mappings, "/api/admin/tenants/{tenant}/memberships/**");
+        var subscribed = new MvcRequestMatcher(mappings, "/api/admin/tenants/{tenant}/subscribed-products/**");
         var invitations = new MvcRequestMatcher(mappings, "/api/admin/tenants/{tenant}/invitations/**");
         var logs = new MvcRequestMatcher(mappings, "/api/admin/audit-logs");
         var auditRoute = new AdminAuditRoute(mappings);
@@ -69,6 +70,7 @@ public class AdminSecurity {
                                 var memberRoute = members.matcher(request);
                                 if (!memberRoute.isMatch()) memberRoute = memberships.matcher(request);
                                 if (!memberRoute.isMatch()) memberRoute = invitations.matcher(request);
+                                if (!memberRoute.isMatch()) memberRoute = subscribed.matcher(request);
                                 Scope scope = Scope.PLATFORM;
                                 if (memberRoute.isMatch()) {
                                     scope = Scope.MEMBERS;

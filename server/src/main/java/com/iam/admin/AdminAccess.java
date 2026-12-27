@@ -5,6 +5,7 @@ import java.util.UUID;
 import com.iam.common.BusinessException;
 import com.iam.common.ErrorCode;
 import com.iam.identity.AccountAccessService.Operator;
+import com.iam.tenant.MemberService;
 import com.iam.token.AccessTokenVerifier;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Component;
@@ -21,6 +22,12 @@ class AdminAccess {
 
     record Identity(UUID actor, UUID tenant, UUID sid, long version, boolean management,
                     long tenantVersion, long membershipVersion) {
+        MemberService.Actor tenantOperator() {
+            if (!management || tenant == null) throw new BusinessException(ErrorCode.FORBIDDEN_ADMIN_SCOPE);
+            // 管理会话的三个版本在签发后固定，服务在取锁后按同一 sid 复查。
+            return new MemberService.Actor(actor, tenant, sid);
+        }
+
         Operator platformOperator() {
             if (!management || tenant != null) {
                 throw new BusinessException(ErrorCode.FORBIDDEN_ADMIN_SCOPE);

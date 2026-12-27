@@ -215,7 +215,8 @@ class MemberServiceIT extends ContainerIntegrationTest {
 
     @Test
     void renameRejectsSessionThatExpiresWhileWaitingForRefreshRollback(
-            @Autowired AuthStateService states, @Autowired RefreshTokenStore sessions, @Autowired MembershipAudit audit) {
+            @Autowired AuthStateService states, @Autowired RefreshTokenStore sessions, @Autowired MembershipAudit audit,
+            @Autowired ProductAdminService admins) {
         Actor actor = admin("sessionwait");
         UUID tenant = actor.tenantId();
         UUID membership = relation(join(tenant, "13900002224"), tenant);
@@ -224,7 +225,8 @@ class MemberServiceIT extends ContainerIntegrationTest {
                 WHERE session_id=? RETURNING absolute_expires_at
                 """, Timestamp.class, actor.sid()).toInstant();
         var clock = new AdjustableClock(deadline.minusSeconds(30));
-        var service = new MemberService(jdbc, transaction, states, clock, sessions, audit);
+        var service = new MemberService(jdbc, transaction, states, clock, sessions, audit,
+                new TenantAdminAccess(jdbc, clock), admins);
 
         try (var worker = Executors.newSingleThreadExecutor()) {
             var rename = transaction.execute(tx -> {

@@ -17,6 +17,17 @@ const code = ref('')
 const preview = computed(() => previewTenantCode(code.value))
 const availability = ref('')
 const credential = ref<Credential>()
+const created = ref<Tenant>()
+
+function continueToSubscriptions() {
+  credential.value = undefined
+  tenant.value = created.value
+}
+function backToTenants() {
+  tenant.value = undefined
+  created.value = undefined
+}
+
 let generation = 0
 watch(code, () => { ++generation; availability.value = '' }, {flush:'sync'})
 function open(action: typeof mode.value, item?:Tenant) {
@@ -44,7 +55,8 @@ async function save() {
   if (!item) {
     if (!preview.value.valid) return
     try {
-      const result = await api<Credential>('tenants','POST',{tenant_name, tenant_code:preview.value.tenantCode})
+      const result = await api<Credential & {tenant: Tenant}>('tenants','POST',{tenant_name, tenant_code:preview.value.tenantCode})
+      created.value = result.tenant
       credential.value = { username: result.username, initial_password: result.initial_password }
     } catch (e) {
       if (e instanceof Failure && e.status === 409) {
@@ -64,7 +76,7 @@ async function save() {
 }
 </script>
 <template>
-  <Subscriptions v-if="tenant" :tenant="tenant" @close="tenant=undefined"/>
+  <Subscriptions v-if="tenant" :tenant="tenant" :guided="!!created" @close="backToTenants"/>
   <!-- @vue-generic {Tenant} -->
   <Records v-else ref="list" path="tenants" title="租户列表" search="租户名称或编码">
     <template #tools><button class="primary" @click="open('新建租户')">新建租户</button></template>
@@ -93,5 +105,5 @@ async function save() {
     </template>
     <p v-else>确认{{ mode }}「{{ selected.tenant_name }}」？{{ selected.status==='ACTIVE' ? '该租户现有会话将失效。' : '原有会话不会恢复。' }}</p>
   </Editor>
-  <Credentials v-if="credential" :value="credential" @close="credential=undefined"/>
+  <Credentials v-if="credential" :value="credential" guided @close="continueToSubscriptions"/>
 </template>

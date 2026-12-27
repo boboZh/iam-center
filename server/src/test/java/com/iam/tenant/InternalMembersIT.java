@@ -34,7 +34,7 @@ class InternalMembersIT extends ContainerIntegrationTest {
     @LocalServerPort int port;
     @Autowired MemberReadAccess access;
     @Autowired org.springframework.transaction.support.TransactionTemplate tx;
-    @Autowired JdbcTemplate jdbc;
+    @org.springframework.test.context.bean.override.mockito.MockitoSpyBean JdbcTemplate jdbc;
     @Autowired StringRedisTemplate redis;
     @Autowired ObjectMapper json;
     UUID tenant;
@@ -42,10 +42,23 @@ class InternalMembersIT extends ContainerIntegrationTest {
     @DynamicPropertySource
     static void internal(DynamicPropertyRegistry registry) {
         tls.configure(registry);
+        registry.add("iam.issuer", () -> "https://iam.test");
+        registry.add("iam.internal.verify.per-minute.form-api", () -> 37);
+        registry.add("iam.internal.verify.per-minute.other-api", () -> 11);
+        registry.add("iam.internal.services[1].service-id", () -> "other-api");
+        registry.add("iam.internal.services[1].product-code", () -> "OTHER");
+        registry.add("iam.internal.services[1].certificate-sha256", () -> tls.otherFingerprint);
+        registry.add("iam.internal.services[1].sources[0]", () -> "127.0.0.1");
+        registry.add("iam.internal.services[2].service-id", () -> "form-api");
+        registry.add("iam.internal.services[2].product-code", () -> "FORM");
+        registry.add("iam.internal.services[2].certificate-sha256", () -> tls.deniedFingerprint);
+        registry.add("iam.internal.services[2].sources[0]", () -> "192.0.2.1");
     }
 
     @BeforeEach
     void subscribe() {
+        redis.delete("iam:limit:verify:form-api");
+        redis.delete("iam:limit:verify:other-api");
         redis.delete(COUNTER);
         redis.delete(ACTIVE_COUNTER);
         tenant = jdbc.queryForObject("""
@@ -85,6 +98,8 @@ class InternalMembersIT extends ContainerIntegrationTest {
                 FROM iam_product WHERE product_code IN ('FORM','OTHERINV')
                 """, invitation);
         jdbc.update("UPDATE iam_account_tenant SET join_invitation_id=? WHERE account_id=?", invitation, person);
+        var currentGrant = grant(tls.service, relation(person));
+        assertThat(json.readTree(currentGrant.body()).required("invitation_id").asText()).isEqualTo(invitation.toString());
         // 隔离测试库模拟产品自己的档案与已处理事件，两个表不属于 IAM 迁移。
         jdbc.execute("CREATE TABLE test_applied_invitation(id uuid PRIMARY KEY)");
         jdbc.execute("""
@@ -286,8 +301,9 @@ class InternalMembersIT extends ContainerIntegrationTest {
             var matches = search("?keyword=" + term);
             assertThat(matches.get("total").asInt()).isOne();
             assertThat(matches.at("/items/0")).isEqualTo(json.readTree("""
-                    {"account_id":"%s","display_name":"Shop A","phone_masked":"138****9876","member_status":"ACTIVE"}
-                    """.formatted(id)));
+                    {"account_id":"%s","display_name":"Shop A","phone_masked":"138****9876",
+                     "member_status":"ACTIVE","membership_id":"%s"}
+                    """.formatted(id, relation(id))));
         }
         for (String term : new String[]{"1234", "13899999876", "%25", "_"}) {
             assertThat(search("?keyword=" + term).get("total").asInt()).isZero();
@@ -540,5 +556,223 @@ class InternalMembersIT extends ContainerIntegrationTest {
             }
         }
         assertThat(search("?keyword=%25").path("total").asInt()).isZero();
+    }
+
+    private UUID relation(UUID account) {
+        return jdbc.queryForObject("SELECT id FROM iam_account_tenant WHERE account_id=?", UUID.class, account);
+    }
+
+    private HttpResponse<String> relationRequest(HttpClient client, String path, String body) throws Exception {
+        var uri = URI.create("https://127.0.0.1:" + port + "/internal/iam/tenants/" + tenant + "/memberships/" + path);
+        var request = HttpRequest.newBuilder(uri);
+        if (body != null) request.header("Content-Type", "application/json").POST(HttpRequest.BodyPublishers.ofString(body));
+        return client.send(request.build(), HttpResponse.BodyHandlers.ofString());
+    }
+
+    private HttpResponse<String> grant(HttpClient client, UUID id) throws Exception {
+        return relationRequest(client, id + "/invitation-grant", null);
+    }
+
+    private String ids(List<UUID> ids) throws Exception {
+        return json.writeValueAsString(Map.of("membership_ids", ids));
+    }
+
+    private Map<UUID, JsonNode> verify(HttpClient client, List<UUID> ids) throws Exception {
+        var response = relationRequest(client, "verify", ids(ids));
+        assertThat(response.statusCode()).as(response.body()).isEqualTo(200);
+        assertThat(response.headers().firstValue("Cache-Control")).contains("no-store");
+        var result = new java.util.HashMap<UUID, JsonNode>();
+        for (var row : json.readTree(response.body()).required("items")) {
+            UUID id = UUID.fromString(row.required("membership_id").asText());
+            assertThat(result.put(id, row)).isNull();
+            assertThat(row.size()).isEqualTo("UNKNOWN".equals(row.required("membership_status").asText()) ? 2 : 8);
+        }
+        assertThat(result.keySet()).containsExactlyInAnyOrderElementsOf(ids);
+        return result;
+    }
+
+    @Test
+    void verifiesMixedRelationsInOneQueryPerBatch() throws Exception {
+        UUID employee = add(tenant, "13680000001", "Alice", "本地名", "ACTIVE");
+        UUID active = relation(employee);
+        UUID disabled = relation(add(tenant, "13680000002", "暂停", null, "DISABLED"));
+        UUID removed = relation(add(tenant, "13680000003", "历史", null, "REMOVED"));
+        UUID global = relation(add(tenant, "13680000004", "账号", null, "ACTIVE"));
+        UUID admin = relation(add(tenant, null, "专用", null, "ACTIVE"));
+        UUID other = jdbc.queryForObject("INSERT INTO iam_tenant(tenant_code,tenant_name) VALUES ('remote','B') RETURNING tenant_id",
+                UUID.class);
+        UUID foreign = relation(add(other, "13680000005", "外部", null, "ACTIVE"));
+        jdbc.update("UPDATE iam_account SET status='DISABLED' WHERE phone='13680000004'");
+        var mixed = new ArrayList<>(List.of(removed, admin, global, active, foreign, disabled));
+        while (mixed.size() < 200) mixed.add(UUID.randomUUID());
+        var single = verify(tls.service, List.of(active)).get(active);
+        var result = verify(tls.service, mixed);
+        assertThat(result.get(active)).isEqualTo(single);
+        assertThat(single.required("admin_version").asLong()).isOne();
+        assertThat(single.required("display_name").asText()).isEqualTo("本地名");
+        assertThat(single.required("product_admin").asBoolean()).isFalse();
+        assertThat(result.get(global).required("account_status").asText()).isEqualTo("DISABLED");
+        assertThat(result.get(global).required("membership_status").asText()).isEqualTo("ACTIVE");
+        assertThat(result.get(disabled).required("membership_status").asText()).isEqualTo("DISABLED");
+        assertThat(result.get(removed).required("membership_status").asText()).isEqualTo("REMOVED");
+        for (UUID id : List.of(admin, foreign, mixed.getLast())) assertThat(result.get(id).size()).isEqualTo(2);
+        long queries = org.mockito.Mockito.mockingDetails(jdbc).getInvocations().stream()
+                .filter(call -> call.getMethod().getName().equals("query")
+                        // JdbcTemplate 的其他重载会在内部继续委托，只计业务调用的入口。
+                        && call.getMethod().getParameterTypes()[1] == org.springframework.jdbc.core.RowCallbackHandler.class
+                        && call.getArgument(0).toString().contains("WITH people AS")).count();
+        assertThat(queries).isEqualTo(2);
+        for (UUID id : List.of(removed, disabled, global, admin, foreign, mixed.getLast())) {
+            var missing = grant(tls.service, id);
+            assertThat(missing.statusCode()).isEqualTo(404);
+            assertThat(missing.body()).contains("MEMBERSHIP_NOT_FOUND");
+        }
+        var grant = json.readTree(grant(tls.service, active).body());
+        assertThat(grant.size()).isEqualTo(3);
+        assertThat(grant.required("invitation_id").isNull()).isTrue();
+        assertThat(grant.required("account_id").asText()).isEqualTo(employee.toString());
+    }
+
+    @Test
+    void productCertificateSelectsCurrentGrantAndNextReadSeesRevocation() throws Exception {
+        var person = add(tenant, "13680000006", "员工", null, "ACTIVE");
+        var id = relation(person);
+        var ids = List.of(id);
+        assertThat(relationRequest(tls.other, "verify", ids(ids)).statusCode()).isEqualTo(403);
+        jdbc.update("INSERT INTO iam_product(product_code,product_name) VALUES ('OTHER','Q') ON CONFLICT DO NOTHING");
+        jdbc.update("INSERT INTO iam_tenant_subscription(tenant_id,product_id,starts_at) SELECT ?,id,now() FROM iam_product WHERE product_code='OTHER'", tenant);
+        jdbc.update("""
+                INSERT INTO iam_product_admin(tenant_id,product_id,membership_id,account_id,admin_version,granted_at,granted_by)
+                SELECT ?,id,?,?,2,now(),? FROM iam_product WHERE product_code='FORM'
+                """, tenant, id, person, person);
+        var invitation = jdbc.queryForObject("""
+                INSERT INTO iam_tenant_invitation(tenant_id,phone,inviter_account_id,token_hash,status,accepted_account_id,accepted_at)
+                VALUES (?,'13680000006',?,repeat('c',64),'ACCEPTED',?,now()) RETURNING invitation_id
+                """, UUID.class, tenant, person, person);
+        jdbc.update("INSERT INTO iam_invitation_product SELECT ?,id,1 FROM iam_product WHERE product_code='FORM'", invitation);
+        jdbc.update("UPDATE iam_account_tenant SET join_invitation_id=? WHERE id=?", invitation, id);
+        assertThat(grant(tls.service, id).body()).contains(invitation.toString());
+        assertThat(json.readTree(grant(tls.other, id).body()).required("invitation_id").isNull()).isTrue();
+        assertThat(verify(tls.service, ids).get(id).required("product_admin").asBoolean()).isTrue();
+        assertThat(verify(tls.other, ids).get(id).required("product_admin").asBoolean()).isFalse();
+        jdbc.update("UPDATE iam_account_tenant SET status='DISABLED' WHERE id=?", id);
+        assertThat(verify(tls.service, ids).get(id).required("product_admin").asBoolean()).isFalse();
+        jdbc.update("UPDATE iam_account_tenant SET status='ACTIVE' WHERE id=?", id);
+        jdbc.update("UPDATE iam_product_admin SET revoked_at=now(),revoked_by=?,admin_version=3 WHERE membership_id=?", person, id);
+        var revoked = verify(tls.service, ids).get(id);
+        assertThat(revoked.required("product_admin").asBoolean()).isFalse();
+        assertThat(revoked.required("admin_version").asLong()).isEqualTo(3);
+        jdbc.update("UPDATE iam_tenant_subscription SET status='DISABLED' WHERE tenant_id=?", tenant);
+        assertThat(relationRequest(tls.service, "verify", ids(ids)).statusCode()).isEqualTo(403);
+        assertThat(grant(tls.service, id).statusCode()).isEqualTo(403);
+        assertThat(jdbc.queryForList("""
+                SELECT DISTINCT target FROM iam_audit_log WHERE tenant_id=? AND action='MEMBERSHIP_VERIFY'
+                AND result='SUCCESS' AND actor_id IS NULL AND membership_id IS NULL
+                """, String.class, tenant)).containsExactlyInAnyOrder("FORM", "OTHER");
+    }
+
+    @Test
+    void malformedAndUnavailableVerificationNeverFallBackToDirectory() throws Exception {
+        var account = add(tenant, "13680000007", "员工", null, "ACTIVE");
+        var id = relation(account);
+        String body = ids(List.of(id, UUID.randomUUID()));
+        for (var bad : List.of("{}", body + "{}", ids(List.of()), ids(List.of(id, id)),
+                body.replace("membership_ids", "account_ids"), body.replace("{", "{\"membership_ids\":[],"),
+                body.replace("[", "[null,"), ids(java.util.stream.Stream.generate(UUID::randomUUID).limit(201).toList()))) {
+            assertThat(relationRequest(tls.service, "verify", bad).statusCode()).isEqualTo(400);
+        }
+        assertThat(relationRequest(tls.service, "verify?product_code=FORM", body).statusCode()).isEqualTo(400);
+        assertThat(relationRequest(tls.anonymous, "verify", body).statusCode()).isEqualTo(401);
+        assertThat(relationRequest(tls.denied, "verify", body).statusCode()).isEqualTo(403);
+        jdbc.update("INSERT INTO iam_auth_state_guard(state_key,operation_id) VALUES (?,?)",
+                stateKey(jdbc, account, tenant), UUID.randomUUID());
+        assertThat(relationRequest(tls.service, "verify", body).statusCode()).isEqualTo(503);
+        assertThat(grant(tls.service, id).statusCode()).isEqualTo(503);
+        jdbc.update("DELETE FROM iam_auth_state_guard WHERE state_key=?", stateKey(jdbc, account, tenant));
+        String key = "iam:limit:verify:form-api";
+        redis.opsForValue().set(key, "37", java.time.Duration.ofSeconds(40));
+        var limited = relationRequest(tls.service, "verify", body);
+        assertThat(limited.statusCode()).isEqualTo(429);
+        assertThat(limited.headers().firstValue("Retry-After")).isPresent();
+        assertThat(get(tls.service, tenant.toString(), "").statusCode()).isEqualTo(200);
+        redis.opsForValue().set(key, "not-a-number");
+        assertThat(relationRequest(tls.service, "verify", body).statusCode()).isEqualTo(503);
+    }
+
+    @Test
+    void managementCommitVisibleToNextCertificateRead(@Autowired com.iam.token.RefreshTokenStore sessions)
+            throws Exception {
+        UUID admin = add(tenant, null, "专用管理员", null, "ACTIVE");
+        UUID employee = add(tenant, "13680000008", "甲", null, "ACTIVE");
+        UUID id = relation(employee);
+        UUID product = jdbc.queryForObject("SELECT id FROM iam_product WHERE product_code='FORM'", UUID.class);
+        var client = new org.springframework.security.oauth2.server.authorization.client.JdbcRegisteredClientRepository(jdbc)
+                .findByClientId("iam-admin-web");
+        var session = sessions.create(new com.iam.token.RefreshTokenStore.NewSession(UUID.randomUUID(), admin, 1,
+                tenant, com.iam.support.Memberships.current(jdbc, admin, tenant), "IAM_ADMIN",
+                client, "WEB", java.util.Set.of("openid", "tenant"), "test"), jwt -> {});
+        String path = "https://127.0.0.1:" + port + "/api/admin/tenants/" + tenant;
+        var put = HttpRequest.newBuilder(URI.create(path + "/subscribed-products/" + product + "/admins"))
+                .header("Content-Type", "application/json")
+                .header("Authorization", "Bearer " + session.accessToken().getTokenValue());
+        for (int version = 1; version <= 3; version++) {
+            boolean grant = version != 2;
+            String body = json.writeValueAsString(Map.of("roster_version", version,
+                    "membership_ids", grant ? List.of(id) : List.of()));
+            var saved = tls.anonymous.send(put.PUT(HttpRequest.BodyPublishers.ofString(body)).build(),
+                    HttpResponse.BodyHandlers.ofString());
+            assertThat(saved.statusCode()).as(saved.body()).isEqualTo(200);
+            long start = System.nanoTime();
+            JsonNode row = verify(tls.service, List.of(id)).get(id);
+            assertThat(row.required("product_admin").asBoolean()).isEqualTo(grant);
+            assertThat(row.required("admin_version").asLong()).isEqualTo(version + 1);
+            System.out.printf("M2 roster=%d effective=%s next-read-us=%d%n", version + 1, grant,
+                    (System.nanoTime() - start) / 1000);
+        }
+        var remove = HttpRequest.newBuilder(URI.create(path + "/memberships/" + id + "?expected_version=1"))
+                .header("Authorization", "Bearer " + session.accessToken().getTokenValue()).DELETE().build();
+        assertThat(tls.anonymous.send(remove, HttpResponse.BodyHandlers.discarding()).statusCode()).isEqualTo(204);
+        JsonNode old = verify(tls.service, List.of(id)).get(id);
+        assertThat(old.required("membership_status").asText()).isEqualTo("REMOVED");
+        assertThat(old.required("product_admin").asBoolean()).isFalse();
+        assertThat(old.required("admin_version").asLong()).isEqualTo(5);
+        UUID next = jdbc.queryForObject("INSERT INTO iam_account_tenant(tenant_id,account_id) VALUES (?,?) RETURNING id",
+                UUID.class, tenant, employee);
+        var history = verify(tls.service, List.of(next, id));
+        assertThat(history.get(id)).isEqualTo(old);
+        assertThat(history.get(next).required("admin_version").asLong()).isOne();
+        assertThat(history.get(next).required("product_admin").asBoolean()).isFalse();
+    }
+
+    @Test
+    void localVerificationBatchesAndQuota() throws Exception {
+        var list = new ArrayList<UUID>();
+        list.add(relation(add(tenant, "13680000009", "批量", null, "ACTIVE")));
+        while (list.size() < 200) list.add(UUID.randomUUID());
+        String payload = ids(list);
+        // 本机 TLS 测试样本，记录分位数，不把机器速度写成生产门槛。
+        var micros = new ArrayList<Long>();
+        try (var workers = java.util.concurrent.Executors.newFixedThreadPool(4)) {
+            var requests = new ArrayList<java.util.concurrent.Future<Long>>();
+            for (int i = 0; i < 37; i++) {
+                requests.add(workers.submit(() -> {
+                    long start = System.nanoTime();
+                    var response = relationRequest(tls.service, "verify", payload);
+                    long elapsed = System.nanoTime() - start;
+                    assertThat(response.statusCode()).isEqualTo(200);
+                    assertThat(json.readTree(response.body()).required("items").size()).isEqualTo(200);
+                    return elapsed / 1000;
+                }));
+            }
+            for (var request : requests) micros.add(request.get(15, java.util.concurrent.TimeUnit.SECONDS));
+        }
+        micros.sort(Long::compare);
+        var limited = relationRequest(tls.service, "verify", payload);
+        assertThat(limited.statusCode()).isEqualTo(429);
+        String requestId = json.readTree(limited.body()).required("request_id").asText();
+        assertThat(UUID.fromString(requestId).toString()).isEqualTo(requestId);
+        System.out.printf("M2 verify concurrency=4 batches=37 ids=200 p95-us=%d p99-us=%d next=%d request=%s…%n",
+                micros.get(35), micros.get(36), limited.statusCode(), requestId.substring(0, 8));
+        assertThat(get(tls.service, tenant.toString(), "").statusCode()).isEqualTo(200);
     }
 }

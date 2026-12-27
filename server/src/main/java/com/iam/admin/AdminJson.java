@@ -30,7 +30,7 @@ import org.springframework.web.servlet.HandlerMapping;
 
 @Order(0)
 @RestControllerAdvice(assignableTypes = {AccountController.class, TenantController.class, MemberController.class, InvitationController.class,
-        ProductController.class, ClientController.class, AuditController.class, KeyController.class})
+        SubscribedProductController.class, ProductController.class, ClientController.class, AuditController.class, KeyController.class})
 class AdminJson {
     static final String TYPE = MediaType.APPLICATION_JSON_VALUE;
     private static final Logger log = LoggerFactory.getLogger(AdminJson.class);

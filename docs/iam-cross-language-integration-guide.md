@@ -1,10 +1,10 @@
-# IAM 跨语言接入规范 · V1.0.0
+# IAM 跨语言接入规范 · V2.0.0
 
 2026-12-17 初版，2026-12-27 修订。适用于 IAM、Web BFF、小程序和业务资源服务器。HTTP 字段和鉴权方式见 [OpenAPI](openapi-v1.yaml)，PostgreSQL 基线见 [物理 DDL](iam-v1.sql)。时间均为 UTC Unix **秒**，禁止毫秒、浮点和数字字符串。UUID 使用小写带连字符形式。接口仅经 HTTPS，JSON 使用 UTF-8。成功直接返回定义的对象、数组或 204，失败返回稳定的 `code`、脱敏 `message` 和 `request_id`，OAuth 端点按下文处理。
 
 ## 1. 接入决策与信任边界
 
-企业邀请和双方式登录接口见 [OpenAPI](openapi-v1.yaml)。已停用直接添加成员 POST，租户管理员使用 invitations。智能填报参考[提供方契约和联调配置](store-copilot-integration.md)。链接只手动分享，禁止记录完整手机号、链接、验证码及密码。待接受者不进入通讯录。产品自行按企业和账号落实权限，邀请回跳优先指定企业，产品不可用保留成员关系，不能回退其他企业。
+企业邀请和双方式登录接口见 [OpenAPI](openapi-v1.yaml)。已停用直接添加成员 POST，租户管理员使用 invitations。智能填报参考[提供方契约和联调配置](store-copilot-integration.md)。链接只手动分享，禁止记录完整手机号、链接、验证码及密码。待接受者不进入通讯录。产品自行按企业和本次入企关系落实权限，邀请回跳优先指定企业，产品不可用保留成员关系，不能回退其他企业。
 
 业务 Portal 默认短信，也可用密码。LOGIN、ACCEPT_INVITATION、SET_PASSWORD、RESET_PASSWORD 限对应流程，不允许跨用。本人通过 /api/iam/me 的 password_set 区分首次设密与修改。凭证变更撤销全部会话后重新登录。管理 SSO 仅允许对应专用账号及 PASSWORD 认证。历史 UNKNOWN 必须重新登录。认证方式和短信 Redis 键仅 IAM 内部使用，业务 AT、五类授权状态和微信流程保持不变。
 
@@ -91,7 +91,7 @@ IAM 按 state_key 排序加锁，先复核客户端登记、类型和 RT 归属�
 
 ## 4. Redis 与回源
 
-M1 仅交付 C02、C03 和管理端成员操作。禁止读取旧二段成员键或按账号猜测关系。旧凭证重新登录。下文按账号的目录、批量和邀请接口保留现行响应，仅能用于原有场景。Store 新授权依赖 M2 的 C04 精确核验和按关系查询的邀请依据，联合切换前不得用旧接口替代。
+禁止读取旧二段成员键或按账号猜测关系。旧凭证重新登录。Store 采用按关系的实时核验和邀请依据，保留的账号接口不得用于新版授权。详见[固定样例](../deploy/clients/store-copilot/identity.example.json)。
 
 使用独立产品只读 ACL（如 form_auth_reader），仅 GET/MGET。一次 MGET 按下表顺序读取 JSON 字符串。A=sub，T=tenant_id，M=membership_id，P=配置的产品码，S=sid，花括号为占位符。禁止访问 SSO、短信、绑定、限流或其他产品订阅，禁止写、Lua 和管理命令。
 
@@ -276,8 +276,9 @@ e = s.entitlement
 if e.status != ACTIVE or now < e.startsAt or (e.expiresAt != null and now >= e.expiresAt):
     deny 403 PRODUCT_NOT_SUBSCRIBED
 if e.version != c.entitlement_version: deny 401 ENTITLEMENT_VERSION_MISMATCH
+identity = verify_active_membership(c.tenant_id, c.membership_id, c.sub, c.membership_version)
 profile = find_or_create_without_permissions(key=(c.tenant_id, c.membership_id), account_id=c.sub)
-if not locally_allowed(profile, action, resource): deny 403 LOCAL_USER_NOT_AUTHORIZED
+if not locally_allowed(profile, identity, action, resource): deny 403 LOCAL_USER_NOT_AUTHORIZED
 return UserContext(c.sub, c.tenant_id, c.membership_id, configuredProduct, c.client_id, c.client_type, c.sid)
 ```
 
@@ -285,14 +286,22 @@ return UserContext(c.sub, c.tenant_id, c.membership_id, configuredProduct, c.cli
 
 本人身份、候选租户、切换和退出按第 2 节各自的会话与授权规则处理，无需当前租户的本地业务权限。这些入口不得返回业务数据，Web 写操作仍须校验 CSRF。
 
-成员接口共用 `/internal/iam/tenants/{tenant_id}/members`。业务后端在检索和批量查询前先校验本人本地权限，路径只取已验证当前租户。定向邀请授权依据仅供业务后端为已验证的当前账号落实基础访问时查询，见[定向邀请接续](#定向邀请接续)。即使两租户都订阅 FORM，也要在调用 IAM 前拒绝跨租户请求。IAM 复核服务身份、产品、租户和订阅窗口，失败拒绝，记录脱敏审计并限流。
+目录和旧账号接口共用 `/internal/iam/tenants/{tenant_id}/members`。业务后端在检索和批量查询前先校验本人本地权限，路径只取已验证当前租户。定向邀请授权依据仅供业务后端为已验证的当前账号落实基础访问时查询，见[定向邀请接续](#定向邀请接续)。即使两租户都订阅 FORM，也要在调用 IAM 前拒绝跨租户请求。IAM 复核服务身份、产品、租户和订阅窗口，失败拒绝，记录脱敏审计并限流。
 
 - GET 支持 keyword、page（从 1 开始）、size（默认 20，上限 100）。仅有效账号与有效成员，姓名可匹配 member_name 或 display_name，手机号仅全号或后四位，不做任意子串匹配。
-- POST 追加 `/batch`，正文 `{"account_ids":["11111111-1111-4111-8111-111111111111"]}`。1–200 个不同 UUID，返回数组，按 account_id 关联，不依赖顺序。每账号优先未移除行，否则按 removed_at、joined_at、id 降序选最近一条历史，忽略非本租户成员。member_status 只描述成员关系，账号停用时仍可能为 ACTIVE，不能据此确认可分配资格。两接口成员字段仅 account_id、display_name（优先非空 member_name）、phone_masked、member_status。
+- POST 追加 `/batch`，正文 `{"account_ids":["11111111-1111-4111-8111-111111111111"]}`。1–200 个不同 UUID，返回数组，按 account_id 关联，不依赖顺序。每账号优先未移除行，否则按 removed_at、joined_at、id 降序选最近一条历史，忽略非本租户成员。member_status 只描述成员关系，账号停用时仍可能为 ACTIVE，不能据此确认可分配资格。GET 比 batch 多 membership_id。共有字段为 account_id、display_name（优先非空 member_name）、phone_masked、member_status。
 - POST 追加 `/active-batch`，不带查询参数。正文同 `/batch`，租户和账号 ID 均用标准小写 UUID。返回 `{"items":[{"account_id":"11111111-1111-4111-8111-111111111111","display_name":"张三"}]}`。仅包含所请求的本租户有效个人成员，优先租户称呼，无匹配时返回空数组。按账号 ID 精确比对，不依赖顺序，不缓存。账号或成员停用、已移除、专用管理员、非本租户及未知账号均不命中。
-- 旧版调用方在新增、恢复权限或扩大管辖前核验目标成员并执行本地权限规则。Store 新版须等待按关系核验。核验只反映查询时点，不证明入企批次。租户、产品订阅或目标成员及账号处于状态保护中时整批返回 503 AUTH_STATE_UNAVAILABLE，不返回部分结果。未命中、超时、限流、异常响应均不得作为授权依据，允许单独撤权。
-- 展示资料仅在业务独立 Redis 以 `biz:iam_profile:{tenant_id}:{membership_id}` 缓存 3–5 分钟，禁止用于授权。租户管理员在公共管理平台手动分享邀请，员工确认加入后复用已有账号不得重置密码。移除永久保留原关系与邀请，重新接受新邀请产生全新关系，版本从 1 开始。禁用仍占位，恢复后须重新登录。每个租户只有一名专用管理员，不可停用、移除或跨租。个人账号不可提升为管理员。
+- 旧版调用方在新增、恢复权限或扩大管辖前核验目标成员并执行本地权限规则。Store 新版使用下述按关系核验。核验只反映查询时点，不证明入企批次。租户、产品订阅或目标成员及账号处于状态保护中时整批返回 503 AUTH_STATE_UNAVAILABLE，不返回部分结果。未命中、超时、限流、异常响应均不得作为授权依据，允许单独撤权。
+- 展示资料仅在业务独立 Redis 以 `biz:iam_profile:{tenant_id}:{membership_id}` 缓存 3–5 分钟，禁止用于授权。租户管理员在公共管理平台手动分享邀请，员工确认加入后复用已有账号不得重置密码。移除永久保留原关系与邀请，重新接受新邀请产生全新关系，版本从 1 开始。禁用仍占位，恢复后须重新登录。每个租户只有一名专用管理员，不可停用、移除或跨租。个人账号不可提升为 IAM 租户专用管理员。
 - 创建租户时平台管理员必填租户名称和编码，IAM 在建租事务中同时写入租户、唯一的 `TENANT_ADMIN` 专用账号及其管理员关系。用户名为 `{tenant_code}_admin`，编码归一化后永久不可改。日常用户用手机号创建或复用 PERSONAL，仅供业务使用，业务通讯录排除专用管理账号。平台不提供独立建号 API。运维人员各自使用数据库创建的 PLATFORM 账号和 PLATFORM_SUPER_ADMIN 角色。新建个人账号时若未提供全局姓名，IAM 将脱敏手机号（如 `138****1234`）写入 `display_name`，登录字段 `username` 留空。页面姓名位置优先显示本租户 `member_name`，再使用全局展示名。租户称呼不写入全局资料，已有账号的展示名保持不变。
+
+### 按关系实时核验
+
+五键通过后，涉及产品身份、业务资格的操作还须执行 `POST /internal/iam/tenants/{tenant_id}/memberships/verify`。按已验证企业、证书产品直读主库。无查询参数，JSON 仅含 membership_ids，按 1–200 个互异标准小写 UUID 分批。目标无需在线。每次预览、提交、任务执行分别核验。锁等待过长或事务重试须重查，不跨请求缓存肯定结果。
+
+1. 收齐各批 items，按 membership_id 关联，顺序任意。已知行必须有 membership_id、account_id、display_name、membership_status、account_status、membership_version、product_admin、admin_version。未知、外租户或非个人仅有 membership_id 和 membership_status=UNKNOWN。缺项、重复、多项、UNKNOWN 或映射冲突阻断依赖该结果的操作，Store 报 503 MEMBERSHIP_UNCONFIRMED，不能部分授予。
+2. 操作者账号、关系和关系版本与 AT 一致。目标匹配本地企业和账号。账号与关系均 ACTIVE 才看 product_admin。true 仅提供一个可选内置角色，明确选中后方可行权。提交撤销后的下一次核验立即生效。撤权或版本变动使原管理上下文失效。false 保留独立业务授权。DISABLED 暂停资格，仅明确 REMOVED 才终止原关系授权，保留历史与未结工作。
+3. 内网固定 HTTPS 地址并验证主机、CA 和服务证书，禁跟重定向。核验单独按服务定额。429 透传等待时间，内部核验限流映射 503，用户检索限流保留 429。服务认证失败、保护、超时或坏包按 503 AUTH_STATE_UNAVAILABLE 保留记录。IAM_TIMEOUT_MS 设计基准 3000 ms，默认不重试。幂等查询仅连接错误或 503 可在原预算内退避 100–300 ms 重试一次，遵守 Retry-After。
 
 ## 6. 稳定错误码与调用方处理
 
@@ -306,6 +315,7 @@ return UserContext(c.sub, c.tenant_id, c.membership_id, configuredProduct, c.cli
 | 403 | PRODUCT_NOT_SUBSCRIBED、NO_AVAILABLE_TENANT | 订阅窗口无效或无候选，提示联系管理员 |
 | 403 | LOCAL_USER_NOT_AUTHORIZED、FORBIDDEN_ADMIN_SCOPE、ACCESS_DENIED | 本地权限不足、管理越权或其他拒绝，不刷新 |
 | 404 | NOT_FOUND、AUTH_CONTEXT_NOT_FOUND | 资源不存在，回源上下文缺失按会话失效处理 |
+| 404 | MEMBERSHIP_NOT_FOUND | 本次邀请依据不可用，重新核验关系，禁止推断离企 |
 | 409 | UNBOUND_EXTERNAL_IDENTITY | 使用一次性凭证发起手机号授权 |
 | 409 | IDENTITY_CONFLICT、RESOURCE_CONFLICT | 联系管理员解除绑定或解决唯一性、状态冲突 |
 | 429 | RATE_LIMITED | 按 Retry-After 秒数退避 |
@@ -348,4 +358,4 @@ return UserContext(c.sub, c.tenant_id, c.membership_id, configuredProduct, c.cli
 1. IAM 按产品编码配置一个默认 HTTPS Web 入口及已登记的同产品 WEB 客户端。接受后复用本人 SSO 或由本次验码建立 INVITATION 会话。每个可用产品各有一个一次性上下文，绑定该会话、账号、受邀企业、产品、客户端、邀请和本次入企关系 ID，5 分钟有效。业务 BFF 发起标准 OIDC 授权，仅该次请求覆盖最近租户，失败不自动换企业。沿用授权码兑换成功时更新最近租户的规则。配置项为 `iam.invitation.entries.<产品编码>.url` 与 `client-id`，入口不含凭证、查询串或片段，须与该客户端某条回调同源，不能用回调本身作入口。无入口、登记不匹配或服务不可用，保留成员并返回 UNAVAILABLE / ACCESS_DENIED。订阅或产品失效返回 UNAVAILABLE / PRODUCT_NOT_SUBSCRIBED。
 2. 邀请链接为 IAM 的 `/invite#invitation_token=…`。Portal 清除片段，使用同源 GET /api/auth/portal-context 与 X-Portal-Page: invitation 获取 CSRF 及身份状态（ANONYMOUS 或 SIGNED_IN）。没有有效身份时建立五分钟邀请预会话。已登录身份不匹配先退出切换。预览返回 products 数组，仅包含名称、编码和入口状态。接受成功返回 JOINED、tenant_id 和 products。未选产品时数组为空。每项独立为 OPEN_PRODUCT 或 UNAVAILABLE。前者返回 entry_url 与 invitation_context，用户点击后才打开该产品。Portal 将 invitation_context 放入入口 URL 片段 `#invitation_context=…`，产品页面立即清除片段，同源交给 BFF。上下文是随机关联号，不包含邀请凭证，不能单独登录，禁止记录。
 3. BFF 为该次请求独立生成 state、nonce 和 PKCE，向 /oauth2/authorize 附加 invitation_context，禁止丢弃或失败后以普通登录重试。IAM 原子消费 Redis 上下文并复核本人、当前入企记录、客户端、产品和订阅，失败结束本次流程。普通登录和其他标签页不受影响。授权码兑换后更新偏好，产品落实失败不会回滚入企或已完成的兑换。
-4. 每次入企可同时选中多个产品。接受邀请即取得全部所选产品的基础访问资格，无需二次审批，也不依赖点击顺序。各产品首次识别该成员时按本次邀请幂等落实资格，保留预分配。员工后续增权、撤权、角色及数据范围变更由各产品后台管理。IAM 只维护入企、禁用、恢复和移除等成员状态，不维护员工的产品权限。未选产品仅建立企业成员关系。以下为原账号接口，新版 Store 不得用它替代按关系核验。原调用方从已验证身份取租户和账号，按既有 mTLS 和来源白名单调用 GET /internal/iam/tenants/{tenant_id}/members/{account_id}/invitation-grant。返回 invitation_id 为 UUID 时，在产品本地事务中以 (tenant_id, membership_id) 建档，按本次关系和 invitation_id 去重并落实基础资格与预分配。各受邀产品收到的是同一个邀请 ID，共用存储时去重键必须包含产品。失败回滚本地事务，可重新查询重试。已经处理过的邀请不得重新覆盖后续主动撤权。null 表示没有当前定向授权依据，继续使用产品本地策略。该查询不消费记录，不能替代实时鉴权。禁止缓存为永久访问权。业务数据权限不足仍由产品返回 LOCAL_USER_NOT_AUTHORIZED。
+4. 每次入企可同时选中多个产品。接受邀请即取得全部所选产品的基础访问资格，无需二次审批，也不依赖点击顺序。各产品首次识别该成员时按本次邀请幂等落实资格，保留预分配。员工后续增权、撤权、角色及数据范围变更由各产品后台管理。IAM 维护成员关系和产品管理员身份。产品自行管理业务角色和数据范围。未选产品仅建立企业成员关系。从已验证身份取租户和关系，按既有 mTLS 和来源白名单调用 `GET /internal/iam/tenants/{tenant_id}/memberships/{membership_id}/invitation-grant`，无查询参数和请求体。核对 membership_id、account_id，仅 invitation_id 可空。404 MEMBERSHIP_NOT_FOUND 时重验关系，禁止推断离企。返回 invitation_id 为 UUID 时，在产品本地事务中以 (tenant_id, membership_id) 建档，按本次关系和 invitation_id 去重并落实基础资格与预分配。各受邀产品收到的是同一个邀请 ID，共用存储时去重键必须包含产品。失败回滚本地事务，可重新查询重试。已经处理过的邀请不得重新覆盖后续主动撤权。null 表示没有当前定向授权依据，继续使用产品本地策略。该查询不消费记录，不能替代实时鉴权。禁止缓存为永久访问权。业务数据权限不足仍由产品返回 LOCAL_USER_NOT_AUTHORIZED。

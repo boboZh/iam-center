@@ -3,7 +3,6 @@ package com.iam.tenant;
 import java.nio.charset.StandardCharsets;
 import java.sql.Timestamp;
 import java.time.Clock;
-import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
@@ -45,9 +44,14 @@ public class MemberService {
     private final Clock clock;
     private final RefreshTokenStore sessions;
     private final MembershipAudit audit;
+    private final TenantAdminAccess access;
+    private final ProductAdminService admins;
 
     public MemberService(JdbcTemplate jdbc, TransactionTemplate transaction,
-                         AuthStateService states, Clock clock, RefreshTokenStore sessions, MembershipAudit audit) {
+                         AuthStateService states, Clock clock, RefreshTokenStore sessions, MembershipAudit audit,
+                         TenantAdminAccess access, ProductAdminService admins) {
+        this.access = access;
+        this.admins = admins;
         this.sessions = sessions;
         this.audit = audit;
         this.jdbc = jdbc;
@@ -71,7 +75,7 @@ public class MemberService {
         var target = target(tenantId, membership, expected);
         if (patch.status() == null) {
             transaction.executeWithoutResult(tx -> {
-                lockForWrite(actor, target, false);
+                lockForWrite(actor, target, false, false);
                 int changed = jdbc.update("""
                         UPDATE iam_account_tenant SET member_name=?
                         WHERE id=? AND account_id=? AND tenant_id=? AND membership_version=? AND status<>'REMOVED'
@@ -90,7 +94,6 @@ public class MemberService {
 
     private record Target(UUID tenant, UUID account, UUID membership, long expected) {}
     private record Locked(String status, String role, boolean dedicated) {}
-    private record SessionDeadlines(Instant idle, Instant absolute) {}
 
     // 预读只决定保护键。历史行仍有归属，锁内按终态冲突处理。
     private Target target(UUID tenant, UUID membership, long expected) {
@@ -111,7 +114,7 @@ public class MemberService {
         var revoked = new ArrayList<UUID>();
         var key = AuthStateKey.membership(account, tenant, target.membership());
         var result = states.change(List.of(key), () -> {
-            var current = lockForWrite(actor, target, true);
+            var current = lockForWrite(actor, target, true, remove);
             boolean changesAccess = !status.equals(current.status());
             if ((remove && current.dedicated()) || (changesAccess && target.expected() == MAX_VERSION)) {
                 throw new BusinessException(ErrorCode.RESOURCE_CONFLICT);
@@ -130,7 +133,10 @@ public class MemberService {
                     """, Long.class, patch.namePresent(), patch.memberName(), remove, status, status,
                     target.membership(), account, tenant, target.expected());
             if (after == target.expected()) return;
-            if (remove) closePendingInvitation(tenant, account);
+            if (remove) {
+                admins.revokeAll(actor, target.membership(), account);
+                closePendingInvitation(tenant, account);
+            }
             if (remove || patch.status() == Status.DISABLED) {
                 revoked.addAll(sessions.revokeMembership(target.membership(), account, tenant, remove));
             }
@@ -155,9 +161,14 @@ public class MemberService {
                 """, now, now, now, now, accountId, tenantId);
     }
 
-    private Locked lockForWrite(Actor actor, Target target, boolean guardedChange) {
+    private Locked lockForWrite(Actor actor, Target target, boolean guardedChange, boolean remove) {
         lockAndAuthorize(actor, target.tenant(), target.account(), guardedChange);
-        return AuthorizationReadFailure.read(() -> lockMemberAndVerifySession(actor, target));
+        return AuthorizationReadFailure.read(() -> {
+            if (remove) admins.lockSubscriptions(target.tenant(), target.membership());
+            var current = lockMemberAndVerifySession(actor, target);
+            if (remove) admins.lockForRemoval(target.tenant(), target.membership());
+            return current;
+        });
     }
 
     private Locked lockMemberAndVerifySession(Actor actor, Target target) {
@@ -169,26 +180,7 @@ public class MemberService {
                 """, (row, index) -> new Locked(row.getString(1), row.getString(2), row.getBoolean(3)),
                 target.membership(), target.account(), target.tenant(), target.expected()).stream().findFirst()
                 .orElseThrow(() -> new BusinessException(ErrorCode.RESOURCE_CONFLICT));
-        // 复核入口实际使用的专用管理会话，不能用同账号另一设备的会话替代。
-        if (actor.sid() == null) throw new BusinessException(ErrorCode.SESSION_REVOKED);
-        var deadlines = jdbc.query("""
-                SELECT s.idle_expires_at, s.absolute_expires_at
-                FROM iam_refresh_session s JOIN iam_account a USING(account_id)
-                JOIN iam_tenant t USING(tenant_id)
-                JOIN iam_account_tenant m ON (m.id,m.account_id,m.tenant_id)=(s.membership_id,s.account_id,s.tenant_id)
-                WHERE s.session_id=? AND s.account_id=? AND s.tenant_id=? AND s.audience='IAM_ADMIN'
-                  AND s.status='ACTIVE'
-                  AND s.account_token_version=a.account_token_version AND s.tenant_version=t.tenant_version
-                  AND s.membership_version=m.membership_version AND m.status='ACTIVE' AND m.iam_role='TENANT_ADMIN'
-                FOR SHARE OF s
-                """, (row, index) -> new SessionDeadlines(row.getTimestamp(1).toInstant(), row.getTimestamp(2).toInstant()),
-                actor.sid(), actor.accountId(), target.tenant()).stream().findFirst()
-                .orElseThrow(() -> new BusinessException(ErrorCode.SESSION_REVOKED));
-        // 刷新事务可能持有会话行锁直至到期，必须在取得共享锁后再取当前时间。
-        var now = clock.instant();
-        if (!now.isBefore(deadlines.idle()) || !now.isBefore(deadlines.absolute())) {
-            throw new BusinessException(ErrorCode.SESSION_REVOKED);
-        }
+        access.requireSession(actor);
         return current;
     }
 
@@ -239,26 +231,8 @@ public class MemberService {
                     row -> {}, actor.accountId(), target);
             jdbc.query("SELECT tenant_id FROM iam_tenant WHERE tenant_id=? FOR UPDATE", row -> {}, tenantId);
             // 修改自身时，由 AuthStateService 对目标成员键做唯一占用及操作归属检查。
-            requireAdmin(actor, tenantId, guardedChange && actor.accountId().equals(target));
+            access.requireAdmin(actor, tenantId, guardedChange && actor.accountId().equals(target));
         });
-    }
-
-    private void requireAdmin(Actor actor, UUID tenantId, boolean guardedSelf) {
-        boolean allowed = Boolean.TRUE.equals(jdbc.queryForObject("""
-                SELECT EXISTS (
-                    SELECT FROM iam_account a JOIN iam_account_tenant m USING(account_id)
-                    JOIN iam_tenant t USING(tenant_id)
-                    WHERE a.account_id=? AND t.tenant_id=? AND a.status='ACTIVE' AND NOT a.must_change_password
-                    AND a.account_type='TENANT_ADMIN' AND t.status='ACTIVE' AND m.status='ACTIVE' AND m.iam_role='TENANT_ADMIN'
-                    AND NOT EXISTS (SELECT FROM iam_account_tenant other
-                        WHERE other.account_id=a.account_id AND other.tenant_id<>m.tenant_id)
-                    AND NOT EXISTS (SELECT FROM iam_auth_state_guard WHERE state_key IN (?, ?,
-                        CASE WHEN NOT ? THEN 'iam:membership:' || a.account_id || ':' || m.tenant_id || ':' || m.id END)))
-                """, Boolean.class, actor.accountId(), tenantId, "iam:account:ver:" + actor.accountId(),
-                "iam:tenant:" + tenantId, guardedSelf));
-        if (!allowed) {
-            throw new BusinessException(ErrorCode.FORBIDDEN_ADMIN_SCOPE);
-        }
     }
 
     /** 调用方须在同一事务内核实目标租户访问权及本人身份或管理权限。 */

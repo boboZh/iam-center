@@ -1,0 +1,5 @@
+8fde1357ce6fd668a6d84abda4e27e895e30f605878cee567db2b3f6e01c8998  docs/openapi-v1.yaml
+29001700c7908cb3f2b97f7a6dd90cb324397791797f27ad179b5128e0e4f8cd  docs/iam-v1.sql
+2c31d3ffcb88125723b1f2a393c5f60339d76c8e9976243e94f7d8797cdc304b  docs/tests/fixtures/wechat-c07.json
+cfb03ff93562acd2f144d877f2461b69d0adb0519e9ad97bd33bd199482b1f98  deploy/clients/store-copilot/registration.example.json
+44a834d3ee5c3f0917c34c1c669dd5cd4061d1595f9ee2261038f91f3e4585de  deploy/clients/store-copilot/internal.yml.example

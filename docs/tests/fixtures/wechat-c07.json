@@ -1,0 +1,107 @@
+{
+  "token": {
+    "request": {
+      "client_id": "cli_22222222222242228222222222222222"
+    },
+    "response": {
+      "app_id": "wx-example",
+      "access_token": "EXAMPLE_ONLY",
+      "expires_in": 7198,
+      "token_version": "aaaa1111-1111-4111-8111-111111111111"
+    },
+    "invalidRequest": {
+      "client_id": "cli_22222222222242228222222222222222",
+      "force_refresh": true
+    },
+    "invalidResponse": {
+      "app_id": "wx-example",
+      "access_token": "EXAMPLE_ONLY",
+      "expires_in": 0,
+      "token_version": "aaaa1111-1111-4111-8111-111111111111"
+    }
+  },
+  "consent": {
+    "request": {
+      "client_id": "cli_22222222222242228222222222222222",
+      "membership_ids": [
+        "44444444-4444-4444-8444-444444444444"
+      ],
+      "consent_session_ref": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    },
+    "response": {
+      "app_id": "wx-example",
+      "items": [
+        {
+          "membership_id": "44444444-4444-4444-8444-444444444444",
+          "status": "AVAILABLE",
+          "binding_id": "bbbb2222-2222-4222-8222-222222222222"
+        }
+      ]
+    },
+    "invalidRequest": {
+      "client_id": "cli_22222222222242228222222222222222",
+      "membership_ids": [
+        "44444444-4444-4444-8444-444444444444",
+        "55555555-5555-4555-8555-555555555555"
+      ],
+      "consent_session_ref": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    },
+    "invalidResponse": {
+      "app_id": "wx-example",
+      "items": [
+        {
+          "membership_id": "44444444-4444-4444-8444-444444444444",
+          "status": "AVAILABLE",
+          "binding_id": "bbbb2222-2222-4222-8222-222222222222",
+          "openid": "EXAMPLE_ONLY"
+        }
+      ]
+    }
+  },
+  "delivery": {
+    "request": {
+      "client_id": "cli_22222222222242228222222222222222",
+      "membership_ids": [
+        "44444444-4444-4444-8444-444444444444",
+        "55555555-5555-4555-8555-555555555555"
+      ]
+    },
+    "response": {
+      "app_id": "wx-example",
+      "items": [
+        {
+          "membership_id": "55555555-5555-4555-8555-555555555555",
+          "status": "UNAVAILABLE"
+        },
+        {
+          "membership_id": "44444444-4444-4444-8444-444444444444",
+          "status": "AVAILABLE",
+          "binding_id": "bbbb2222-2222-4222-8222-222222222222",
+          "openid": "EXAMPLE_ONLY"
+        }
+      ]
+    },
+    "invalidRequest": {
+      "client_id": "cli_22222222222242228222222222222222",
+      "membership_ids": [
+        "44444444-4444-4444-8444-444444444444",
+        "44444444-4444-4444-8444-444444444444"
+      ]
+    },
+    "invalidResponse": {
+      "app_id": "wx-example",
+      "items": [
+        {
+          "membership_id": "55555555-5555-4555-8555-555555555555",
+          "status": "UNAVAILABLE",
+          "account_id": "44444444-4444-4444-8444-444444444444"
+        },
+        {
+          "membership_id": "44444444-4444-4444-8444-444444444444",
+          "status": "AVAILABLE",
+          "binding_id": "bbbb2222-2222-4222-8222-222222222222"
+        }
+      ]
+    }
+  }
+}

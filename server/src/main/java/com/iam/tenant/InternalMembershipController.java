@@ -107,7 +107,7 @@ class InternalMembershipController {
 
     @GetMapping("/{membership}/invitation-grant")
     Grant grant(@AuthenticationPrincipal Scope scope, @PathVariable String membership, HttpServletRequest request) {
-        UUID id = InternalMemberSecurity.parseId(membership);
+        UUID id = InternalJson.parseId(membership);
         if (id == null || request.getContentLengthLong() > 0 || request.getHeader("Transfer-Encoding") != null) {
             throw new BusinessException(ErrorCode.INVALID_REQUEST);
         }

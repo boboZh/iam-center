@@ -57,3 +57,14 @@ store_reader MGET iam:account:ver:1 iam:tenant:2 iam:membership:1:2:4 iam:entitl
     grep -cx ok | grep -qx 5
 store_reader GET iam:portal:handoff:1 | grep -q '^NOPERM'
 store_reader SET iam:entitlement:2:STORE_DEMO bad | grep -q '^NOPERM'
+
+# 微信凭据、租约和重取冷却仅 IAM 可用，两个产品的单读与批读都须拒绝。
+for key in 'iam:wechat:token:{scope}' 'iam:wechat:token:{scope}:lease' 'iam:wechat:token:{scope}:cooldown'; do
+    REDISCLI_AUTH="$iam_password" redis-cli -s "$tmp/socket" --user iam SET "$key" sealed NX PX 30000 | grep -qx OK
+    REDISCLI_AUTH="$iam_password" redis-cli -s "$tmp/socket" --user iam EVAL \
+        'if redis.call("PTTL",KEYS[1]) > 0 then return redis.call("GET",KEYS[1]) end' 1 "$key" | grep -qx sealed
+    denied GET "$key"
+    denied MGET iam:account:ver:1 "$key"
+    store_reader GET "$key" | grep -q '^NOPERM'
+    store_reader MGET iam:account:ver:1 "$key" | grep -q '^NOPERM'
+done

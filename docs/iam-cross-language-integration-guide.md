@@ -1,6 +1,6 @@
-# IAM 跨语言接入规范 · V2.0.0
+# IAM 跨语言接入规范 · V2.1.0
 
-2026-12-17 初版，2026-12-27 修订。适用于 IAM、Web BFF、小程序和业务资源服务器。HTTP 字段和鉴权方式见 [OpenAPI](openapi-v1.yaml)，PostgreSQL 基线见 [物理 DDL](iam-v1.sql)。时间均为 UTC Unix **秒**，禁止毫秒、浮点和数字字符串。UUID 使用小写带连字符形式。接口仅经 HTTPS，JSON 使用 UTF-8。成功直接返回定义的对象、数组或 204，失败返回稳定的 `code`、脱敏 `message` 和 `request_id`，OAuth 端点按下文处理。
+2026-12-17 初版，2026-12-28 修订。适用于 IAM、Web BFF、小程序和业务资源服务器。HTTP 字段和鉴权方式见 [OpenAPI](openapi-v1.yaml)，PostgreSQL 基线见 [物理 DDL](iam-v1.sql)。时间均为 UTC Unix **秒**，禁止毫秒、浮点和数字字符串。UUID 使用小写带连字符形式。接口仅经 HTTPS，JSON 使用 UTF-8。成功直接返回定义的对象、数组或 204，失败返回稳定的 `code`、脱敏 `message` 和 `request_id`，OAuth 端点按下文处理。
 
 ## 1. 接入决策与信任边界
 
@@ -20,6 +20,14 @@
 - 业务登记请求禁止传入 `client_id` 和 `client_secret`。各环境保存登记响应中的 `client.client_id`（`cli_` 加去掉连字符的小写 UUID v4），授权、微信登录、刷新和管理操作按原值使用。轮换密钥不改变标识。WEB 登记和轮换时将仅展示一次的 `client_secret` 安全交给 BFF，小程序无此字段。平台管理员登记和替换小程序时须提交 wechat_app_id 和只写的 wechat_app_secret，响应不含微信密钥或密文。`client_name` 最多 200 个，授权请求的 `state` 最多 500 个。登记与替换回调白名单时，单个 URI 和按 SAS 持久化格式序列化后的整列都不得超过 1000 个字符。服务端应校验包含分隔符的总长并验证读回集合与登记值完全一致。默认逗号分隔映射无法无损保存含原始逗号的 URI，遇到这种值须拒绝写入，禁止静默拆分、截断或改写。
 - 订阅开始和非空截止时间限 `0..253402300799`，对应 UTC 1970 年初至 9999 年末。截止须严格晚于开始，永久订阅的截止为 null。
 - 以上校验在写入 guard 或修改数据前完成。一般输入错误返回 `400 INVALID_REQUEST`，回调错误返回 `400 INVALID_REDIRECT_URI`。OAuth 端点按第 6 节封装。JSON Schema 校验单字段，服务端另验组合长度、时间先后、注册归属和授权。
+
+### 微信后台服务 C07
+
+仅内网 mTLS 的 store-worker 可访问两项操作。请求、响应均为封闭 UTF-8 JSON。禁止重复键、查询参数、透传用户 AT 和重定向。按每个操作核对 allowlist 中的具体小程序 client_id，产品及 AppID 按登记确定。普通登录、JWT、目录、回源和按任职核验不含绑定信息。见[报文及失败处理](store-copilot-integration.md#工单-26-微信后台服务)和[正反样例](tests/fixtures/wechat-c07.json)。
+
+- `POST /internal/iam/wechat/access-token` 只传 client_id。微信明确拒绝后才携带上次 token_version 作为 rejected_version，禁止强刷。版本相同合并再取，版本已变复用当前值。expires_in 为剩余整秒。
+- `POST /internal/iam/tenants/{tenant_id}/wechat/recipients/resolve` 提交 client_id、互异的 1–200 个 membership_ids。意愿核对限定一人，另传 consent_session_ref。计算方法为 UTF-8 编码规范小写带连字符的 sid 文本，取 SHA-256 后编码为 64 位小写十六进制，不加引号和换行。核对有效会话、原登录快照与当前绑定。发送时省略引用，无需在线。
+- 两种模式均核对 app_id 与请求 ID 集，忽略顺序。AVAILABLE 行必含 binding_id，只有发送模式还必须含 openid。核对模式出现 openid 即拒绝。UNAVAILABLE 只含 membership_id 和 status，不据此撤权。单行成功包须与请求模式联合校验。不得跨请求复用解析结果或在客户端暴露凭据与收件映射。
 
 ## 2. 登录、绑定与会话
 

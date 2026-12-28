@@ -17,6 +17,7 @@ final class WechatBindingService {
     private final WechatBindingTickets tickets;
     private final WechatRegistrations registrations;
     private final WechatPhoneVerifyProvider phones;
+    private final WechatAccessTokens tokens;
     private final WechatIdentities identities;
     private final WechatLoginService login;
     private final LoginFailures failures;
@@ -26,13 +27,14 @@ final class WechatBindingService {
     private final int window;
 
     WechatBindingService(WechatBindingTickets tickets, WechatRegistrations registrations, WechatPhoneVerifyProvider phones,
-                         WechatIdentities identities, WechatLoginService login, LoginFailures failures, LoginAlerts alerts,
+                         WechatAccessTokens tokens, WechatIdentities identities, WechatLoginService login, LoginFailures failures, LoginAlerts alerts,
                          RedisRateLimiter limiter, @Value("${iam.wechat.bind-requests:5}") int maximum,
                          @Value("${iam.wechat.bind-window-seconds:600}") int window) {
         Assert.isTrue(maximum > 0 && window > 0, "微信绑定限流配置须为正数");
         this.tickets = tickets;
         this.registrations = registrations;
         this.phones = phones;
+        this.tokens = tokens;
         this.identities = identities;
         this.login = login;
         this.failures = failures;
@@ -50,11 +52,14 @@ final class WechatBindingService {
             limiter.check(window, new RedisRateLimiter.Limit("wechat-bind:" + subject, maximum));
             var client = registrations.requireCurrent(mapping);
             // 微信网络请求不占用数据库事务，任何失败均不恢复已消费的票据。
-            String phone = phones.verify(registrations.app(mapping), phoneCode);
+            var phoneContext = new WechatPhoneVerifyProvider.PhoneContext(mapping.appId(),
+                    () -> tokens.forPhone(mapping));
+            String phone = phones.verify(phoneContext, phoneCode);
             var target = identities.personal(phone);
             var account = target.account();
             AuthFailureAudit.authenticated(account);
             identities.requireBindable(target, mapping.appId(), context.openid());
+            // 使用插入语句返回的绑定 ID，与会话一起提交。
             return login.issue(client, account, agent, "WECHAT_BIND",
                     () -> identities.bind(account, phone, mapping.appId(), context.openid()));
         } catch (BusinessException rejected) {

@@ -6,8 +6,10 @@ import java.util.UUID;
 
 import com.iam.audit.SecurityAudit;
 import com.iam.common.ApiError;
+import com.iam.common.InternalJson;
 import com.iam.common.BusinessException;
 import com.iam.common.ErrorCode;
+import com.iam.tenant.WechatServiceAccess.Operation;
 import com.iam.token.AuthStateLookup;
 import jakarta.servlet.FilterChain;
 import jakarta.servlet.ServletException;
@@ -43,7 +45,8 @@ public class InternalMemberSecurity {
     @Bean
     @Order(2)
     SecurityFilterChain internalMembers(HttpSecurity http, MemberServiceIdentity identities, MemberReadAccess access,
-            AuthStateLookup lookup, SecurityAudit audit, @Qualifier("mvcHandlerMappingIntrospector") HandlerMappingIntrospector mappings,
+            AuthStateLookup lookup, WechatServiceAccess wechat, SecurityAudit audit,
+            @Qualifier("mvcHandlerMappingIntrospector") HandlerMappingIntrospector mappings,
             @Qualifier("handlerExceptionResolver") HandlerExceptionResolver errors) throws Exception {
         var search = new MvcRequestMatcher(mappings, PATH);
         var batch = new MvcRequestMatcher(mappings, PATH + "/batch");
@@ -52,7 +55,10 @@ public class InternalMemberSecurity {
         var verify = new MvcRequestMatcher(mappings, RELATIONS + "/verify");
         var invitation = new MvcRequestMatcher(mappings, RELATIONS + "/{membership}/invitation-grant");
         var state = new MvcRequestMatcher(mappings, AuthStateLookup.PATH);
-        return http.securityMatcher(new OrRequestMatcher(search, batch, activeBatch, grant, verify, invitation, state))
+        var token = new MvcRequestMatcher(mappings, WechatServiceAccess.TOKEN);
+        var recipient = new MvcRequestMatcher(mappings, WechatServiceAccess.RECIPIENT);
+        return http.securityMatcher(new OrRequestMatcher(search, batch, activeBatch, grant, verify, invitation, state,
+                        token, recipient))
                 .sessionManagement(session -> session.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
                 .csrf(csrf -> csrf.disable())
                 .authorizeHttpRequests(auth -> auth.anyRequest().authenticated())
@@ -61,12 +67,22 @@ public class InternalMemberSecurity {
                     protected void doFilterInternal(HttpServletRequest request, HttpServletResponse response,
                                                     FilterChain chain) throws IOException, ServletException {
                         request.setAttribute(ApiError.class.getName(), MediaType.APPLICATION_JSON);
+                        long start = System.nanoTime();
                         boolean recovery = state.matches(request);
+                        Operation operation = null;
                         MvcRequestMatcher route;
                         String action;
                         if (recovery) {
                             route = state;
                             action = "AUTH_STATE";
+                        } else if (token.matches(request)) {
+                            route = token;
+                            operation = Operation.WECHAT_TOKEN;
+                            action = operation.name();
+                        } else if (recipient.matches(request)) {
+                            route = recipient;
+                            operation = Operation.WECHAT_RECIPIENT;
+                            action = operation.name();
                         } else if (verify.matches(request)) {
                             route = verify;
                             action = MemberReadAccess.VERIFY;
@@ -86,7 +102,9 @@ public class InternalMemberSecurity {
                             route = search;
                             action = "MEMBER_SEARCH";
                         }
-                        UUID tenant = recovery ? null : parseId(route.matcher(request).getVariables().get("tenant"));
+                        UUID tenant = recovery || route == token ? null
+                                : InternalJson.parseId(route.matcher(request).getVariables().get("tenant"));
+                        Object scope;
                         MemberServiceIdentity.Caller caller = null;
                         ErrorCode error = null;
                         boolean completed = false;
@@ -96,8 +114,16 @@ public class InternalMemberSecurity {
                                 caller.checkSource(request);
                                 if (recovery) {
                                     lookup.limit(caller.serviceId());
+                                    scope = caller.productCode();
+                                } else if (operation != null) {
+                                    scope = wechat.admit(caller, tenant, operation);
+                                    if ((route == recipient && tenant == null) || request.getQueryString() != null
+                                            || request.getHeader("Authorization") != null || !"POST".equals(request.getMethod())) {
+                                        throw new BusinessException(ErrorCode.INVALID_REQUEST);
+                                    }
                                 } else {
                                     access.limit(caller.serviceId(), action);
+                                    scope = new MemberReadAccess.Scope(tenant, caller.productCode());
                                     if (tenant == null) {
                                         throw new BusinessException(ErrorCode.INVALID_REQUEST);
                                     }
@@ -108,7 +134,6 @@ public class InternalMemberSecurity {
                                 errors.resolveException(request, response, null, ex);
                                 return;
                             }
-                            Object scope = recovery ? caller.productCode() : new MemberReadAccess.Scope(tenant, caller.productCode());
                             SecurityContextHolder.getContext().setAuthentication(
                                     UsernamePasswordAuthenticationToken.authenticated(scope, null, List.of()));
                             chain.doFilter(request, response);
@@ -116,6 +141,11 @@ public class InternalMemberSecurity {
                         } finally {
                             if (request.getAttribute(DispatcherServlet.EXCEPTION_ATTRIBUTE) instanceof BusinessException ex) {
                                 error = ex.code();
+                            }
+                            if (operation != null) {
+                                String result = completed && response.getStatus() < 300 ? "SUCCESS"
+                                        : error == null ? "FAILURE" : error.name();
+                                wechat.record(operation, result, start);
                             }
                             try {
                                 if (recovery) {
@@ -129,17 +159,5 @@ public class InternalMemberSecurity {
                         }
                     }
                 }, AnonymousAuthenticationFilter.class).build();
-    }
-
-    static UUID parseId(String raw) {
-        if (raw == null || raw.length() != 36) {
-            return null;
-        }
-        try {
-            UUID id = UUID.fromString(raw);
-            return id.toString().equals(raw) ? id : null;
-        } catch (IllegalArgumentException invalid) {
-            return null;
-        }
     }
 }

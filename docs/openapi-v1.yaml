@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: 统一身份认证与租户授权中心
-  version: 2.0.0
+  version: 2.1.0
   description: |
     成功响应直接返回所列 JSON 或 204。时间为 Unix 秒。管理接口要求 IAM_ADMIN，members、memberships、invitations 和 subscribed-products 路径仅限当前租户的唯一专用管理员，其余限平台角色。个人账号不能提升为租户管理员。
     参数校验在写入前完成，非法输入返回 400 INVALID_REQUEST，回调白名单格式、总长或精确匹配失败返回 400 INVALID_REDIRECT_URI。
@@ -2862,6 +2862,72 @@ paths:
               sid: 33333333-3333-4333-8333-333333333333
       tags:
       - 内部协同
+  /internal/iam/wechat/access-token:
+    post:
+      operationId: wechatAccessToken
+      summary: 取得授权小程序的微信后台凭据
+      description: 仅内网 store-worker，按服务来源、WECHAT_TOKEN、客户端和产品授权。禁止查询串、用户 AT、重定向及强刷。仅在微信明确拒绝时携带上次版本，版本已变则返回当前值。有效期为剩余整秒。不证明收件资格。
+      security: [{Service: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/WechatTokenRequest'}
+      responses:
+        '200':
+          description: 成功，no-store
+          headers:
+            Cache-Control: {required: true, schema: {type: string, const: no-store}}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/WechatTokenResponse'}
+        '400':
+          $ref: '#/components/responses/WechatError400'
+        '401':
+          $ref: '#/components/responses/WechatError401'
+        '403':
+          $ref: '#/components/responses/WechatTokenDenied'
+        '429':
+          $ref: '#/components/responses/WechatError429'
+        '503':
+          $ref: '#/components/responses/WechatError503'
+  /internal/iam/tenants/{tenant_id}/wechat/recipients/resolve:
+    post:
+      operationId: resolveWechatRecipients
+      summary: 解析当前小程序收件人或核对登录时的绑定
+      description: |
+        仅内网 store-worker，按服务来源、WECHAT_RECIPIENT、客户端和产品授权。禁止查询串、用户 AT 和重定向。
+        带 consent_session_ref 时仅限一个任职，引用为规范 sid 文本的 SHA-256 小写十六进制。核对有效会话与绑定快照，不返回 openid。
+        省略引用时无需在线，AVAILABLE 必含 openid。每个请求 ID 恰好一行，按 ID 关联。UNAVAILABLE 不披露原因。保护或数据库异常整批 503，停订 403 PRODUCT_NOT_SUBSCRIBED。
+      security: [{Service: []}]
+      parameters:
+      - name: tenant_id
+        in: path
+        required: true
+        schema: {$ref: '#/components/schemas/CanonicalUuid'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/WechatRecipientsRequest'}
+      responses:
+        '200':
+          description: 成功，no-store，仅用于本次处理
+          headers:
+            Cache-Control: {required: true, schema: {type: string, const: no-store}}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/WechatRecipientsResponse'}
+        '400':
+          $ref: '#/components/responses/WechatError400'
+        '401':
+          $ref: '#/components/responses/WechatError401'
+        '403':
+          $ref: '#/components/responses/WechatError403'
+        '429':
+          $ref: '#/components/responses/WechatError429'
+        '503':
+          $ref: '#/components/responses/WechatError503'
   /internal/iam/tenants/{tenant_id}/memberships/verify:
     post:
       operationId: verifyMemberships
@@ -4465,6 +4531,78 @@ components:
           - ACTIVE
           - DISABLED
           - REMOVED
+    WechatRecipientsRequest:
+      type: object
+      additionalProperties: false
+      required: [client_id, membership_ids]
+      properties:
+        client_id: {$ref: '#/components/schemas/BusinessClientId'}
+        membership_ids:
+          type: array
+          minItems: 1
+          maxItems: 200
+          uniqueItems: true
+          items: {$ref: '#/components/schemas/MembershipId'}
+        consent_session_ref: {type: string, minLength: 64, maxLength: 64, pattern: '^[0-9a-f]{64}$'}
+      if: {required: [consent_session_ref]}
+      then:
+        properties:
+          membership_ids: {maxItems: 1}
+    WechatRecipientsResponse:
+      type: object
+      additionalProperties: false
+      required: [app_id, items]
+      properties:
+        app_id: {type: string, pattern: '\S'}
+        items:
+          type: array
+          minItems: 1
+          maxItems: 200
+          uniqueItems: true
+          items:
+            oneOf:
+            - type: object
+              additionalProperties: false
+              required: [membership_id, status]
+              properties:
+                membership_id: {$ref: '#/components/schemas/MembershipId'}
+                status: {const: UNAVAILABLE}
+            - type: object
+              additionalProperties: false
+              required: [membership_id, status, binding_id]
+              properties:
+                membership_id: {$ref: '#/components/schemas/MembershipId'}
+                status: {const: AVAILABLE}
+                binding_id: {$ref: '#/components/schemas/CanonicalUuid'}
+                openid: {type: string, pattern: '\S'}
+          if: {minItems: 2}
+          then:
+            items:
+              dependentRequired: {binding_id: [openid]}
+    WechatServiceError:
+      type: object
+      additionalProperties: false
+      required: [code, message, request_id]
+      properties:
+        code: {type: string}
+        message: {type: string, pattern: '\S'}
+        request_id: {$ref: '#/components/schemas/CanonicalUuid'}
+    WechatTokenRequest:
+      type: object
+      additionalProperties: false
+      required: [client_id]
+      properties:
+        client_id: {$ref: '#/components/schemas/BusinessClientId'}
+        rejected_version: {$ref: '#/components/schemas/CanonicalUuid'}
+    WechatTokenResponse:
+      type: object
+      additionalProperties: false
+      required: [app_id, access_token, expires_in, token_version]
+      properties:
+        app_id: {type: string, pattern: '\S'}
+        access_token: {type: string, pattern: '\S'}
+        expires_in: {$ref: '#/components/schemas/SafeVersion'}
+        token_version: {$ref: '#/components/schemas/CanonicalUuid'}
     CanonicalUuid:
       type: string
       format: uuid
@@ -5225,6 +5363,67 @@ components:
         format: uuid
         pattern: '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
   responses:
+    WechatError400:
+      description: INVALID_REQUEST
+      headers:
+        Cache-Control: {required: true, schema: {type: string, const: no-store}}
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/WechatServiceError'
+            properties:
+              code: {enum: [INVALID_REQUEST]}
+    WechatError401:
+      description: INVALID_CREDENTIALS
+      headers:
+        Cache-Control: {required: true, schema: {type: string, const: no-store}}
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/WechatServiceError'
+            properties:
+              code: {enum: [INVALID_CREDENTIALS]}
+    WechatTokenDenied:
+      description: ACCESS_DENIED
+      headers:
+        Cache-Control: {required: true, schema: {type: string, const: no-store}}
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/WechatServiceError'
+            properties:
+              code: {enum: [ACCESS_DENIED]}
+    WechatError403:
+      description: ACCESS_DENIED, PRODUCT_NOT_SUBSCRIBED
+      headers:
+        Cache-Control: {required: true, schema: {type: string, const: no-store}}
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/WechatServiceError'
+            properties:
+              code: {enum: [ACCESS_DENIED, PRODUCT_NOT_SUBSCRIBED]}
+    WechatError429:
+      description: RATE_LIMITED
+      headers:
+        Cache-Control: {required: true, schema: {type: string, const: no-store}}
+        Retry-After: {required: true, schema: {type: integer, minimum: 1, maximum: 9007199254740991}}
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/WechatServiceError'
+            properties:
+              code: {enum: [RATE_LIMITED]}
+    WechatError503:
+      description: AUTH_STATE_UNAVAILABLE
+      headers:
+        Cache-Control: {required: true, schema: {type: string, const: no-store}}
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/WechatServiceError'
+            properties:
+              code: {enum: [AUTH_STATE_UNAVAILABLE]}
     Error400:
       description: INVALID_REQUEST INVALID_REDIRECT_URI INVALID_PKCE INVALID_AUTH_STATE_REQUEST
       content:

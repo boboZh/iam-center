@@ -59,7 +59,7 @@ sequenceDiagram
 ```
 
 - **业务 Web。** Portal 默认短信或密码登录。精确回调、state、nonce、S256 PKCE、Basic 换码及 ID Token 验证不变。TenantAuthorizationFlow.Selection 内部保留关系 ID 和版本。SasAuthorizationStore.saveCode 锁后复选并比较，attributes 追加两字段。SasCodeProvider 兑换时核对同一关系及版本，旧码即使同租户的新关系有效也拒绝。管理登录仍仅允许相应专用账号、密码及既有改密约束，外部令牌形状不变。
-- **小程序。** WechatLoginService、WechatBindingService 继续按登记产品及 AppID 识别，未绑定走一次性 binding_ticket 与 phone_code。签发事务同写绑定、会话与偏好，失败不留下部分状态。不向产品传 openid。
+- **小程序。** WechatLoginService、WechatBindingService 继续按登记产品及 AppID 识别，未绑定走一次性 binding_ticket 与 phone_code。签发事务同写绑定、会话与偏好，失败不留下部分状态。登录、JWT 和目录不含 openid。仅授权的后台证书可通过 [C07b](../../../integration/docs/iam-store-rbac/02-identity-contract.md) 在发送时解析。WX-02 另存[会话绑定快照](02-database-design.md)，不扩展登录响应。
 - **选择。** 在已登记且启用的产品下，零个可用企业拒绝，一个自动进入，多个优先同产品上次使用且关系仍匹配的企业，否则按 joined_at、tenant_id 升序首项。旧偏好失效标 tenant_fallback。定向访问仅本次覆盖。RefreshTokenStore.rememberTenant 只在成功签发新业务登录或切换时写，刷新不改。主动切换从目标企业实时解析唯一有效关系，锁内重新比较来源与目标。绝对截止不延长，新旧 sid 在 IAM 可独立刷新退出。切换失败不改原会话与偏好。Store 另行重建该端上下文。
 - **签发和轮换。** RefreshTokenStore.NewSession、Owner、issueLocked 传并比对预选关系。SessionAuthority.load/require 以 sid 和三列关系联接同时查有效期、账号、企业、订阅及 guard。AccessTokenCustomizer、AccessTokenVerifier、BusinessTokens、SasCodeProvider 和 RefreshTokenRotationAuthenticationProvider 同步业务字段。刷新不重新选择成员，维持单一当前 RT、历史哈希、重放撤销整个 sid、空闲七天和绝对三十天约束。停订仍检测归属匹配的已消费 RT 重放。退出当前 sid 撤销该家族，全局退出按账号撤销全部设备与 SSO。产品管理员身份不写入令牌。
 - **管理端的隐式依赖。** AdminAccess、admin/bff/BffSessions 从已校验的 sid 取得租户专用管理员关系，再检查管理态、会话、成员版本及新 guard 键。平台管理无关系。AccountAccessService、MemberService.requireAnotherAdmin、TenantAuthorizationFlow.requireAvailable、SasAuthorizationStore.keys 的 SQL 拼接与 Java 键构造同步修改。个人账号上旧 iam_role 不得获得管理资格。

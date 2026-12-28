@@ -29,6 +29,10 @@ final class MemberServiceIdentity {
     record Registration(String serviceId, String productCode, String certificateSha256, List<String> sources) {}
 
     record Caller(String serviceId, String productCode, List<IpAddressMatcher> sources) {
+        void requireWechatWorker() {
+            if (!"store-worker".equals(serviceId)) throw new BusinessException(ErrorCode.ACCESS_DENIED);
+        }
+
         void checkSource(HttpServletRequest request) {
             if (sources.stream().noneMatch(source -> source.matches(request))) {
                 throw new BusinessException(ErrorCode.ACCESS_DENIED);

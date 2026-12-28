@@ -74,7 +74,7 @@ docker compose down
 | `IAM_BOOTSTRAP_ADMIN_PASSWORD` | 首次引导密码，16～32 位，必须包含英文大写、小写、数字及指定符号（见下方账号密码规则）。引导成功后从启动配置移除，首次使用前在数据库换密 |
 | `IAM_ADMIN_BFF_CLIENT_SECRET` | 管理端 BFF 持续使用的密钥 |
 | `IAM_JWK_KEK` | 签名私钥加密密钥，须安全备份，丢失后无法恢复私钥 |
-| `IAM_WECHAT_KEK` | 微信 AppSecret 专用主密钥（版本 1），所有实例一致，须独立安全备份 |
+| `IAM_WECHAT_KEK` | 微信登记与共享凭据加密主密钥（版本 1），所有实例一致，须独立安全备份 |
 | `IAM_ISSUER` | 本地认证网关为 `https://auth.iam.test:8443`。旧版根目录 `.env` 需补充此项并重启后端，否则管理端会话和 OIDC 发现接口会返回 503 |
 | `IAM_ADMIN_BFF_REDIRECT_URI` | 单个 HTTPS 回调地址，可省略端口，显式端口范围为 1～65535。本地为 `https://admin.iam.test:8443/bff/admin/callback` |
 
@@ -228,11 +228,33 @@ V8 完成后，运行时从 `iam_client_metadata` 读取 AppID、AppSecret 密�
 
 `POST /api/auth/wechat/login` 仅接收 `client_id`、`code`。先查登录来源 IP 额度，无效微信登录码计入 IP 失败次数。找到绑定后再检查账号与 IP 额度。未绑定返回 409 和 300 秒一次性 `binding_ticket`，不能用作会话。已绑定的个人账号按业务 Web 规则自动进入租户。签发事务重查绑定、注册和租户授权，保存会话和最近租户。无可用租户返回 403。
 
-小程序绑定使用 `WechatPhoneVerifyProvider`（`WECHAT_PHONE_CODE`）。`POST /api/auth/wechat/bind` 只接收 `binding_ticket` 和 `phone_code`。绑定服务原子消费凭证、复核客户端映射后，解密 AppSecret，构造 `MiniApp` 并传入 `verify(app, phoneCode)`。每次核验普通模式获取微信稳定版令牌，再提交一次手机号授权码。只接受水印 AppID 一致、区号为 86 的号码，返回标准化的 11 位手机号。调用方仅用该结果匹配已有个人账号。
+小程序绑定使用 `WechatPhoneVerifyProvider`（`WECHAT_PHONE_CODE`）。`POST /api/auth/wechat/bind` 只接收 `binding_ticket` 和 `phone_code`。绑定服务原子消费凭证并复核客户端映射，传入服务端构造的 `PhoneContext`。校验手机号授权码后从共享服务取微信凭据，按需解密 AppSecret。每个授权码只提交一次。只接受水印 AppID 一致、区号为 86 的号码，返回标准化的 11 位手机号。调用方仅用该结果匹配已有个人账号。
 
 未匹配到个人账号返回 403 并提示联系租户管理员。超级管理员禁止通过应用新增绑定，返回 403 FORBIDDEN_ADMIN_SCOPE。同一 AppID 下账号或 openid 已有绑定时返回 409。签发前再次核对注册、账号与租户，身份记录、会话及最近租户一起提交，失败需重新登录获取凭证。绑定按 AppID 和 openid 组合的带密钥摘要限流，默认每 600 秒 5 次，支持 `iam.wechat.bind-window-seconds` 和 `iam.wechat.bind-requests`。同一窗口时长内 3 次冲突或 5 分钟内 3 次 429 触发告警，同一规则和主体 10 分钟内合并。
 
 不得记录密钥、令牌、授权码、原始手机号或包含令牌的请求 URL。
+
+#### 共享微信调用凭据（WX-01）
+
+`WechatAccessTokens` 供手机号核验和 IAM 内部后台调用复用。WX-01 不开放服务路由。每次使用前复核登记映射、产品状态和凭证指纹。替换密钥或 AppID 后旧映射立即不可用，旧密文按 TTL 清除。Redis 键 `iam:wechat:token:{摘要}` 按客户端、产品、登记密文指纹和 AppID 隔离。条目使用 WechatSecrets 加密并绑定独立用途和缓存键。主密钥轮换须在所有副本配置新版本，再切换写入版本，保留旧密钥直至旧登记已替换、旧缓存过期。禁止向业务方授予该前缀权限。
+
+仅在事务外以普通模式 POST stable_token。以发起时间计算到期，返回剩余整秒。按需提前刷新，提前量取剩余寿命的 10% 和随机 120 至 180 秒的较小值，至少 1 秒。租约按最长读取、连接、两次缓存超时和 1 秒余量合计，默认 8 秒。原值比较合并并发刷新，只有持有者能写回及释放租约。明确拒绝当前版本时先失效，按登记限制 5 秒内至多一次拒绝重取。版本已变化时复用仍可用的当前值。
+
+手机号接口明确拒绝调用凭据时，只清除本次使用的版本。当前首绑仍返回 503，不重发手机号授权码。下次请求按现有租约和冷却规则合并取证。授权码错误、传输失败和迟到的旧版本拒绝均不清除新凭据。缓存拒绝反馈失败计入 `reject_error`。
+
+以下是每个 IAM 实例的 Spring 配置默认值，生产容量另行联验。
+
+| `iam.wechat.token` 下的属性 | 默认值 | 说明 |
+| --- | --- | --- |
+| `phone-concurrency` / `background-concurrency` | 8 / 2 | 取证入口独立并发上限，满额立即失败。两个 HTTP 客户端分别使用独立连接池 |
+| `connect-timeout` | 1s | 取证连接超时 |
+| `phone-timeout` / `background-timeout` | 5s / 2s | 两类取证的 HTTP 读取超时 |
+| `cache-timeout` / `wait-timeout` | 500ms / 2s | 单次凭据缓存命令等待时间及合并刷新轮询预算 |
+| `fallback-per-second` | 2 | 缓存读取或抢租约故障时，仅手机号核验允许每秒限额内普通直取，仍占用手机号额度 |
+
+写回失败时手机号核验可使用本次新取的凭据，禁止再次取证。后台遇缓存故障返回 AUTH_STATE_UNAVAILABLE。此降级不绕过绑定票据、限流或身份状态检查，Redis 整体中断仍可能使绑定提前失败。原登录和手机号交换 HTTP 连接及读取超时保持 3 秒和 5 秒。
+
+监控 `iam.wechat.token.events` 的 `usage` 与 `event`（命中、取证、故障、直取、过载等固定分类），`iam.wechat.token.duration` 按用途统计上游耗时。核对 fetch、fallback、cache_error、publish_error、busy 和 wait_timeout 增量。禁止将客户端、令牌、手机号、密钥、响应体和 URL 作为指标标签或追踪字段，关闭出站报文和 Redis 命令参数采集。
 
 ## 短信验证码（企业邀请专项阶段 3）
 
@@ -547,3 +569,12 @@ SELECT count(*) FROM (
     GROUP BY account_id,tenant_id HAVING count(*)>1
 ) duplicate_current;
 ```
+
+## 微信内网服务与 V16 升级（WX-02）
+
+部署先应用 `V16__wechat_binding_snapshot.sql`。在维护窗口确认 DDL 锁等待，开放写入前检查 `iam_refresh_session.wechat_binding_id` 为可空 UUID，约束 `refresh_wechat_binding_scope` 已验证，旧会话均为空。新小程序首绑和登录保存本次身份行 ID。切企保留来源值，刷新不改，旧会话可继续登录态业务。解绑不抹除原快照，历史空值只能通过新的真实微信登录取得快照。归档不保留绑定。回退先停后台调用、撤销授权，保留新列及已有数据，旧服务按旧列集写入。重新启用时不回填历史绑定。
+
+- 按[内网模板](../deploy/clients/store-copilot/internal.yml.example)分别登记 store-api 与 store-worker，使用不同叶证书、私钥和独立来源清单。C07 仅识别 store-worker。按 `iam.internal.wechat.store-worker.token` 和 `iam.internal.wechat.store-worker.recipient` 分配 `clients`、`per-minute`、`concurrency` 及 `timeout`。两个客户端列表均缺省为空（403）。已有授权但没有每分钟容量时该操作 503。两项中任一独立撤权时删除该配置块并在所有内网实例滚动更新。证书轮换按同一服务、同一产品追加登记，确认新证书后移除旧指纹。认证回源、verify 和目录额度独立。
+- 按服务及操作共享 60 秒 Redis 计数，超额 429 携带 Retry-After。工作线程按实例、操作独立，无排队，每项默认 2 个，默认等待 2500ms（有效范围 1ms–60s），从解析后提交工作起算。饱和或超时返回 503。取消后驱动若仍在执行则继续占用原名额。连接、读写、Redis、微信和端到端超时需另行配置。给认证和审计预留 Tomcat 与 Hikari 余量。生产证书和预算在 WX-05 验证。
+- `iam.wechat.internal.duration` 按操作和结果记录耗时，`iam.wechat.internal.active` 观察两组工作线程。审计以 request_id 关联服务、操作、产品和结果。关闭请求正文、出站 URL、SQL 绑定参数及响应的采集。仅按[交接说明](../docs/store-copilot-integration.md#工单-26-微信后台服务)处理敏感值。微信上游配置沿用 WX-01。
+- 隔离环境使用 `mvn -f server/pom.xml -Pintegration -Dtest=WechatServiceAccessTest,LogRedactorTest -Dit.test=InternalWechatIT verify`。IW4 用本地微信替身，预热 5 次后对照各 100 次首绑，混合组并发两路各 200 次内网请求。输出 P95/P99 毫秒、最大忙线程数、连接使用与等待采样。仅为回归数据。

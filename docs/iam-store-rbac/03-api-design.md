@@ -1,6 +1,6 @@
 # IAM 接口设计稿
 
-全部为 M0 目标。管理端新增和变更由本文件定义。两个项目共同消费的参数、样例、重试与错误码只以 [C01 至 C06](../../../integration/docs/iam-store-rbac/02-identity-contract.md) 为准。现有 [OpenAPI](../openapi-v1.yaml) 暂不改动。
+A1、A2 为 M0 目标，A3 为工单 26 增量。管理端新增和变更由本文件定义。两个项目共同消费的参数、样例、重试与错误码只以 [C01 至 C07](../../../integration/docs/iam-store-rbac/02-identity-contract.md) 为准。现有 [OpenAPI](../openapi-v1.yaml) 暂不改动。
 
 ## A1. 租户管理入口
 
@@ -57,3 +57,11 @@
 | C06 | common/ErrorCode、OpenAPI 路径及响应枚举、InternalMemberSecurity、MemberServiceIdentity、MemberReadAccess、SecurityAudit 对齐。认证沿用内网 mTLS 和直连来源，不能以用户名、请求体产品码或公网 BFF 代替。跨项目超时与重试采用 C06 |
 
 **核验实现。** 严格解析 membership_ids，采用现有流式校验方式在第 201 项即拒绝。用 unnest 的请求 ID 集左联限定租户、个人类型的关系子查询，再按产品左联授权。关联条件写在子查询或 ON 中，避免 WHERE 消除未知行。守卫按账号键与该关系键查验，任一受保护则整批 503。已知行独立判断账号、成员及有效管理员，未授予时版本为 1，撤销行参与版本读取。UNKNOWN 不能含人员字段。按请求 ID 覆盖率验证结果，不按下标拼接。读主库，禁止跨请求复用。服务操作审计只记服务、产品、租户、动作和结果。
+
+## A3. 微信后台服务增量（WX-02）
+
+报文、可用性和失败语义由 [C07](../../../integration/docs/iam-store-rbac/02-identity-contract.md) 统一定义。待实现，禁止在普通成员查询、登录令牌、管理 BFF 或公网代理添加收件信息。
+
+- 在 MemberServiceIdentity 现有证书、产品和来源检查后，按 service_id、操作、已登记小程序 client_id 精确授权，默认拒绝两项新增能力。store-api 和 store-worker 分别登记，相同产品不能推导出相同权限。按指纹轮换时权限和限额随服务。
+- InternalMemberSecurity 显式匹配两条新路径，取证路径无 tenant 变量，不能套用强制解析 tenant 的成员分支。安全上下文保留服务和产品供控制器校验。凭证与收件各有独立容量、超时、服务审计及 no-store，禁止默认回落到成员搜索或认证回源。
+- 取证复用 WechatRegistrations 和 WX-01，不暴露配置密文或原始异常。收件复用 MemberReadAccess.readEligibility 及账号与关系保护检查，在同一只读快照完成限定关系与绑定查询。会话核对模式只返回绑定标识，投递模式才允许返回 openid。无需调用公开登录接口或循环发起 verify。

@@ -5,7 +5,13 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
+import java.util.UUID;
+
+import com.fasterxml.jackson.core.JsonParser;
+import com.fasterxml.jackson.core.JsonToken;
 
 import jakarta.servlet.http.HttpServletResponse;
 import org.springframework.http.MediaType;
@@ -40,5 +46,32 @@ public final class InternalJson {
             reader.reset();
         }
         return reader;
+    }
+
+    public static UUID parseId(String raw) {
+        if (raw == null || raw.length() != 36) {
+            return null;
+        }
+        try {
+            UUID id = UUID.fromString(raw);
+            return id.toString().equals(raw) ? id : null;
+        } catch (IllegalArgumentException invalid) {
+            return null;
+        }
+    }
+
+    /** 当前令牌为 START_ARRAY。第 201 个标识到达时停止读取。 */
+    public static Set<UUID> readIds(JsonParser input) throws IOException {
+        if (input.currentToken() != JsonToken.START_ARRAY) throw new BusinessException(ErrorCode.INVALID_REQUEST);
+        Set<UUID> ids = new HashSet<>();
+        while (input.nextToken() != JsonToken.END_ARRAY) {
+            if (input.currentToken() != JsonToken.VALUE_STRING || ids.size() >= 200) {
+                throw new BusinessException(ErrorCode.INVALID_REQUEST);
+            }
+            UUID id = parseId(input.getText());
+            if (id == null || !ids.add(id)) throw new BusinessException(ErrorCode.INVALID_REQUEST);
+        }
+        if (ids.isEmpty()) throw new BusinessException(ErrorCode.INVALID_REQUEST);
+        return ids;
     }
 }

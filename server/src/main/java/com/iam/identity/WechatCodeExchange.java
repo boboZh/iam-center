@@ -23,7 +23,7 @@ public final class WechatCodeExchange {
     private final RestClient client;
 
     public WechatCodeExchange() {
-        this(WechatPhoneVerifyProvider.wechatClient());
+        this(WechatHttp.client());
     }
 
     WechatCodeExchange(RestClient client) {

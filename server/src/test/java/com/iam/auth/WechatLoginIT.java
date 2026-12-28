@@ -19,6 +19,9 @@ import com.iam.identity.MockWechatServer;
 import com.iam.identity.WechatCodeExchange;
 import com.iam.identity.WechatPhoneVerifyProvider;
 import com.iam.identity.WechatPhoneVerifyProvider.MiniApp;
+import com.iam.identity.WechatStableTokenClient.Usage;
+import com.iam.identity.WechatPhoneVerifyProvider.PhoneContext;
+import com.iam.identity.WechatStableTokenClient;
 import com.iam.support.PlatformSessions;
 import com.iam.token.AccessTokenVerifier;
 import org.junit.jupiter.api.BeforeEach;
@@ -42,7 +45,10 @@ import static org.mockito.Mockito.*;
 class WechatLoginIT extends WebAuthFixture {
     @MockitoBean WechatCodeExchange exchange;
     @MockitoBean WechatPhoneVerifyProvider phones;
+    @MockitoBean WechatStableTokenClient stableTokens;
     @Autowired ClientService clients;
+    @Autowired WechatRegistrations registrations;
+    @Autowired WechatAccessTokens shared;
     @Autowired AccessTokenVerifier verifier;
     @Autowired AccountService accounts;
     @Autowired PlatformTransactionManager manager;
@@ -50,6 +56,10 @@ class WechatLoginIT extends WebAuthFixture {
     final String openid = "openid-" + UUID.randomUUID();
     final MiniApp app = new MiniApp(appId, "mock-secret");
     String clientId;
+
+    private static PhoneContext forApp(MiniApp expected) {
+        return argThat(context -> context != null && expected.appId().equals(context.appId()));
+    }
 
     @BeforeEach
     void mini() {
@@ -60,7 +70,7 @@ class WechatLoginIT extends WebAuthFixture {
         jdbc.update("UPDATE iam_client_metadata SET product_id=? WHERE registered_client_id=?", product, web.getId());
         clientId = registerMini("填报", product, app);
         when(exchange.openid(app, "login-code")).thenReturn(openid);
-        when(phones.verify(app, "phone-code")).thenReturn(phone);
+        when(phones.verify(forApp(app), eq("phone-code"))).thenReturn(phone);
     }
 
     private String registerMini(String name, UUID productId, MiniApp mini) {
@@ -247,7 +257,7 @@ class WechatLoginIT extends WebAuthFixture {
         assertThat(response.headers().firstValue("Cache-Control")).contains("no-store");
         error(bind(ticket), 401, "INVALID_CREDENTIALS");
         assertThat(loginMini().statusCode()).isEqualTo(200);
-        verify(phones, times(1)).verify(app, "phone-code");
+        verify(phones, times(1)).verify(forApp(app), eq("phone-code"));
         assertThat(bindings()).isOne();
         assertThat(jdbc.queryForObject("""
                 SELECT count(*) FROM iam_external_identity WHERE account_id=? AND provider='WECHAT_MINI'
@@ -277,7 +287,7 @@ class WechatLoginIT extends WebAuthFixture {
         var posLogin = Map.of("client_id", posId, "code", "pos-login-code");
         // 即使两个 AppID 下的 openid 字符串相同，也不能复用另一小程序的绑定。
         when(exchange.openid(posApp, "pos-login-code")).thenReturn(openid);
-        when(phones.verify(posApp, "first-phone-code")).thenReturn(phone);
+        when(phones.verify(forApp(posApp), eq("first-phone-code"))).thenReturn(phone);
         var firstTicket = ticketFrom(send("wechat/login", posLogin));
         error(send("wechat/bind", Map.of("binding_ticket", firstTicket, "phone_code", "first-phone-code")),
                 403, "NO_AVAILABLE_TENANT");
@@ -286,7 +296,7 @@ class WechatLoginIT extends WebAuthFixture {
         jdbc.update("""
                 INSERT INTO iam_tenant_subscription(tenant_id,product_id,starts_at) VALUES (?,?,?)
                 """, posTenant, pos, Timestamp.from(clock.instant().minusSeconds(30)));
-        when(phones.verify(posApp, "pos-phone-code")).thenReturn(phone);
+        when(phones.verify(forApp(posApp), eq("pos-phone-code"))).thenReturn(phone);
         var secondTicket = ticketFrom(send("wechat/login", posLogin));
         var bound = send("wechat/bind", Map.of("binding_ticket", secondTicket, "phone_code", "pos-phone-code"));
         assertThat(bound.statusCode()).as(bound.body()).isEqualTo(200);
@@ -310,8 +320,8 @@ class WechatLoginIT extends WebAuthFixture {
         accounts.unbind(PlatformSessions.bootstrap(jdbc), account, identity);
         error(send("wechat/login", posLogin), 409, "UNBOUND_EXTERNAL_IDENTITY");
         assertThat(loginMini().statusCode()).isEqualTo(200);
-        verify(phones).verify(app, "phone-code");
-        verify(phones).verify(posApp, "pos-phone-code");
+        verify(phones).verify(forApp(app), eq("phone-code"));
+        verify(phones).verify(forApp(posApp), eq("pos-phone-code"));
     }
 
     @Test
@@ -328,7 +338,7 @@ class WechatLoginIT extends WebAuthFixture {
         String trainingId = registerMini("培训", training, trainingApp);
         var login = Map.of("client_id", trainingId, "code", "training-login-code");
         when(exchange.openid(trainingApp, "training-login-code")).thenReturn("training-openid");
-        when(phones.verify(trainingApp, "training-phone-code")).thenReturn(phone);
+        when(phones.verify(forApp(trainingApp), eq("training-phone-code"))).thenReturn(phone);
         var ticket = ticketFrom(send("wechat/login", login));
         var result = send("wechat/bind", Map.of("binding_ticket", ticket, "phone_code", "training-phone-code"));
         assertThat(result.statusCode()).as(result.body()).isEqualTo(200);
@@ -354,7 +364,7 @@ class WechatLoginIT extends WebAuthFixture {
     @Test
     void phoneMustBelongToExistingPersonalAccountAndTicketStaysConsumed() throws Exception {
         var before = jdbc.queryForObject("SELECT count(*) FROM iam_account", Integer.class);
-        when(phones.verify(app, "phone-code")).thenReturn("13999999999");
+        when(phones.verify(forApp(app), eq("phone-code"))).thenReturn("13999999999");
         var ticket = ticket();
         var response = bind(ticket);
         error(response, 403, "ACCESS_DENIED");
@@ -412,7 +422,7 @@ class WechatLoginIT extends WebAuthFixture {
     @Test
     void registrationChangeDuringPhoneCheckFailsInsideIssuance() throws Exception {
         tenant("MEMBER", 0);
-        when(phones.verify(app, "phone-code")).thenAnswer(invocation -> {
+        when(phones.verify(forApp(app), eq("phone-code"))).thenAnswer(invocation -> {
             jdbc.update("UPDATE iam_client_metadata SET wechat_app_secret_key_version=2 WHERE wechat_app_id=?", appId);
             return phone;
         });
@@ -456,7 +466,7 @@ class WechatLoginIT extends WebAuthFixture {
             assertThat(jdbc.queryForList("SELECT summary FROM iam_audit_log WHERE request_id=? AND action='WECHAT_BIND'",
                     String.class, id)).containsExactly(i <= 5 ? "IDENTITY_CONFLICT" : "RATE_LIMITED");
         }
-        verify(phones, times(5)).verify(app, "phone-code");
+        verify(phones, times(5)).verify(forApp(app), eq("phone-code"));
         assertThat(logs.getAll()).containsOnlyOnce("action=WECHAT_BIND rule=IDENTITY_CONFLICT")
                 .containsOnlyOnce("action=WECHAT_BIND rule=REPEATED_429").doesNotContain(appId, openid, phone);
         assertThat(redis.keys("iam:limit:*").toString() + redis.keys("iam:alert:*")).doesNotContain(appId, openid);
@@ -538,6 +548,46 @@ class WechatLoginIT extends WebAuthFixture {
 
     HttpResponse<String> refreshMini(String raw) throws Exception {
         return send("refresh", Map.of("client_id", clientId, "refresh_token", raw));
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void rebindCannotChangeSnapshotOnRefreshOrSwitch(boolean legacy) throws Exception {
+        tenant("MEMBER", 0);
+        var target = tenant("MEMBER", 1);
+        var original = json.readTree(bind(ticket()).body());
+        var sid = verifier.verify(original.get("access_token").asText(), "FORM").sid();
+        var first = bindingId();
+        assertThat(snapshot(sid)).isEqualTo(first);
+        if (legacy) jdbc.update("UPDATE iam_refresh_session SET wechat_binding_id=NULL WHERE session_id=?", sid);
+
+        accounts.unbind(PlatformSessions.bootstrap(jdbc), account, first);
+        var replacement = bind(ticket());
+        assertThat(replacement.statusCode()).isEqualTo(200);
+        var second = bindingId();
+        assertThat(second).isNotEqualTo(first);
+        var again = json.readTree(loginMini().body());
+        assertThat(snapshot(verifier.verify(again.get("access_token").asText(), "FORM").sid())).isEqualTo(second);
+
+        var rotated = refreshMini(original.get("refresh_token").asText());
+        assertThat(rotated.statusCode()).isEqualTo(200);
+        var switched = switchTenant(json.readTree(rotated.body()).get("access_token").asText(), target);
+        assertThat(switched.statusCode()).isEqualTo(200);
+        UUID expected = legacy ? null : first;
+        assertThat(snapshot(sid)).isEqualTo(expected);
+        var next = verifier.verify(json.readTree(switched.body()).get("access_token").asText(), "FORM");
+        assertThat(next.sid()).isNotEqualTo(sid);
+        assertThat(snapshot(next.sid())).isEqualTo(expected);
+        assertThat(switched.body() + rotated.body() + replacement.body()).doesNotContain("binding_id", "openid");
+    }
+
+    private UUID bindingId() {
+        return jdbc.queryForObject("SELECT id FROM iam_external_identity WHERE account_id=? AND app_id=?",
+                UUID.class, account, appId);
+    }
+
+    private UUID snapshot(UUID sid) {
+        return jdbc.queryForObject("SELECT wechat_binding_id FROM iam_refresh_session WHERE session_id=?", UUID.class, sid);
     }
 
     @Test
@@ -711,6 +761,70 @@ class WechatLoginIT extends WebAuthFixture {
         }
     }
 
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void firstBindPhoneExchangeAndBackgroundShareOrdinaryFetch(boolean broken, CapturedOutput logs) throws Exception {
+        tenant("MEMBER", 0);
+        var mapping = registrations.requireActiveProduct(clientId).mapping();
+        var ticket = ticket();
+        String key = WechatTokenCache.key(mapping);
+        if (broken) redis.opsForValue().set(key, "damaged", Duration.ofSeconds(60));
+        var upstream = new MockWechatServer();
+        upstream.phone(appId, phone);
+        if (broken) upstream.token(appId);
+        upstream.number(appId, phone, "another-phone-code");
+        when(stableTokens.fetch(eq(app), any())).thenAnswer(call ->
+                upstream.tokens.fetch(call.getArgument(0), call.getArgument(1)));
+        doAnswer(call -> upstream.phones.verify(call.getArgument(0), call.getArgument(1)))
+                .when(phones).verify(any(), anyString());
+
+        try (var executor = Executors.newVirtualThreadPerTaskExecutor()) {
+            var binding = executor.submit(() -> bind(ticket));
+            if (broken) {
+                assertThatThrownBy(() -> shared.forBackground(mapping, null))
+                        .hasMessage("AUTH_STATE_UNAVAILABLE");
+            } else {
+                assertThat(shared.forBackground(mapping, null).accessToken()).isEqualTo("mock-token");
+            }
+            var result = binding.get(10, TimeUnit.SECONDS);
+            assertThat(result.statusCode()).isEqualTo(200);
+            assertThat(result.body()).doesNotContain("mock-token", "token_version", "openid");
+        }
+        var context = new PhoneContext(appId, () -> shared.forPhone(mapping));
+        assertThat(upstream.phones.verify(context, "another-phone-code")).isEqualTo(phone);
+        verify(stableTokens, times(broken ? 2 : 1)).fetch(eq(app), any());
+        assertThat(bindings()).isOne();
+        error(bind(ticket), 401, "INVALID_CREDENTIALS");
+        upstream.verify();
+        assertThat(logs.getAll()).doesNotContain("mock-token", "mock-secret", "another-phone-code", phone, openid);
+    }
+
+    @Test
+    void rejectedPhoneTokenRecoversOnNewTicketWithoutBackgroundOrCodeReplay() throws Exception {
+        tenant("MEMBER", 0);
+        var upstream = new MockWechatServer();
+        upstream.token(appId);
+        upstream.rejectPhoneToken(42001);
+        upstream.token(appId);
+        upstream.number(appId, phone, "new-phone-code");
+        when(stableTokens.fetch(app, Usage.PHONE)).thenAnswer(call -> upstream.tokens.fetch(app, Usage.PHONE));
+        doAnswer(call -> upstream.phones.verify(call.getArgument(0), call.getArgument(1)))
+                .when(phones).verify(any(), anyString());
+
+        String original = ticket();
+        error(bind(original), 503, "AUTH_STATE_UNAVAILABLE");
+        error(bind(original), 401, "INVALID_CREDENTIALS");
+        assertThat(bindings()).isZero();
+        noSession();
+        verify(stableTokens, times(1)).fetch(app, Usage.PHONE);
+
+        var next = send("wechat/bind", Map.of("binding_ticket", ticket(), "phone_code", "new-phone-code"));
+        assertThat(next.statusCode()).isEqualTo(200);
+        verify(stableTokens, times(2)).fetch(app, Usage.PHONE);
+        assertThat(bindings()).isOne();
+        upstream.verify();
+    }
+
     @Test
     void fullHttpFlowWithoutUnionidAndMembershipRestoration(CapturedOutput logs) throws Exception {
         var first = tenant("MEMBER", 0);
@@ -721,6 +835,7 @@ class WechatLoginIT extends WebAuthFixture {
         upstream.login(appId, "another-code", openid);
         doAnswer(call -> upstream.exchange.openid(call.getArgument(0), call.getArgument(1)))
                 .when(exchange).openid(any(), anyString());
+        when(stableTokens.fetch(app, Usage.PHONE)).thenAnswer(call -> upstream.tokens.fetch(call.getArgument(0), Usage.PHONE));
         doAnswer(call -> upstream.phones.verify(call.getArgument(0), call.getArgument(1)))
                 .when(phones).verify(any(), anyString());
 
@@ -754,10 +869,10 @@ class WechatLoginIT extends WebAuthFixture {
         error(bind(expired), 401, "INVALID_CREDENTIALS");
         verifyNoInteractions(phones);
         String fresh = ticket();
-        when(phones.verify(app, "phone-code")).thenThrow(new BusinessException(ErrorCode.AUTH_STATE_UNAVAILABLE));
+        when(phones.verify(forApp(app), eq("phone-code"))).thenThrow(new BusinessException(ErrorCode.AUTH_STATE_UNAVAILABLE));
         error(bind(fresh), 503, "AUTH_STATE_UNAVAILABLE");
         error(bind(fresh), 401, "INVALID_CREDENTIALS");
-        verify(phones, times(1)).verify(app, "phone-code");
+        verify(phones, times(1)).verify(forApp(app), eq("phone-code"));
         assertThat(bindings()).isZero();
         noSession();
     }

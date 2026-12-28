@@ -1,5 +1,61 @@
 # 开发进度
 
+## 2026-12-28 14:21（北京时间） · WX-01 审查修复，微信首绑凭据失效恢复
+
+- **变更**　WechatPhoneVerifyProvider 在微信明确拒绝调用凭据时反馈本次版本。WechatAccessTokens 和 WechatTokenCache 核对版本与原密文后清除旧值，下一次请求沿用共享租约与五秒冷却。当前首绑仍返回 503，票据不可复用，不重发手机号授权码。同步 server/README.md，未改接口、迁移或登录策略。
+- **验证**　基线单测初次受沙箱监听限制，4 项报错。允许本地测试替身后，基线全量 222 单测、769 集成通过。隔离副本新增 WechatLoginIT 回归，修前第二次首绑沿用已拒凭据，未按预期重新取证，测试失败。修复后 `mvn -f server/pom.xml -Pintegration -Dtest=WechatPhoneVerifyProviderTest -Dit.test=WechatLoginIT,WechatAccessTokensIT,InternalWechatIT -DforkCount=2 verify` 通过 31 单测、60 集成，零跳过。覆盖新票据恢复、迟到拒绝、并发合并、冷却和反馈故障。核对 120 个日志端口已释放，临时容器退出。完整放行结果见本轮审查记录。
+- **待验**　使用微信替身。WX-05 的真实证书、容量与真机收件仍需实际环境和审核模板，本轮未真发。
+
+## 2026-12-28 14:13（北京时间） · WX-02 第四阶段，提供方交接与 IW2–IW4 完成
+
+- **交付**　以 c208dfd 和现有 WX-01 工作树为基础。按兼容增量将 [OpenAPI](docs/openapi-v1.yaml) 升至 2.1.0，62 条路径、68 个操作。逐项对比原操作及组件完全一致。更新跨语言规范、业务流程、契约复核、[Store 交接手册](docs/store-copilot-integration.md#工单-26-微信后台服务)、server 和 deploy 说明。deploy/clients/store-copilot 分开示范 store-api、store-worker 的指纹、来源、核验及微信容量，check.py 与契约测试校验登记。LogRedactor 补会话引用、绑定与版本字段。见[正反样例](docs/tests/fixtures/wechat-c07.json)和[指纹清单](docs/tests/fixtures/wechat-c07.sha256)。OpenAPI SHA-256 为 `8fde1357ce6fd668a6d84abda4e27e895e30f605878cee567db2b3f6e01c8998`。
+- **IW2、IW3**　InternalWechatIT 追加同产品第二个已登记小程序、跨产品、停用、收件桶独立超限及空闲过期。网关临时 TLS 验证认证站和管理站对两条内网 POST 均 404，查询值未进日志。隔离目录用 `git archive HEAD server/src server/pom.xml` 提取旧服务，保留原 Java 代码，仅追加 V16 迁移，`mvn -f server/pom.xml -Pintegration -Dtest=RefreshTokenStoreTest -Dit.test=WechatLoginIT,SwitchTenantIT,RefreshTokenIT verify` 通过 1 单测、83 集成，覆盖旧版首绑、登录、刷新与切企。回切仅验证隔离环境，不代表生产回退演练。
+- **IW4 对照**　采用 C06 的 3 秒作为本地首绑 P99 上限，认证错误目标 0。首次采样误用 Tomcat 方法，1 项报错，未计为通过。改取当前版本线程池活跃数，`mvn -f server/pom.xml -Pintegration -Dtest=WechatServiceAccessTest,LogRedactorTest -Dit.test=InternalWechatIT#phoneBaselineAndMixedPeak verify` 9 单测、1 集成通过。微信传输用替身，本机 HTTPS 预热 5 次，各组 100 次首绑，混合组另有 200 次取证、200 次解析。P95/P99 单位 ms，手机号 5.36/7.60 → 8.01/15.04，首绑 36.21/45.21 → 91.10/114.16，取证 27.04/45.96，解析 30.25/65.26。忙线程和活跃数据库连接峰值均从 1 到 3，等待采样峰值 0，两组后台线程各最多 1，合计一次上游取证。两组首绑与 C07 均零失败、零 429。全量并行复跑混合组首绑 P99 90.11 ms，连接等待采样峰值 1，不能外推到真实环境。
+- **回归完成**　Java 21、Maven 3.9.9、PostgreSQL 16.16、Redis 7。通用单测通过后，`mvn -f server/pom.xml -Pintegration -DforkCount=2 verify` 222 单测、769 集成，零失败、零跳过，含 InternalWechatIT 9 项及 WechatLoginIT 37 项。专项与全量有重叠。冲突测试请求前缀 94fdc091。沿用离线 Python 3.11，`python3 -B -m openapi_spec_validator docs/openapi-v1.yaml`、`python3 -B -m unittest discover -s docs/tests` 58 项、`python3 -B deploy/clients/store-copilot/check.py deploy/clients/store-copilot/registration.example.json`、`shasum -a 256 -c docs/tests/fixtures/wechat-c07.sha256` 5/5、`python3 -B deploy/tests/gateway_test.py && sh deploy/tests/up_test.sh && sh deploy/tests/acl_test.sh`、git diff --check 通过。以上最终命令均退出 0。核对 34 个变更链接、日志与审计脱敏、指标标签及新增文件空白。测试容器、网关与临时服务均已关闭，日志提取的 152 个端口无监听。
+- **范围与待验**　无冻结契约偏差。不改 plan.md、Store、业务页面或真实环境。Store 消费契约只读核实仍为 2.0.0、15 条路径，WX-03 同步 C07 后再做 17 条路径的跨仓比对，未联签。WX-05 仍须用实际证书、环境容量、审核模板与真机验证同意、拒绝、收件及跳转。本轮无真实材料，未发送微信消息。
+
+## 2026-12-28 14:04（北京时间） · WX-02 第三阶段 B，C07b 收件人与意愿核对
+
+- InternalWechatController、WechatRecipients 复用 MemberReadAccess.readEligibility 的只读可重复读事务，按租户和个人任职关联当前绑定，意愿分支只匹配有效同客户端会话、四版本和快照 ID，投递分支不要求在线。InternalJson 提取内网规范 UUID 和有界数组读取，原成员控制器共用。同步 OpenAPI 片段、wechat-c07.json、test_wechat_c07.py。
+- `mvn -f server/pom.xml test` 222 项、`mvn -f server/pom.xml -Pintegration -Dtest=WechatServiceAccessTest,ArchitectureTest -Dit.test=InternalWechatIT,InternalMembersIT,WechatLoginIT -DforkCount=2 verify` 9 单测、66 集成通过。离线 OpenAPI 与 56 项契约通过。InternalWechatIT 用 mTLS、模拟微信和真实签发事务检查首绑、跨企业切换、重绑、迟到核对、撤销与离线投递。200 项成功，重复或 201 项 400；外企、非个人、禁用、旧任职、空快照不可用，保护和故障整批 503，停订 403。EXPLAIN ANALYZE 验证先限定候选再取摘要，未顺扫会话表。审计与日志未检出模拟凭据、会话引用或 openid。以上退出 0、零跳过，git diff --check 通过，6 个日志端口已释放。无契约偏差，交接和混合验证待第四阶段。
+
+## 2026-12-28 14:01（北京时间） · WX-02 第三阶段 A，C07a 内网取证
+
+- InternalWechatController 严格流式解析，复用 InternalMemberSecurity 规范 UUID、WechatRegistrations 和 WX-01 后台取证。按产品及具体小程序授权，不要求租户，返回剩余秒数和不透明版本。同步 OpenAPI 片段、wechat-c07.json 与 test_wechat_c07.py。已按方案通过微信官网现行路径核对普通取证、订阅申请与发送文档。
+- `mvn -f server/pom.xml test` 222 项、`mvn -f server/pom.xml -Pintegration -Dtest=WechatServiceAccessTest -Dit.test=InternalWechatIT,WechatAccessTokensIT,WechatRegistrationsIT -DforkCount=2 verify` 4 单测、16 集成通过，离线 OpenAPI 与 55 契约通过，均退出 0、零跳过。InternalWechatIT 的首次取证、同版拒绝、旧版迟到三次调用合计两次上游取证。错误产品、未授权、停用、重复键、强刷、额外字段被拒，异常与审计无测试凭据。git diff --check 通过，日志端口已释放。无偏差，统一版本与指纹待第四阶段。
+
+## 2026-12-28 13:59（北京时间） · WX-02 第二阶段，内网服务授权与独立容量
+
+- MemberServiceIdentity 与 InternalMemberSecurity 按叶证书和直连来源识别服务，两条内网路径仅放行获授权的 store-worker，保留操作、服务、产品和租户上下文，拒绝查询串和用户 AT。WechatServiceAccess 按操作分配客户端清单、服务级 Redis 限额、无队列线程池和等待超时，分操作记录耗时与结果，沿用服务审计。ClientIds 与 WechatRegistrations 共享标识校验。
+- `mvn -f server/pom.xml test` 221 项通过。补撤权测试后 `mvn -f server/pom.xml -Pintegration -Dtest=MemberServiceIdentityTest,WechatServiceAccessTest -Dit.test=InternalWechatIT,InternalMembersIT,AuthStateLookupIT -DforkCount=2 verify` 9 单测及 36 集成通过。MemberServiceIdentityTest、WechatServiceAccessTest、InternalWechatIT 覆盖错误来源、撤权、空清单、缺额度、超时与满载，三张临时客户端证书区分 API 和后台，两个后台指纹计数同为每操作 2 次，取证桶置满后两证均 429，解析桶未受影响。离线 Python 3.11 契约 54 项通过，命令退出 0，零跳过。git diff --check 通过，日志端口已释放。无契约偏差，本阶段仅验证入口与授权，成功业务响应留下一阶段。
+
+## 2026-12-28 13:57（北京时间） · WX-02 第一阶段，会话绑定快照
+
+- V16__wechat_binding_snapshot.sql 和 docs/iam-v1.sql 增加可空历史快照与小程序约束，无绑定外键。WechatIdentities、WechatLoginService、WechatBindingService 在签发事务复核原绑定行或取首绑新 ID。RefreshTokenStore 切企复制来源，刷新保留。登录、JWT 与归档字段不变。
+- Java 21、Maven 3.9.9。首次沙箱禁止短信替身监听，4 项 Socket 报错。授权重跑 `mvn -f server/pom.xml test` 217 项通过，`mvn -f server/pom.xml -Pintegration -Dtest=RefreshTokenStoreTest -Dit.test=MembershipMigrationIT,WechatBindingTicketsIT,WechatLoginIT,SwitchTenantIT,RefreshTokenIT,WebSasIT -DforkCount=2 verify` 1 单测、133 集成通过，均退出 0、零跳过。MembershipMigrationIT 比较 V16 基线，V15 旧写法升级前后两条 ACTIVE 小程序会话快照均空，Web 非空被拒绝。WechatLoginIT、WechatBindingTicketsIT 核首绑、登录、同微信重建、旧快照及空快照刷新切企、并发解绑、失败回滚。冲突请求前缀 10207f0a。git diff --check 和迁移段比较通过，12 个日志端口无监听。无契约偏差，C07 与执行计划留后续阶段。
+
+## 2026-12-28 13:49（北京时间） · WX-01 第三阶段，资源隔离、降级与 IW1 完成
+
+- **实现与核对**　WechatTokenSettings、WechatStableTokenClient、WechatAccessTokens、WechatTokenCache 分设认证与后台的并发额度和 HTTP 客户端，限制 Redis 等待及认证直取频率。补固定维度的计数和耗时指标，异常与敏感对象不输出凭据。旧版本拒绝遇临期但仍可用的新值也直接复用。server/README.md、deploy/README.md 和 deploy/tests/acl_test.sh 更新配置与权限核对。沿用 IAM 私有授权，两个产品读者均不可单读或批读缓存、租约及冷却键。
+- **IW1 实测**　WechatLoginIT、MockWechatServer 用模拟微信 HTTP 串联首绑、第二次手机号核验和后台取证。正常合计 1 次 stable_token、2 次手机号交换。损坏缓存时后台失败且取证 0 次，手机号普通直取 2 次、手机号交换 2 次，均只绑定 1 行，旧票据不可复用。WechatAccessTokensIT 验证降级第 3 次受限、缓存恢复、写回失败不重复取证、慢命令、错误密文归属、后台满载仍能核验手机号。脱敏告警请求前缀 435f8178、b30d7e16，日志未检出模拟凭据。
+- **回归完成**　`mvn -f server/pom.xml test` 217 项，沿用第二阶段定向命令 40 单测、46 集成。补跨登记密文及临期旧版本断言后跑 `mvn -f server/pom.xml -Pintegration -DforkCount=2 verify`，217 单测及 758 集成通过（含共享凭据 11 项、微信登录 35 项），零失败、零跳过。专项与全量有重叠。沿用 M2-S02 离线 Python 3.11，`python3 -B -m openapi_spec_validator docs/openapi-v1.yaml` 和 `python3 -B -m unittest discover -s docs/tests` 54 项通过，OpenAPI 指纹与 M2 审查记录一致。`sh deploy/tests/up_test.sh && sh deploy/tests/acl_test.sh`、`git diff --check` 和新增文件空白检查通过。以上均退出 0。测试服务、临时 Redis 和 Testcontainers 均退出，核对 127 个测试端口无监听，未动其他服务。
+- **范围**　WX-01 已完成，无冻结契约偏差。并发、超时和降级默认值见[服务配置](server/README.md#共享微信调用凭据wx-01)，仅为本地验证起点。凭据缓存故障降级不绕过票据、限流与授权检查。无页面、接口或业务 DDL 变更。WX-02 内网接口、混合峰值验证和 WX-05 真实证书、容量、微信真机收件均未执行，需对应后续任务及真实环境。
+
+## 2026-12-28 13:40（北京时间） · WX-01 第二阶段，共享凭据与并发控制
+
+- WechatAccessTokens、WechatTokenCache 复用 WechatRegistrations 的登记、指纹与产品复核。按登记和 AppID 隔离密文，使用随机版本、临期抖动、租约和原值比较，拒绝旧写。WechatBindingService 传入按需取证上下文，WechatPhoneVerifyProvider 校验授权码后再获取凭据。无新增 HTTP、SQL 或登录字段。
+- `mvn -f server/pom.xml test` 217 项，`mvn -f server/pom.xml -Pintegration -Dtest=WechatPhoneVerifyProviderTest,WechatCodeExchangeTest -Dit.test=WechatAccessTokensIT,WechatLoginIT,WechatRegistrationsIT -DforkCount=2 verify` 40 单测、40 集成，均退出 0、零跳过。WechatAccessTokensIT 用两个服务实例共享隔离 PostgreSQL 16、Redis 7，模拟上游并计数。两次手机号取证与一次后台冷启动合计 1 次，同版本并发拒绝再取 1 次，旧版本迟到再取 0 次。7200 秒扣除 1234 ms 剩 7198 秒，核对密文、TTL、临期、跨 AppID、密钥替换、产品停用、租约失效与事务外调用。WechatLoginIT 完整首绑用微信替身，冲突告警请求前缀 499bcd77。日志未见测试凭据。git diff --check、新文件空白检查通过，本轮容器和监听已退出。无契约偏差，故障降级与全量验证留第三阶段。
+
+## 2026-12-28 13:37（北京时间） · WX-01 第一阶段，普通取证
+
+- 从 WechatPhoneVerifyProvider 拆出 WechatStableTokenClient 和 WechatHttp，微信取证固定普通模式，按请求开始时间扣除网络耗时并校验剩余整秒。WechatCodeExchange 复用客户端构造，MockWechatServer 与手机号用例补有效期、异常与脱敏。无登录响应和数据结构变更。
+- 基于 c208dfd 工作树，Java 21.0.6、Maven 3.9.9。初次沙箱禁止写 Maven 元数据，授权重跑 `mvn -f server/pom.xml test` 通过 217 项。`mvn -f server/pom.xml -Pintegration -Dtest=WechatPhoneVerifyProviderTest,WechatCodeExchangeTest -Dit.test=WechatLoginIT verify` 通过 40 单测、33 集成，均退出 0、零跳过。核对首绑失败回滚、票据消费、跨 AppID 绑定与再登录。绑定冲突测试请求前缀 2c60160a。git diff --check 通过，临时容器及监听已退出。共享缓存与故障降级留后续阶段。
+
+## 2026-12-28 13:31（北京时间） · 工单 26 微信订阅消息设计与排期
+
+- **文档已完成**　更新 [Q14](docs/open-questions.md)、[技术与接口设计](docs/iam-store-rbac/03-api-design.md)、[WX-01、WX-02 任务](docs/iam-store-rbac/04-development-plan.md)和对应测试。IAM 共享小程序凭据，按服务身份、操作和客户端授权后台核对绑定与解析收件人，保持登录响应不变。详见[跨仓方案](../integration/docs/iam-store-rbac/08-wechat-subscription.md)。
+- **验证范围**　IAM OpenAPI 校验与 54 项现行契约测试通过，提供方文件指纹未变。已核对新增链接和任务依赖。仅变更文档，未实现新增接口、迁移或 Worker，未进行混合压测及真发。真实证书、三类模板审核和小程序真机收件按 [WX-05](../integration/docs/iam-store-rbac/05-integration-acceptance.md) 单列待验。
+
 ## 2026-12-27 21:35（北京时间） · IAM–Store RBAC M2 审查修复与回归
 
 - **契约与交接**　按 [Q15](docs/open-questions.md) 将 IAM OpenAPI 升至 2.0.0，保留文件名与 URL。同步接入规范、业务流程和交接说明。消费子集比对增加版本和操作引用的全部认证方案。新版 SHA-256 为 `7f115fa36f1f51a6afc6d3484f2217796eaafd8fac674dc5265b810ce2e4764c`。Store 在 M4 跟进，未联签。

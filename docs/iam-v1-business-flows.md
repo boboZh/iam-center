@@ -110,7 +110,7 @@
 1. 小程序调用 wx.login()，把 `{"client_id":"cli_8f392ab7e6414d56a703128bcf912530","code":"<临时代码>"}` 发给[微信登录](#wechatlogin)。IAM 确认客户端已登记为 WECHAT_MINI，按登记关系确定产品并确认其已启用，用登记的 AppID 和按需解密的 AppSecret 向微信换 openid。查 `iam_external_identity(provider='WECHAT_MINI',app_id,openid)`。命中则取 account_id 进入业务租户判定，跳过手机号授权。
 2. 未绑定返回 409 UNBOUND_EXTERNAL_IDENTITY、message、request_id、binding_ticket、expires_in=300。IAM 私有 Redis 保存 client_id、product_code、app_id、openid。建议使用随机票据的摘要作键，附配置指纹以识别引用变化，设置 300 秒 TTL。禁止业务 Redis 账号读取。
 3. 用户同意手机号授权后，[绑定](#wechatbind)只交 binding_ticket、phone_code。IAM 用 Redis 脚本检查期限并原子消费凭证。过期、重用、映射变化或失效均重新发起登录。IAM 调 getPhoneNumber，标准化返回号码，匹配已有 PERSONAL。找不到账号时返回 403 ACCESS_DENIED 并提示联系管理员。不同 AppID 分别核验同一手机号时，绑定同一账号，各自检查所属产品订阅。不得用客户端提交的明文手机号、openid、unionid 建号或合并账号。
-4. 签发前再次读取注册映射、账号与产品授权。建议外部调用放事务外，事务内复查并写入身份、会话和最近租户，一起提交。身份表主键 id UUID，保存 account_id、provider、app_id、openid、created_at、updated_at，unionid 可空且不参与关联。唯一键 `(provider,app_id,openid)` 防同微信绑多人，`(provider,app_id,account_id)` 防同人绑多个同应用身份，并发冲突返回 409 IDENTITY_CONFLICT。成功返回 BusinessTokens。
+4. 签发前再次读取注册映射、账号与产品授权。微信调用在事务外。签发事务复核已绑定行或取首绑插入的 id，以 wechat_binding_id 随会话和最近租户一起提交。刷新和切企沿用原值。身份表主键 id UUID，保存 account_id、provider、app_id、openid、created_at、updated_at，unionid 可空且不参与关联。唯一键 `(provider,app_id,openid)` 防同微信绑多人，`(provider,app_id,account_id)` 防同人绑多个同应用身份，并发冲突返回 409 IDENTITY_CONFLICT。成功返回 BusinessTokens。
 5. 平台[查绑定摘要](#identities)，核验归属后按 account_id 和 identity_id [解绑](#unbind)，建议带双条件删除身份行，避免跨账号操作。下次登录该小程序时重新绑定，其他 AppID 的绑定不受影响。改密保留绑定。契约未规定解绑自动撤销既有 sid，需全端退出时使用全局撤销流程。微信不承接强制改密。
 
 ## 默认租户与切换
@@ -180,7 +180,7 @@ ORDER BY m.joined_at, t.tenant_id
 
 | 数据 | 写入和读取规则 |
 |---|---|
-| iam_refresh_session | session_id 即 sid，UUID 主键。写 account_id、tenant_id、client_id（公开标识）、client_type、audience（库中单个文本）、status=ACTIVE、created_at、idle_expires_at、absolute_expires_at。按需保存 device_info、oidc_session_id、oidc_auth_time、authorized_scopes |
+| iam_refresh_session | session_id 即 sid，UUID 主键。写 account_id、tenant_id、client_id（公开标识）、client_type、audience（库中单个文本）、status=ACTIVE、created_at、idle_expires_at、absolute_expires_at。按需保存 device_info、oidc_session_id、oidc_auth_time、authorized_scopes。小程序登录保留 wechat_binding_id，旧会话和 Web 保持空值 |
 | 不可覆盖的版本快照 | 全部写 account_token_version。平台 tenant_id 和其他三版本为空。租户管理和业务会话加 tenant_id、membership_id、tenant_version、membership_version。业务再加 entitlement_version。适用字段必须存在 |
 | iam_refresh_token | 256 位随机 RT，token_hash 为 SHA-256 小写十六进制 64 字符主键。写 session_id、issued_at、expires_at。consumed_at 和 revoked_at 初始空，部分唯一索引保证每 sid 最多一条未消费且未撤销记录 |
 | oauth2_authorization | refresh_token_value 必须 NULL。自定义存储同时剔除 attributes 和 metadata 中原始 RT。兑换和独立 RT 存储共用事务 |
@@ -284,7 +284,7 @@ ORDER BY m.joined_at, t.tenant_id
 
 **[iam_refresh_session](iam-v1.sql#L193)**　主键 `session_id`
 
-`session_id uuid`、`account_id uuid`、`tenant_id uuid?`、`membership_id uuid?`、`client_id varchar(100)`、`client_type text`、`audience text`、`status text`、`account_token_version iam_version`、`tenant_version iam_version?`、`membership_version iam_version?`、`entitlement_version iam_version?`、`created_at timestamptz`、`last_refresh_at timestamptz?`、`idle_expires_at timestamptz`、`absolute_expires_at timestamptz`、`revoked_at timestamptz?`、`revoke_reason text?`、`device_info text?`、`oidc_session_id text?`、`oidc_auth_time timestamptz?`、`authorized_scopes text?`
+`session_id uuid`、`account_id uuid`、`tenant_id uuid?`、`membership_id uuid?`、`client_id varchar(100)`、`client_type text`、`audience text`、`status text`、`account_token_version iam_version`、`tenant_version iam_version?`、`membership_version iam_version?`、`entitlement_version iam_version?`、`created_at timestamptz`、`last_refresh_at timestamptz?`、`idle_expires_at timestamptz`、`absolute_expires_at timestamptz`、`revoked_at timestamptz?`、`revoke_reason text?`、`device_info text?`、`oidc_session_id text?`、`oidc_auth_time timestamptz?`、`authorized_scopes text?`、`wechat_binding_id uuid?`
 
 **[iam_refresh_token](iam-v1.sql#L230)**　主键 `token_hash`
 
@@ -316,7 +316,7 @@ ORDER BY m.joined_at, t.tenant_id
 
 ## 接口字段索引
 
-按 OpenAPI 2.0.0 提取。点击方法路径可查看原始定义。快速定位到[认证与本人查询](#认证与本人查询)、[管理查询与建档](#管理查询与建档)、[租户与账号维护](#租户与账号维护)、[租户成员](#租户成员)、[产品订阅与客户端](#产品订阅与客户端)、[密钥与运维](#密钥与运维)、[内部服务](#内部服务)。
+按 OpenAPI 2.1.0 提取。点击方法路径可查看原始定义。快速定位到[认证与本人查询](#认证与本人查询)、[管理查询与建档](#管理查询与建档)、[租户与账号维护](#租户与账号维护)、[租户成员](#租户成员)、[产品订阅与客户端](#产品订阅与客户端)、[密钥与运维](#密钥与运维)、[内部服务](#内部服务)。
 
 - AT 表示 Bearer JWT，Client 表示 HTTP Basic，Service 表示 mTLS，Portal+CSRF 表示 `__Host-iam` Cookie 加 X-CSRF-Token。管理 AT 的入口限制见首表。请求使用 HTTPS，JSON 为 UTF-8，兑换表单为 application/x-www-form-urlencoded。无 JSON 或表单行表示未定义请求体。
 - 字段默认必填，名称后 ? 可省，null 必须显式允许。方括号表示数组，圆括号范围按字符串长度、数组条数或数值读，∞ 表示该项未设上限。斜线分隔备选值，∩ 叠加约束，叠加时继承基础对象必填项。UUID 用小写带连字符形式。请求体只发送列出的字段。
@@ -771,23 +771,37 @@ ORDER BY m.joined_at, t.tenant_id
 - 200 `AuthState`
 - 错误 HTTP 400、401、403、404、429、503
 
+#### wechatAccessToken
+
+[`POST /internal/iam/wechat/access-token`](openapi-v1.yaml#L2866) · Service
+
+- 仅 store-worker，按 WECHAT_TOKEN 和客户端授权。传 client_id、可选 rejected_version，200 WechatTokenResponse。只允许内存短缓存。
+- 错误 HTTP 400、401、403、429、503，详见[工单 26](store-copilot-integration.md#工单-26-微信后台服务)。
+
+#### resolveWechatRecipients
+
+[`POST /internal/iam/tenants/{tenant_id}/wechat/recipients/resolve`](openapi-v1.yaml#L2895) · Service
+
+- 仅 store-worker，按 WECHAT_RECIPIENT 和客户端授权。传 client_id、membership_ids，意愿模式另传 consent_session_ref，200 WechatRecipientsResponse。
+- 首绑或已绑定微信登录在签发事务记录绑定 ID，刷新和切企保留，历史空值须重新微信登录后方可核对意愿。投递另查当前绑定。保护及故障整批 503，其他错误 HTTP 400、401、403、429。
+
 #### verifyMemberships
 
-[`POST /internal/iam/tenants/{tenant_id}/memberships/verify`](openapi-v1.yaml#L2866) · Service
+[`POST /internal/iam/tenants/{tenant_id}/memberships/verify`](openapi-v1.yaml#L2932) · Service
 
 - JSON `{membership_ids}`，1–200 个互异标准小写 UUID，无查询。200 VerifyMembershipsResponse，按 ID 关联。见[按关系实时核验](iam-cross-language-integration-guide.md#按关系实时核验)。
 - 错误 HTTP 400、401、403、429、503。保护整批失败。
 
 #### membershipInvitationGrant
 
-[`GET /internal/iam/tenants/{tenant_id}/memberships/{membership_id}/invitation-grant`](openapi-v1.yaml#L2898) · Service
+[`GET /internal/iam/tenants/{tenant_id}/memberships/{membership_id}/invitation-grant`](openapi-v1.yaml#L2964) · Service
 
 - 无查询和请求体。200 MembershipInvitationGrant，仅 invitation_id 可空。
 - 错误 HTTP 400、401、403、404、429、503。404 MEMBERSHIP_NOT_FOUND 重验关系。
 
 #### searchMembers
 
-[`GET /internal/iam/tenants/{tenant_id}/members`](openapi-v1.yaml#L2931) · Service
+[`GET /internal/iam/tenants/{tenant_id}/members`](openapi-v1.yaml#L2997) · Service
 
 - path `tenant_id uuid(1..∞)`
 - query `page? integer(1..9007199254740991) 默认1`
@@ -798,7 +812,7 @@ ORDER BY m.joined_at, t.tenant_id
 
 #### batchMembers
 
-[`POST /internal/iam/tenants/{tenant_id}/members/batch`](openapi-v1.yaml#L3012) · Service
+[`POST /internal/iam/tenants/{tenant_id}/members/batch`](openapi-v1.yaml#L3078) · Service
 
 - path `tenant_id uuid(1..∞)`
 - JSON `{account_ids: 去重[uuid(1..∞)](1..200)}`
@@ -809,7 +823,7 @@ ORDER BY m.joined_at, t.tenant_id
 
 仅供旧调用方。
 
-[`POST /internal/iam/tenants/{tenant_id}/members/active-batch`](openapi-v1.yaml#L3702) · Service
+[`POST /internal/iam/tenants/{tenant_id}/members/active-batch`](openapi-v1.yaml#L3768) · Service
 
 - 路径使用当前租户，无查询参数。正文 `account_ids` 为 1–200 个互异的标准小写 UUID。
 - 200 返回 `{items: [{account_id, display_name}]}`，仅包含有效个人成员，按 ID 精确比对，不缓存。
@@ -819,7 +833,7 @@ ORDER BY m.joined_at, t.tenant_id
 
 仅供旧调用方。
 
-[`GET /internal/iam/tenants/{tenant_id}/members/{account_id}/invitation-grant`](openapi-v1.yaml#L3662) · Service
+[`GET /internal/iam/tenants/{tenant_id}/members/{account_id}/invitation-grant`](openapi-v1.yaml#L3728) · Service
 
 - 使用本人已校验的租户及账号 UUID，无查询参数，产品由证书决定。
 - 200 `{invitation_id: uuid 或 null}`。仅用于本次入企定向产品的基础授权，null 不代表账号或成员有效。禁止缓存。

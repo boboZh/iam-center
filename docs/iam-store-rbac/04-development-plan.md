@@ -1,6 +1,6 @@
 # IAM Center · M1 和 M2 开发任务
 
-状态均为待实施。此处 S 编号隶属本轮 M0 总计划，区别于旧 plan.md 的章节。跨仓依赖见[总计划](../../../integration/docs/iam-store-rbac/04-development-plan.md)。
+原 M1、M2 状态见[实际进度](../../roadmap.md)。文末新增 WX-01 和 WX-02。此处 S 编号隶属本轮 M0 总计划，区别于旧 plan.md 的章节。跨仓依赖见[总计划](../../../integration/docs/iam-store-rbac/04-development-plan.md)。
 
 ## 执行约定
 
@@ -105,3 +105,17 @@ flowchart LR
 - IAM-02、IAM-05、IAM-06、IAM-18。依赖 M2-S03、M2-S04、M2-S05，后续 M4-S01、M9-I01。
 - 范围为 M1-S06 的提供方文档和样例、docs/tests、deploy/clients/store-copilot 检查说明、web/README.md、跨入口 IT。无额外 DDL、API。收口 A1、C01 至 C06，核对 SQL 基线、ACL 样例及请求容量。保留其他产品的登录行为和管理客户端协议，禁止用模拟结果替代外部联签。
 - I11 自动化，执行[测试计划](05-test-plan.md)全量命令。人工核对发布演练、基线和升级版本，记录撤权可见性、限流及 Outbox 证据。以提供方全部通过且交付消费夹具为本项完成标准。相邻消费契约比对待其同步后必须通过方可联合上线，不形成反向开发依赖。
+
+## 工单 26 · 微信专项补充任务（待实施）
+
+沿用本页执行约定。见[联合调度](../../../integration/docs/iam-store-rbac/04-development-plan.md)、[方案](../../../integration/docs/iam-store-rbac/08-wechat-subscription.md)与[测试计划](05-test-plan.md)。不改登录响应，不实现业务模板、队列或代发。
+
+### WX-01 · 共享微信调用凭据
+
+- 前置 M2-S06，后继 WX-02。抽取 identity/WechatPhoneVerifyProvider 的取证逻辑，复用 auth/WechatRegistrations 登记与凭证指纹，对手机号换号和后台请求提供统一缓存。按 AppID 隔离、合并刷新、版本防旧写、轮换失效，过期前刷新，区分认证和后台请求资源。微信网络调用不占数据库事务。
+- 无业务 DDL 或对外新接口。同步 IAM 专用缓存权限、超时、脱敏指标与配置说明。补 WechatPhoneVerifyProviderTest、MockWechatServer、多实例 IT，验证 IW1 和原微信登录首绑。除通用命令外跑 `mvn -f server/pom.xml -Pintegration verify`，记录正常和缓存降级取证次数。
+
+### WX-02 · 收件绑定与内网接口
+
+- 前置 WX-01，后继 Store WX-03。按[数据库增量](02-database-design.md)新增小程序会话绑定快照。覆盖 WechatLoginService、WechatBindingService、RefreshTokenStore、租户切换，保持外部令牌与原登录兼容。按[接口增量](03-api-design.md)实现两项 C07，贯通 MemberServiceIdentity、InternalMemberSecurity、MemberReadAccess、服务审计、独立容量及内网部署配置。
+- 更新提供方 OpenAPI、SQL 基线、正反样例、发布版本、服务证书及来源示例、交接手册和契约测试。禁止写入真实凭据。执行通用命令、完整集成测试及网关隔离验证，完成 IW2–IW4，交付脱敏样例与指纹。真实证书和容量在 WX-05 联验。

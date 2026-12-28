@@ -3,6 +3,7 @@ package com.iam.auth;
 import java.util.Set;
 import java.util.UUID;
 
+import com.iam.client.ClientIds;
 import com.iam.common.BusinessException;
 import com.iam.infrastructure.WechatSecrets;
 import com.iam.common.ErrorCode;
@@ -41,7 +42,7 @@ final class WechatRegistrations {
 
     // 产品停用时仍返回登记信息，刷新入口需要据此核对 RT 归属和重放。
     Client registered(String clientId) {
-        if (!clientId.matches("cli_[0-9a-f]{12}4[0-9a-f]{3}[89ab][0-9a-f]{15}")) {
+        if (!ClientIds.isBusiness(clientId)) {
             throw new BusinessException(ErrorCode.INVALID_REQUEST);
         }
         var client = clients.findByClientId(clientId);

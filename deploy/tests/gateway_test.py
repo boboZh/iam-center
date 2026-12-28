@@ -20,9 +20,9 @@ class Backend(http.server.BaseHTTPRequestHandler):
         pass
 
 
-def check(host, path, expected):
+def check(host, path, expected, method="GET"):
     result = subprocess.check_output([
-        "curl", "--silent", "--show-error", "--noproxy", "*", "--max-time", "3",
+        "curl", "-X", method, "--silent", "--show-error", "--noproxy", "*", "--max-time", "3",
         "--cacert", "fullchain.pem", "--resolve", f"{host}:{port}:127.0.0.1",
         "-H", "X-Forwarded-Proto: http", "-w", " %{http_code}",
         f"https://{host}:{port}{path}",
@@ -77,6 +77,10 @@ with tempfile.TemporaryDirectory() as directory, http.server.HTTPServer(("127.0.
         check(admin, callback, f"{admin}:8443 https {callback} 200")
         check(auth, callback, "404")
         for host in (auth, admin):
+            for path in ("/internal/iam/wechat/access-token",
+                         "/internal/iam/tenants/22222222-2222-4222-8222-222222222222/wechat/recipients/resolve"):
+                check(host, path + "?access_token=mock-private", "404", "POST")
+                check(host, path, "404", "POST")
             for path in ("/internal/iam/auth-state", "/api/admin/keys", "/actuator/metrics",
                          "/internal/iam/tenants/test/members", "/internal/iam/tenants/test/members/batch",
                          "/internal/iam/tenants/test/members/active-batch",
@@ -87,6 +91,7 @@ with tempfile.TemporaryDirectory() as directory, http.server.HTTPServer(("127.0.
         nginx.wait()
         backend.shutdown()
     logs = (tmp / "access.log").read_text()
+    assert "mock-private" not in logs and "mock-private" not in (tmp / "default.log").read_text()
     assert "/bff/admin/callback" in logs and "test-code" not in logs
     assert "test-code" not in (tmp / "default.log").read_text()
     assert "test-context" not in logs and "test-context" not in (tmp / "default.log").read_text()

@@ -40,10 +40,42 @@ class Registration(unittest.TestCase):
             else:
                 self.assertTrue(config["server"]["ssl"]["enabled"])
                 self.assertEqual(config["server"]["ssl"]["client-auth"], "want")
-                self.assertEqual(config["iam"]["internal"]["verify"]["per-minute"]["store-copilot"],
-                                 "${STORE_VERIFY_PER_MINUTE}")
-                service = config["iam"]["internal"]["services"][0]
-                self.assertEqual(set(service), set(self.data["iam"]["internal"]["services"][0]))
+                internal = config["iam"]["internal"]
+                self.assertEqual([s["service-id"] for s in internal["services"]], ["store-api", "store-worker"])
+                for service, prefix in zip(internal["services"], ("STORE_API", "STORE_WORKER")):
+                    self.assertEqual(internal["verify"]["per-minute"][service["service-id"]],
+                                     "${" + prefix + "_VERIFY_PER_MINUTE}")
+                    self.assertEqual(service["certificate-sha256"], "${" + prefix + "_CERT_SHA256}")
+                    self.assertEqual(service["sources"], ["${" + prefix + "_SOURCE_CIDR}"])
+                self.assertEqual(set(internal["wechat"]), {"store-worker"})
+                for op in ("token", "recipient"):
+                    policy = internal["wechat"]["store-worker"][op]
+                    self.assertEqual(policy["clients"], ["${IAM_MINI_CLIENT_ID}"])
+                    self.assertEqual(policy["per-minute"], "${STORE_WECHAT_" + op.upper() + "_PER_MINUTE}")
+
+    def test_worker_and_api_are_distinct_and_grants_match_the_registered_app(self):
+        internal = self.data["iam"]["internal"]
+        worker = internal["wechat"]["store-worker"]
+        services = internal["services"]
+        for obj, key, value in (
+            (services[1], "certificate-sha256", services[0]["certificate-sha256"]),
+            (services[1], "service-id", "store-api"),
+            (internal["wechat"], "store-api", worker),
+            (worker["token"], "clients", [self.data["web"]["client_id"]]),
+            (worker["recipient"], "per-minute", None),
+            (worker["token"], "timeout", "0ms"),
+            (worker["recipient"], "concurrency", False),
+        ):
+            original = obj.get(key)
+            obj[key] = value
+            with self.assertRaises(registration.Mismatch):
+                registration.check(self.data)
+            if original is None:
+                del obj[key]
+            else:
+                obj[key] = original
+        services.append(dict(services[1], **{"certificate-sha256": "c" * 64}))
+        registration.check(self.data)
 
     def test_invitation_defaults_to_frontend_root(self):
         config = self.data["config"]
@@ -85,7 +117,7 @@ class Registration(unittest.TestCase):
 
     def test_requires_an_independent_verification_quota(self):
         for value in (None, 0, -1, "37", True, 2**31):
-            self.data["iam"]["internal"]["verify"]["per-minute"]["store-copilot"] = value
+            self.data["iam"]["internal"]["verify"]["per-minute"]["store-worker"] = value
             with self.assertRaises(registration.Mismatch):
                 registration.check(self.data)
 
@@ -240,8 +272,9 @@ class Provider(unittest.TestCase):
                     "/oauth2/token", "/api/auth/wechat/login", "/api/auth/wechat/bind", "/api/auth/refresh",
                     "/api/auth/switch-tenant", "/api/auth/logout", "/api/iam/me", "/internal/iam/auth-state",
                     root + "/members", root + "/members/batch", root + "/memberships/verify",
-                    root + "/memberships/{membership_id}/invitation-grant"}
-        self.assertEqual(registration.SPEC["info"]["version"], "2.0.0")
+                    root + "/memberships/{membership_id}/invitation-grant", "/internal/iam/wechat/access-token",
+                    root + "/wechat/recipients/resolve"}
+        self.assertEqual(registration.SPEC["info"]["version"], "2.1.0")
         if SPEC is not registration.SPEC:
             self.assertEqual(set(SPEC["paths"]), expected)
         self.assert_consumed_components(SPEC, expected)
@@ -290,7 +323,8 @@ class Provider(unittest.TestCase):
         self.assertEqual(SPEC["components"]["securitySchemes"]["Service"]["type"], "mutualTLS")
         relations = "/internal/iam/tenants/{tenant_id}/memberships"
         for path in (directory, directory + "/batch", relations + "/verify",
-                     relations + "/{membership_id}/invitation-grant", "/internal/iam/auth-state"):
+                     relations + "/{membership_id}/invitation-grant", "/internal/iam/auth-state",
+                     "/internal/iam/wechat/access-token", "/internal/iam/tenants/{tenant_id}/wechat/recipients/resolve"):
             for operation in paths[path].values():
                 self.assertEqual(operation["security"], [{"Service": []}])
         # 旧账号接口只在 IAM 提供方保留，不要求 Store 继续消费。

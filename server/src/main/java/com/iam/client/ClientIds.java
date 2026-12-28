@@ -9,6 +9,10 @@ public final class ClientIds {
     private ClientIds() {
     }
 
+    public static boolean isBusiness(String id) {
+        return id != null && id.matches("cli_[0-9a-f]{12}4[0-9a-f]{3}[89ab][0-9a-f]{15}");
+    }
+
     /** 仅供 IAM 登记新业务客户端时调用，后续配置变更沿用已存标识。 */
     public static String newBusinessClientId() {
         return "cli_" + UUID.randomUUID().toString().replace("-", "");

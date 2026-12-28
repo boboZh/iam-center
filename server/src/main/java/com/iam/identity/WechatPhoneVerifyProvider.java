@@ -1,24 +1,19 @@
 package com.iam.identity;
 
-import java.io.IOException;
-import java.net.http.HttpClient;
-import java.time.Duration;
 import java.util.Map;
+import java.util.function.Supplier;
 
 import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import com.iam.common.BusinessException;
 import com.iam.common.ErrorCode;
 import com.iam.common.InputNormalizer;
-import org.springframework.http.InvalidMediaTypeException;
-import org.springframework.http.MediaType;
-import org.springframework.http.client.JdkClientHttpRequestFactory;
 import org.springframework.stereotype.Component;
 import org.springframework.web.client.RestClient;
-import org.springframework.web.client.RestClientException;
+
+import static com.iam.identity.WechatHttp.unavailable;
 
 @Component
-public final class WechatPhoneVerifyProvider implements PhoneVerifyProvider<WechatPhoneVerifyProvider.MiniApp> {
+public final class WechatPhoneVerifyProvider implements PhoneVerifyProvider<WechatPhoneVerifyProvider.PhoneContext> {
     /** 调用方按已复核的小程序注册信息从服务端密钥配置解析，禁止从绑定请求反序列化。 */
     public record MiniApp(String appId, String appSecret) {
         @Override
@@ -27,18 +22,20 @@ public final class WechatPhoneVerifyProvider implements PhoneVerifyProvider<Wech
         }
     }
 
-    private static final ObjectMapper JSON = new ObjectMapper();
+    /** 只在手机号授权码通过本地校验后才取证。 */
+    public record PhoneContext(String appId, Supplier<PhoneToken> accessToken) {
+        @Override public String toString() { return "PhoneContext[REDACTED]"; }
+    }
+
+    /** 拒绝回调只针对本次取得的版本，不能重放一次性手机号授权码。 */
+    public record PhoneToken(String value, Runnable onRejected) {
+        @Override public String toString() { return "PhoneToken[REDACTED]"; }
+    }
+
     private final RestClient client;
 
     public WechatPhoneVerifyProvider() {
-        this(wechatClient());
-    }
-
-    static RestClient wechatClient() {
-        HttpClient http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(3)).build();
-        var factory = new JdkClientHttpRequestFactory(http);
-        factory.setReadTimeout(Duration.ofSeconds(5));
-        return RestClient.builder().requestFactory(factory).build();
+        this(WechatHttp.client());
     }
 
     WechatPhoneVerifyProvider(RestClient client) {
@@ -51,19 +48,25 @@ public final class WechatPhoneVerifyProvider implements PhoneVerifyProvider<Wech
     }
 
     @Override
-    public String verify(MiniApp app, String code) {
+    public String verify(PhoneContext app, String code) {
         if (code == null || code.isBlank()) {
             throw new BusinessException(ErrorCode.INVALID_REQUEST);
         }
         if (app == null || app.appId() == null || app.appId().isBlank()
-                || app.appSecret() == null || app.appSecret().isBlank()) {
+                || app.accessToken() == null) {
             throw unavailable();
         }
 
-        String token = accessToken(app);
-        JsonNode result = post("https://api.weixin.qq.com/wxa/business/getuserphonenumber?access_token={token}",
-                Map.of("code", code), token);
-        int error = errorCode(result);
+        PhoneToken token = app.accessToken().get();
+        if (token == null || token.value() == null || token.value().isBlank()) throw unavailable();
+        JsonNode result = WechatHttp.post(client,
+                "https://api.weixin.qq.com/wxa/business/getuserphonenumber?access_token={token}",
+                Map.of("code", code), token.value());
+        int error = WechatHttp.errorCode(result);
+        if (error == 40001 || error == 40014 || error == 42001) {
+            token.onRejected().run();
+            throw unavailable();
+        }
         if (error == 40029 || error == 40163) {
             throw new BusinessException(ErrorCode.INVALID_CREDENTIALS);
         }
@@ -80,42 +83,5 @@ public final class WechatPhoneVerifyProvider implements PhoneVerifyProvider<Wech
             throw new BusinessException(ErrorCode.ACCESS_DENIED);
         }
         return InputNormalizer.phone(phone.path("purePhoneNumber").textValue());
-    }
-
-    private String accessToken(MiniApp app) {
-        JsonNode result = post("https://api.weixin.qq.com/cgi-bin/stable_token", Map.of(
-                "grant_type", "client_credential", "appid", app.appId(),
-                "secret", app.appSecret(), "force_refresh", false));
-        String token = result.path("access_token").textValue();
-        if ((result.has("errcode") && errorCode(result) != 0) || token == null || token.isBlank()) {
-            throw unavailable();
-        }
-        return token;
-    }
-
-    private static int errorCode(JsonNode result) {
-        JsonNode code = result.path("errcode");
-        if (!code.isIntegralNumber() || !code.canConvertToInt()) {
-            throw unavailable();
-        }
-        return code.intValue();
-    }
-
-    private JsonNode post(String uri, Map<String, ?> body, Object... variables) {
-        try {
-            var response = client.post().uri(uri, variables).contentType(MediaType.APPLICATION_JSON)
-                    .body(body).retrieve().toEntity(byte[].class);
-            if (!response.getStatusCode().is2xxSuccessful() || response.getBody() == null) {
-                throw unavailable();
-            }
-            return JSON.readTree(response.getBody());
-        } catch (RestClientException | InvalidMediaTypeException | IOException ex) {
-            // 传输异常可能包含带令牌的 URL 或响应正文。
-            throw unavailable();
-        }
-    }
-
-    private static BusinessException unavailable() {
-        return new BusinessException(ErrorCode.AUTH_STATE_UNAVAILABLE);
     }
 }

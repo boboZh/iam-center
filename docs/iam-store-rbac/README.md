@@ -1,5 +1,7 @@
 # IAM Center · 成员关系与产品管理员
 
+**2026-12-28 工单 26**　[微信订阅消息实现方案](../../../integration/docs/iam-store-rbac/08-wechat-subscription.md) · [C07](../../../integration/docs/iam-store-rbac/02-identity-contract.md) · [WX-01、WX-02](04-development-plan.md) · [WX-05 验收](../../../integration/docs/iam-store-rbac/05-integration-acceptance.md)。以下 M0 状态为历史基线，实际进度见[开发进度](../../roadmap.md)。
+
 2026-12-27，M0 设计冻结稿。所有目标字段、路由、迁移名和测试增量均待实施。本文档不构成上线或测试通过证明。
 
 | 开发入口 | 用途 |

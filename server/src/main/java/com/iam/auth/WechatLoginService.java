@@ -2,6 +2,7 @@ package com.iam.auth;
 
 import java.util.Set;
 import java.util.UUID;
+import java.util.function.Supplier;
 
 import com.iam.audit.SecurityAudit;
 import com.iam.auth.WechatBindingTickets.Context;
@@ -55,20 +56,22 @@ final class WechatLoginService {
             throw failure;
         }
         var context = new Context(mapping, openid);
-        var owner = identities.owner(mapping.appId(), openid);
+        var owner = identities.binding(mapping.appId(), openid);
         if (owner.isEmpty()) {
             registrations.requireCurrent(mapping);
             throw BusinessException.unbound(tickets.issue(context));
         }
-        var account = owner.get();
+        var binding = owner.get();
+        var account = binding.account();
         AuthFailureAudit.authenticated(account);
         var keys = failures.keys(account.toString(), ip);
         failures.check(keys);
         try {
             return issue(client, account, agent, "WECHAT_LOGIN", () -> {
-                if (identities.owner(mapping.appId(), openid).filter(account::equals).isEmpty()) {
+                if (identities.binding(mapping.appId(), openid).filter(binding::equals).isEmpty()) {
                     throw new BusinessException(ErrorCode.INVALID_CREDENTIALS);
                 }
+                return binding.id();
             });
         } catch (BusinessException failure) {
             if (failure.code() == ErrorCode.ACCOUNT_DISABLED || failure.code() == ErrorCode.INVALID_CREDENTIALS) {
@@ -78,7 +81,7 @@ final class WechatLoginService {
         }
     }
 
-    Result issue(WechatRegistrations.Client client, UUID account, String agent, String action, Runnable verifyIdentity) {
+    Result issue(WechatRegistrations.Client client, UUID account, String agent, String action, Supplier<UUID> verifyIdentity) {
         var versions = jdbc.queryForList("""
                 SELECT account_token_version FROM iam_account
                 WHERE account_id=? AND status='ACTIVE' AND account_type='PERSONAL'
@@ -102,13 +105,14 @@ final class WechatLoginService {
                             FOR SHARE
                             """, UUID.class, account, version);
                     if (locked.isEmpty()) throw new BusinessException(ErrorCode.SESSION_REVOKED);
-                    verifyIdentity.run();
+                    UUID bindingId = verifyIdentity.get();
                     // 锁集合来自预选租户。等待期间若默认租户已变，不能按旧锁签发或覆盖新偏好。
                     var current = flow.select(account, version, business, null);
                     if (!current.tenant().equals(selected.tenant()) || !current.membership().equals(selected.membership())
                             || current.fallback() != selected.fallback()) {
                         throw new BusinessException(ErrorCode.ACCESS_DENIED);
                     }
+                    return bindingId;
                 });
                 return new Result(tokens, selected.fallback());
             } catch (OAuth2AuthenticationException denied) {

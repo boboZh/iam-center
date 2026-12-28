@@ -19,6 +19,7 @@ final class LogRedactor {
     private static final Pattern FIELD = Pattern.compile(
             "(?i)(\\b(?:[\\w.-]{0,64}?(?:password(?:[_-]?hash)?|passwd|secret|ciphertext|token|ticket|"
                     + "kek(?:_v\\d+)?|private[_-]?key|session[_-]?key|api[_-]?key|credentials?|csrf|"
+                    + "session[_-]?ref|binding[_-]?id|(?:token|rejected)[_-]?version|"
                     + "session[_-]?id|open[_-]?id|union[_-]?id|code[_-]?verifier)|pwd|rt|jwt|wechat|"
                     + "invitation[_-]?(?:context|url)|cookie|set-cookie|authorization|js[_-]?code|phone[_-]?code|sms[_-]?code|"
                     + "auth(?:orization)?[_-]?code|code|__Host-[\\w-]+|JSESSIONID|state|nonce|"

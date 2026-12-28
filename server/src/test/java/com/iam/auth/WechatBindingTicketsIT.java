@@ -36,9 +36,9 @@ class WechatBindingTicketsIT extends ContainerIntegrationTest {
                 INSERT INTO iam_external_identity(account_id,provider,app_id,openid,unionid)
                 VALUES (?,'WECHAT_MINI','wx-app','wx-openid','ignored')
                 """, account);
-        assertThat(identities.owner("wx-app", "wx-openid")).contains(account);
-        assertThat(identities.owner("other", "wx-openid")).isEmpty();
-        assertThat(identities.owner("wx-app", "ignored")).isEmpty();
+        assertThat(identities.binding("wx-app", "wx-openid")).map(WechatIdentities.Binding::account).contains(account);
+        assertThat(identities.binding("other", "wx-openid")).isEmpty();
+        assertThat(identities.binding("wx-app", "ignored")).isEmpty();
     }
 
     @Test

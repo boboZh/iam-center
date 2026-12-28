@@ -73,6 +73,19 @@ class MemberServiceIdentityTest {
         denied();
     }
 
+    @Test
+    void workerMustMatchDirectSourceAndRevocationRemovesItsCertificate() {
+        var worker = new Registration("store-worker", "FORM", service.certificateSha256(), service.sources());
+        identity = new MemberServiceIdentity(new Settings(List.of(worker)), clock);
+        var caller = identity.authenticate(request);
+        caller.requireWechatWorker();
+        request.setRemoteAddr("10.0.2.1");
+        assertThatThrownBy(() -> caller.checkSource(request)).hasMessage("ACCESS_DENIED");
+        request.setRemoteAddr("10.0.1.3");
+        identity = new MemberServiceIdentity(new Settings(List.of()), clock);
+        denied();
+    }
+
     private void denied() {
         assertThatThrownBy(() -> identity.authenticate(request)).isInstanceOf(BusinessException.class)
                 .hasMessage(ErrorCode.INVALID_CREDENTIALS.name());

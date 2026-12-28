@@ -50,9 +50,9 @@ class MembershipMigrationIT extends ContainerIntegrationTest {
     }
 
     @Test
-    void sqlBaselineMatchesV15MembershipMetadata(@Autowired org.springframework.transaction.support.TransactionTemplate tx)
+    void sqlBaselineMatchesV16MembershipMetadata(@Autowired org.springframework.transaction.support.TransactionTemplate tx)
             throws Exception {
-        migration("migrated", "15").migrate();
+        migration("migrated", "16").migrate();
         String baseline = Files.readString(Path.of("../docs/iam-v1.sql"));
         tx.executeWithoutResult(status -> {
             jdbc.execute("CREATE SCHEMA documented");
@@ -285,6 +285,26 @@ class MembershipMigrationIT extends ContainerIntegrationTest {
         assertThat(finalUpgrade.migrate().migrationsExecuted).isEqualTo(3);
         assertThat(finalUpgrade.migrate().migrationsExecuted).isZero();
         assertThat(preservedData()).isEqualTo(afterCleanup);
+        String oldInsert = """
+                INSERT INTO iam_refresh_session(session_id,account_id,tenant_id,membership_id,client_id,client_type,
+                    audience,account_token_version,tenant_version,membership_version,entitlement_version,
+                    idle_expires_at,absolute_expires_at)
+                SELECT gen_random_uuid(),m.account_id,m.tenant_id,m.id,?,'WECHAT_MINI','FORM',1,1,m.membership_version,
+                    1,now()+interval '1 hour',now()+interval '1 day'
+                FROM iam_account_tenant m JOIN iam_external_identity w USING(account_id) WHERE m.status='ACTIVE'
+                """;
+        assertThat(jdbc.update(oldInsert, mini.getClientId())).isOne();
+        var v16 = migration("public", "16");
+        assertThat(v16.migrate().migrationsExecuted).isOne();
+        assertThat(v16.migrate().migrationsExecuted).isZero();
+        // 回切时旧版仍可按原列集写入。
+        assertThat(jdbc.update(oldInsert, mini.getClientId())).isOne();
+        assertThat(jdbc.queryForObject("""
+                SELECT count(*) FROM iam_refresh_session WHERE client_type='WECHAT_MINI' AND status='ACTIVE'
+                """, Integer.class)).isEqualTo(2);
+        assertThat(jdbc.queryForObject("SELECT count(wechat_binding_id) FROM iam_refresh_session", Integer.class)).isZero();
+        assertThatThrownBy(() -> jdbc.update("UPDATE iam_refresh_session SET wechat_binding_id=gen_random_uuid() WHERE client_type='WEB'"))
+                .hasStackTraceContaining("refresh_wechat_binding_scope");
         assertThat(jdbc.queryForList("SELECT roster_version FROM iam_tenant_subscription", Long.class)).containsExactly(1L);
         assertThat(jdbc.queryForObject("SELECT count(*) FROM iam_product_admin", Integer.class)).isZero();
         assertThat(jdbc.queryForObject("SELECT count(*) FROM iam_auth_state_outbox", Integer.class)).isZero();

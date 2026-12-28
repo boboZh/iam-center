@@ -10,13 +10,30 @@ server:
 iam:
   internal:
     services:
-      - service-id: store-copilot
+      - service-id: store-api
         product-code: ${IAM_PRODUCT_CODE}
-        certificate-sha256: ${STORE_CERT_SHA256}
-        sources: ["${STORE_SOURCE_CIDR}"]
+        certificate-sha256: ${STORE_API_CERT_SHA256}
+        sources: ["${STORE_API_SOURCE_CIDR}"]
+      - service-id: store-worker
+        product-code: ${IAM_PRODUCT_CODE}
+        certificate-sha256: ${STORE_WORKER_CERT_SHA256}
+        sources: ["${STORE_WORKER_SOURCE_CIDR}"]
     auth-state-per-minute: 120
     members-per-minute: 120
-    # 按 service-id 独立分配。使用联验确定的每分钟正整数额度。
     verify:
       per-minute:
-        store-copilot: ${STORE_VERIFY_PER_MINUTE}
+        store-api: ${STORE_API_VERIFY_PER_MINUTE}
+        store-worker: ${STORE_WORKER_VERIFY_PER_MINUTE}
+    # 仅在联验明确授权后配置对应操作。移除 wechat 块关闭 C07。
+    wechat:
+      store-worker:
+        token:
+          clients: ["${IAM_MINI_CLIENT_ID}"]
+          per-minute: ${STORE_WECHAT_TOKEN_PER_MINUTE}
+          concurrency: 2
+          timeout: 2500ms
+        recipient:
+          clients: ["${IAM_MINI_CLIENT_ID}"]
+          per-minute: ${STORE_WECHAT_RECIPIENT_PER_MINUTE}
+          concurrency: 2
+          timeout: 2500ms

@@ -1,4 +1,4 @@
--- IAM V1 / PostgreSQL 16。V15 空 schema 结构基线。部署通过 Flyway 升级，禁止在存量库直接执行本文件。
+-- IAM V1 / PostgreSQL 16。V16 空 schema 结构基线。部署通过 Flyway 升级，禁止在存量库直接执行本文件。
 -- 服务按统一 Clock 写入 UTC 时间，期限精确到整秒。版本不得回退，限制在 JS 安全整数内。
 -- V1 core
 CREATE DOMAIN iam_version AS bigint CHECK (VALUE BETWEEN 1 AND 9007199254740991);
@@ -434,3 +434,8 @@ CREATE TABLE iam_product_admin (
 );
 CREATE INDEX product_admin_member
     ON iam_product_admin(membership_id,product_id) WHERE revoked_at IS NULL;
+
+-- 登录时的历史快照，解绑不影响会话，既有会话不回填。
+ALTER TABLE iam_refresh_session ADD COLUMN wechat_binding_id uuid;
+ALTER TABLE iam_refresh_session ADD CONSTRAINT refresh_wechat_binding_scope
+    CHECK (wechat_binding_id IS NULL OR client_type='WECHAT_MINI');

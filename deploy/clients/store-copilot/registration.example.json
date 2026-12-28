@@ -43,11 +43,28 @@
       "url": "https://store.example.test/",
       "client-id": "cli_11111111111141118111111111111111"
     }}},
-    "internal": {"verify": {"per-minute": {"store-copilot": 37}}, "services": [{
-      "service-id": "store-copilot",
-      "product-code": "FORM",
-      "certificate-sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-      "sources": ["192.0.2.12/32"]
-    }]}
+    "internal": {
+      "verify": {"per-minute": {"store-api": 37, "store-worker": 41}},
+      "wechat": {
+        "store-worker": {
+          "token": {"clients": ["cli_22222222222242228222222222222222"], "per-minute": 60, "concurrency": 2, "timeout": "2500ms"},
+          "recipient": {"clients": ["cli_22222222222242228222222222222222"], "per-minute": 450, "concurrency": 2, "timeout": "2500ms"}
+        }
+      },
+      "services": [
+        {
+          "service-id": "store-api",
+          "product-code": "FORM",
+          "certificate-sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "sources": ["192.0.2.12/32"]
+        },
+        {
+          "service-id": "store-worker",
+          "product-code": "FORM",
+          "certificate-sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "sources": ["192.0.2.13/32"]
+        }
+      ]
+    }
   }
 }

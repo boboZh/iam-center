@@ -49,6 +49,8 @@ class LogRedactorTest {
                 Authorization: Bearer hidden
                 Basic hidden
                 phone=13812345678 openid=hidden
+                {"consent_session_ref":"hidden","token_version":"hidden","binding_id":"hidden"}
+                rejectedVersion=hidden consentSessionRef=hidden
                 """;
         assertThat(LogRedactor.redact(message)).doesNotContain("hidden", "quotes", "13812345678")
                 .contains("count", "localhost/db", "ssl=true", "client_id=abc", "138****5678");

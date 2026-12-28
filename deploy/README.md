@@ -49,12 +49,15 @@ curl --cacert deploy/tls/fullchain.pem --resolve admin.iam.test:8443:127.0.0.1 h
 
 [空模板](.env.example)列出基础服务和预留变量。启动脚本新建 `.env` 时还会生成 IAM 引导凭证并写入管理端回调地址。旧环境补填和密码编码要求见[首次引导](../server/README.md#首次引导)。Compose 按服务注入，Nginx 仅挂载证书、配置和静态产物。FORM 业务端只领取 `FORM_AUTH_READER_PASSWORD`，其他产品在根目录 .env 设置 `IAM_AUTH_READER_<产品码>_PASSWORD`，值用 `openssl rand -hex 32` 独立生成。up.sh 为每个产品生成 `<小写产品码>_auth_reader`，只读该产品订阅后缀及其余四类键。ACL 变化会重建 Redis，请在部署窗口执行。详见[智能填报配置和联验步骤](../docs/store-copilot-integration.md)。
 
+WX-01 复用 IAM 私有 Redis 用户及现有脚本权限。`iam:wechat:token:{摘要}`、同前缀的 `:lease`、`:cooldown` 均须有 TTL，仅 IAM 可读写。保持产品读者五类键的范围。无需扩权或重建 Redis。部署前运行 `sh deploy/tests/acl_test.sh` 核对两类产品读者，检查[共享微信调用凭据配置](../server/README.md#共享微信调用凭据wx-01)和各副本主密钥版本。
+
 以下配置单独注入 IAM 进程，不传给前端构建工具。
 
 | 变量 | 用途 |
 | --- | --- |
 | `IAM_JWK_KEK_FILE` | 仓库外只读密钥文件的绝对路径，限制为 IAM 进程可读 |
-| `IAM_WECHAT_KEK` | 微信 AppSecret 专用加密主密钥，所有实例一致，独立生成并安全备份。升级时须保留旧白名单和引用值直到 V8 成功，见[迁移及轮换](../server/README.md#微信登录配置与手机号核验) |
+| `IAM_WECHAT_KEK` | 微信登记及共享调用凭据加密主密钥，所有实例一致，独立生成并安全备份。升级时须保留旧白名单和引用值直到 V8 成功，见[迁移及轮换](../server/README.md#微信登录配置与手机号核验) |
+| `iam.internal.wechat.store-worker` | 仅内网实例按操作分配客户端、每分钟容量、并发及超时。默认关闭，详见[双服务登记](clients/store-copilot/README.md#wx-02-双服务登记) |
 | `iam.internal.services` | 内网实例使用服务证书、产品和直连来源登记，见[内网配置示例](clients/store-copilot/internal.yml.example) |
 
 各端独立配置见 [clients](clients/)。禁止把真实凭证填入跟踪的示例文件。

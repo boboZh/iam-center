@@ -12,6 +12,7 @@ import java.util.List;
 import java.util.Set;
 import java.util.UUID;
 import java.util.function.Consumer;
+import java.util.function.Supplier;
 
 import com.iam.audit.SecurityAudit;
 import com.iam.common.BusinessException;
@@ -98,13 +99,20 @@ public final class RefreshTokenStore {
 
     /** 授权码入口在同一状态锁及事务内先锁定、复核一次性授权，再创建会话。 */
     public Tokens create(NewSession input, Runnable verifyAuthorization, Consumer<Jwt> persistAuthorization) {
-        return create(input, verifyAuthorization, persistAuthorization, SecurityAudit.deviceInfo(input.userAgent()));
+        return create(input, withoutBinding(verifyAuthorization), persistAuthorization, SecurityAudit.deviceInfo(input.userAgent()));
+    }
+
+    private static Supplier<UUID> withoutBinding(Runnable verify) {
+        return () -> {
+            verify.run();
+            return null;
+        };
     }
 
     /** 小程序签发和最近租户在同一事务中提交。 */
-    public Tokens createMini(NewSession input, Runnable verifyAuthorization) {
+    public Tokens createMini(NewSession input, Supplier<UUID> verifyBinding) {
         Assert.isTrue("WECHAT_MINI".equals(input.clientType()), "仅适用于小程序");
-        return create(input, verifyAuthorization, jwt -> rememberTenant(input));
+        return create(input, verifyBinding, jwt -> rememberTenant(input), SecurityAudit.deviceInfo(input.userAgent()));
     }
 
     /** 浏览器设备类别在授权时已脱敏。兑换来自 BFF，不能使用其 User-Agent 代替。 */
@@ -114,13 +122,13 @@ public final class RefreshTokenStore {
             case "MOBILE", "DESKTOP", "OTHER" -> browserDevice;
             case null, default -> "UNKNOWN";
         };
-        return create(input, verifyAuthorization, jwt -> {
+        return create(input, withoutBinding(verifyAuthorization), jwt -> {
             persistAuthorization.accept(jwt);
             if (!"IAM_ADMIN".equals(input.audience())) rememberTenant(input);
         }, device);
     }
 
-    private Tokens create(NewSession input, Runnable verifyAuthorization, Consumer<Jwt> persistAuthorization, String device) {
+    private Tokens create(NewSession input, Supplier<UUID> verifyAuthorization, Consumer<Jwt> persistAuthorization, String device) {
         UUID sid = input.sid();
         var locks = keys(sid, input.account(), input.tenant(),
                 input.membership() == null ? null : input.membership().id(), input.audience());
@@ -134,9 +142,9 @@ public final class RefreshTokenStore {
             }
             lockClient(client, input.clientType());
             // 回调白名单必须按已锁定的最新登记复核，锁持有到兑换提交。
-            verifyAuthorization.run();
+            UUID bindingId = verifyAuthorization.get();
             Instant now = clock.instant().truncatedTo(ChronoUnit.SECONDS);
-            Tokens issued = issueLocked(input, device, grant, now, now.plus(absoluteTtl));
+            Tokens issued = issueLocked(input, device, grant, now, now.plus(absoluteTtl), bindingId);
             persistAuthorization.accept(issued.accessToken());
             enqueue(sid);
             // 保存授权、最近租户及补偿记录都可能等待。截止后不能提交已消费的授权码。
@@ -177,10 +185,10 @@ public final class RefreshTokenStore {
                 throw new BusinessException(ErrorCode.SESSION_REVOKED);
             }
             var original = jdbc.queryForObject("""
-                    SELECT absolute_expires_at,authorized_scopes,device_info FROM iam_refresh_session
+                    SELECT absolute_expires_at,authorized_scopes,device_info,wechat_binding_id FROM iam_refresh_session
                     WHERE session_id=? FOR SHARE
                     """, (row, i) -> new SourceSession(row.getTimestamp(1).toInstant(), row.getString(2),
-                    row.getString(3)), source.sid());
+                    row.getString(3), row.getObject(4, UUID.class)), source.sid());
             boolean web = "WEB".equals(source.clientType());
             var grant = initialGrant(web);
             Set<String> scopes = web ? Set.of("openid") : Set.of();
@@ -196,7 +204,7 @@ public final class RefreshTokenStore {
                     source.clientType(), scopes, null);
             try {
                 Instant now = clock.instant().truncatedTo(ChronoUnit.SECONDS);
-                Tokens issued = issueLocked(input, original.device(), grant, now, original.absolute());
+                Tokens issued = issueLocked(input, original.device(), grant, now, original.absolute(), original.bindingId());
                 rememberTenant(input);
                 enqueue(sid);
                 // 写入偏好也可能等待。来源或目标在等待期间失效时，整个事务回滚。
@@ -219,7 +227,7 @@ public final class RefreshTokenStore {
         return web ? AuthorizationGrantType.AUTHORIZATION_CODE : new AuthorizationGrantType("urn:iam:wechat-mini");
     }
 
-    private record SourceSession(Instant absolute, String scopes, String device) {}
+    private record SourceSession(Instant absolute, String scopes, String device, UUID bindingId) {}
 
     private void rememberTenant(NewSession input) {
         int saved = jdbc.update("""
@@ -231,7 +239,8 @@ public final class RefreshTokenStore {
         if (saved != 1) throw new BusinessException(ErrorCode.ACCESS_DENIED);
     }
 
-    private Tokens issueLocked(NewSession input, String device, AuthorizationGrantType grant, Instant now, Instant absolute) {
+    private Tokens issueLocked(NewSession input, String device, AuthorizationGrantType grant, Instant now,
+                               Instant absolute, UUID bindingId) {
         UUID sid = input.sid();
         var client = input.client();
         Instant idle = idleDeadline(now, absolute);
@@ -239,9 +248,9 @@ public final class RefreshTokenStore {
         var principals = jdbc.queryForList("""
                 INSERT INTO iam_refresh_session(session_id, account_id, tenant_id, membership_id, client_id, client_type,
                     audience, account_token_version, tenant_version, membership_version, entitlement_version,
-                    created_at, idle_expires_at, absolute_expires_at, authorized_scopes, device_info)
+                    created_at, idle_expires_at, absolute_expires_at, authorized_scopes, device_info, wechat_binding_id)
                 SELECT ?, a.account_id, t.tenant_id, m.id, c.client_id, cm.client_type, coalesce(p.product_code,'IAM_ADMIN'),
-                       a.account_token_version,t.tenant_version,m.membership_version,e.entitlement_version,?,?,?,?,?
+                       a.account_token_version,t.tenant_version,m.membership_version,e.entitlement_version,?,?,?,?,?,?
                 FROM iam_account a CROSS JOIN oauth2_registered_client c
                 JOIN iam_client_metadata cm ON cm.registered_client_id=c.id
                 LEFT JOIN iam_product p ON p.id=cm.product_id
@@ -254,7 +263,7 @@ public final class RefreshTokenStore {
                   AND (?::uuid IS NULL OR m.id IS NOT NULL) AND (p.id IS NULL OR e.id IS NOT NULL)
                 RETURNING (SELECT coalesce(username,phone) FROM iam_account WHERE account_id=?)
                 """, String.class, sid, Timestamp.from(now), Timestamp.from(idle), Timestamp.from(absolute),
-                String.join(" ", input.scopes().stream().sorted().toList()), device,
+                String.join(" ", input.scopes().stream().sorted().toList()), device, bindingId,
                 input.tenant(), input.membership() == null ? null : input.membership().id(),
                 input.membership() == null ? null : input.membership().version(),
                 input.account(), input.accountVersion(), client.getId(), input.audience(),
@@ -516,11 +525,14 @@ public final class RefreshTokenStore {
 
     private void revoke(UUID sid, String reason) {
         Timestamp now = Timestamp.from(clock.instant());
+        // 撤销会话
         jdbc.update("""
                 UPDATE iam_refresh_session SET status='REVOKED',revoked_at=?,revoke_reason=?
                 WHERE session_id=? AND status='ACTIVE'
                 """, now, reason, sid);
+        // 撤销会话的RT
         jdbc.update("UPDATE iam_refresh_token SET revoked_at=? WHERE session_id=? AND revoked_at IS NULL", now, sid);
+        // 检查撤销是否完整
         boolean complete = jdbc.queryForObject("""
                 SELECT status='REVOKED' AND NOT EXISTS (
                     SELECT FROM iam_refresh_token WHERE session_id=? AND revoked_at IS NULL)

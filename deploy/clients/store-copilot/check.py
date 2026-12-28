@@ -78,13 +78,27 @@ def check(data):
 
     require(config["redis_reader"] == code.lower() + "_auth_reader", "redis_reader")
     internal_config = data["iam"]["internal"]
-    capacity = internal_config["verify"]["per-minute"]["store-copilot"]
-    require(type(capacity) is int and 0 < capacity <= 2147483647, "store-copilot verify per-minute")
+    identities = {"store-api", "store-worker"}
+    capacities = internal_config["verify"]["per-minute"]
+    for identity in identities:
+        capacity = capacities.get(identity)
+        require(type(capacity) is int and 0 < capacity <= 2147483647, identity + " verify per-minute")
     services = internal_config["services"]
-    require(bool(services), "services")
+    require({s["service-id"] for s in services} == identities, "services")
+    grants = internal_config.get("wechat", {})
+    require(set(grants) == {"store-worker"}, "wechat service")
+    worker = grants["store-worker"]
+    require(set(worker) == {"token", "recipient"}, "wechat operations")
+    for name, policy in worker.items():
+        require(policy.get("clients") == [mini["client_id"]], name + " clients")
+        for key in ("per-minute", "concurrency"):
+            value = policy.get(key)
+            require(type(value) is int and 0 < value <= 2147483647, name + " " + key)
+        timeout = re.fullmatch(r"([1-9][0-9]*)(ms|s)", str(policy.get("timeout")))
+        require(timeout and int(timeout[1]) <= (60 if timeout[2] == "s" else 60000), name + " timeout")
     fingerprints = set()
     for service in services:
-        require(service["service-id"] == "store-copilot" and service["product-code"] == code, "service product")
+        require(service["product-code"] == code, "service product")
         require(re.fullmatch("[0-9a-f]{64}", service["certificate-sha256"]), "certificate-sha256")
         require(service["certificate-sha256"] not in fingerprints, "duplicate certificate")
         fingerprints.add(service["certificate-sha256"])

@@ -5,7 +5,6 @@ import java.io.InputStream;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.util.ArrayList;
-import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
 import java.util.UUID;
@@ -141,7 +140,7 @@ class InternalMemberController {
     @GetMapping("/{account}/invitation-grant")
     InvitationGrant grant(@AuthenticationPrincipal Scope scope, @PathVariable String account,
                           HttpServletRequest request, HttpServletResponse response) {
-        UUID id = InternalMemberSecurity.parseId(account);
+        UUID id = InternalJson.parseId(account);
         if (id == null || request.getQueryString() != null) throw invalid();
         response.setHeader(HttpHeaders.CACHE_CONTROL, "no-store");
         return access.read(scope, () -> {
@@ -214,17 +213,8 @@ class InternalMemberController {
                     || input.nextToken() != JsonToken.START_ARRAY) {
                 throw invalid();
             }
-            Set<UUID> ids = new HashSet<>();
-            while (input.nextToken() != JsonToken.END_ARRAY) {
-                if (input.currentToken() != JsonToken.VALUE_STRING || ids.size() >= 200) {
-                    throw invalid();
-                }
-                UUID id = InternalMemberSecurity.parseId(input.getText());
-                if (id == null || !ids.add(id)) {
-                    throw invalid();
-                }
-            }
-            if (ids.isEmpty() || input.nextToken() != JsonToken.END_OBJECT || input.nextToken() != null) {
+            Set<UUID> ids = InternalJson.readIds(input);
+            if (input.nextToken() != JsonToken.END_OBJECT || input.nextToken() != null) {
                 throw invalid();
             }
             return ids;

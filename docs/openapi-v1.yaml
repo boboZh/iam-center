@@ -2373,6 +2373,15 @@ paths:
               type: object
               additionalProperties: false
               properties:
+                default_web_client_id:
+                  type: [string, 'null']
+                  minLength: 1
+                  description: 本产品已登记的 WEB 客户端标识。与 entry_url 成对提交，同时传 null 清空，省略两项保留原配置。
+                entry_url:
+                  type: [string, 'null']
+                  format: uri
+                  pattern: '^https://[^@?#\s]+$'
+                  description: 与所选客户端回调同源的 HTTPS 产品入口，不得指向回调。
                 product_name:
                   type: string
                   minLength: 1
@@ -2383,6 +2392,19 @@ paths:
                   enum:
                   - ACTIVE
                   - DISABLED
+              dependentRequired:
+                default_web_client_id: [entry_url]
+                entry_url: [default_web_client_id]
+              if:
+                required: [default_web_client_id]
+                properties:
+                  default_web_client_id: {type: 'null'}
+              then:
+                properties:
+                  entry_url: {type: 'null'}
+              else:
+                properties:
+                  entry_url: {type: string}
               minProperties: 1
       tags:
       - 平台管理
@@ -4784,6 +4806,15 @@ components:
       - product_name
       - status
       properties:
+        default_web_client_id:
+          type: string
+          minLength: 1
+          description: 平台产品目录已配置的默认 Web 客户端标识。
+        entry_url:
+          type: string
+          format: uri
+          pattern: '^https://[^@?#\s]+$'
+          description: 平台产品目录已配置的 HTTPS 产品入口。
         product_id:
           type: string
           minLength: 1

@@ -1,0 +1,13 @@
+{
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "type": "java",
+      "name": "Debug IAM Local",
+      "request": "launch",
+      "mainClass": "com.iam.IamApplication",
+      "cwd": "${workspaceFolder}/server",
+      "args": "--spring.profiles.active=local"
+    }
+  ]
+}

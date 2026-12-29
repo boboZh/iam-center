@@ -1,8 +1,3 @@
-# 合并到处理邀请确认的 IAM 实例。将 FORM 键改为实际产品编码，保留大小写。
+# 公共实例的签发地址。邀请入口由平台管理员在产品目录维护。
 iam:
   issuer: ${IAM_ISSUER}
-  invitation:
-    entries:
-      FORM:
-        url: ${STORE_ENTRY_URL}
-        client-id: ${BFF_CLIENT_ID}

@@ -138,7 +138,10 @@ export type Status = 'ACTIVE' | 'DISABLED'
 export interface Tenant { tenant_id:string; tenant_code:string; tenant_name:string; status:Status }
 export interface Page<T> { items:T[]; total:number; page:number; size:number }
 export interface Credential { username:string; initial_password:string }
-export interface Product { product_id:string; product_code:string; product_name:string; status:Status }
+export interface Product {
+  product_id:string; product_code:string; product_name:string; status:Status
+  default_web_client_id?:string; entry_url?:string
+}
 
 export async function allPages<T>(path:string) {
   const rows:T[] = []

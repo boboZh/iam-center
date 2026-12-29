@@ -25,7 +25,6 @@ import org.springframework.security.crypto.factory.PasswordEncoderFactories;
 import org.springframework.security.oauth2.server.authorization.client.JdbcRegisteredClientRepository;
 import org.springframework.security.oauth2.server.authorization.client.RegisteredClient;
 import org.springframework.test.context.ActiveProfiles;
-import org.springframework.test.context.support.TestPropertySourceUtils;
 import org.springframework.test.web.servlet.MockMvc;
 
 import static com.iam.support.Memberships.current;
@@ -42,13 +41,10 @@ import static org.mockito.Mockito.verify;
 @AutoConfigureMockMvc(print = MockMvcPrint.NONE)
 class InvitationIT extends WebAuthFixture {
     static final String ACCEPT = "/api/invitations/accept";
-    @Autowired org.springframework.core.env.ConfigurableEnvironment environment;
 
     void configureEntry(String url) {
-        String prefix = "iam.invitation.entries." + jdbc.queryForObject(
-                "SELECT product_code FROM iam_product WHERE id=?", String.class, product) + ".";
-        TestPropertySourceUtils.addInlinedPropertiesToEnvironment(
-                environment, prefix + "url=" + url, prefix + "client-id=" + web.getClientId());
+        jdbc.update("UPDATE iam_product SET default_web_client_id=?, entry_url=? WHERE id=?",
+                web.getClientId(), url, product);
     }
 
     static final String PREVIEW = "/api/invitations/preview";
@@ -157,9 +153,8 @@ class InvitationIT extends WebAuthFixture {
         new JdbcRegisteredClientRepository(jdbc).save(second);
         jdbc.update("INSERT INTO iam_client_metadata(registered_client_id,client_type,product_id) VALUES (?,'WEB',?)",
                 second.getId(), other);
-        TestPropertySourceUtils.addInlinedPropertiesToEnvironment(environment,
-                "iam.invitation.entries.SECOND.url=https://app.test/second",
-                "iam.invitation.entries.SECOND.client-id=" + second.getClientId());
+        jdbc.update("UPDATE iam_product SET default_web_client_id=?, entry_url=? WHERE id=?",
+                second.getClientId(), "https://app.test/second", other);
         String token = fresh.path("invitation_url").asText().split("invitation_token=")[1];
         String guest = anonymous();
         jdbc.update(update, "DISABLED", tenant, other);
@@ -208,9 +203,8 @@ class InvitationIT extends WebAuthFixture {
             new JdbcRegisteredClientRepository(jdbc).save(client);
             jdbc.update("INSERT INTO iam_client_metadata(registered_client_id,client_type,product_id) VALUES (?,'WEB',?)",
                     client.getId(), target);
-            String prefix = "iam.invitation.entries." + code + ".";
-            TestPropertySourceUtils.addInlinedPropertiesToEnvironment(environment,
-                    prefix + "url=https://app.test/start", prefix + "client-id=" + client.getClientId());
+            jdbc.update("UPDATE iam_product SET default_web_client_id=?, entry_url=? WHERE id=?",
+                    client.getClientId(), "https://app.test/start", target);
         }
         var visitor = visitor(portal.create(account, 1).cookie());
         var pending = flow.lookup(token, true);
@@ -220,7 +214,7 @@ class InvitationIT extends WebAuthFixture {
             var counted = mock(Connection.class, delegatesTo(connection));
             var reader = new JdbcTemplate(new SingleConnectionDataSource(counted, true));
             var service = new InvitationHandoff(redis, new TenantAuthorizationFlow(reader, clock),
-                    reader, environment, portal, clock);
+                    reader, portal, clock);
             assertThat(service.preview(pending, visitor).products()).hasSize(count)
                     .allMatch(InvitationHandoff.PreviewProduct::available);
             verify(counted, atMost(3)).prepareStatement(anyString());

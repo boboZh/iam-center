@@ -36,6 +36,19 @@ class ClientRegistration(unittest.TestCase):
     def body(self, message):
         return self.validator(message["content"]["application/json"]["schema"])
 
+    def test_product_web_entry_patch(self):
+        patch = self.paths["/api/admin/products/{product_id}"]["patch"]
+        validator = self.validator(patch["requestBody"]["content"]["application/json"]["schema"])
+        entry = {"default_web_client_id": BUSINESS_ID, "entry_url": "https://example.org/start"}
+        validator.validate(entry)
+        validator.validate(dict.fromkeys(entry))
+        validator.validate({"status": "ACTIVE"})
+        for key in entry:
+            self.assertFalse(validator.is_valid({key: entry[key]}))
+            self.assertFalse(validator.is_valid({**entry, key: None}))
+        for url in ("http://example.org", "https://example.org/?x", "https://example.org/#x"):
+            self.assertFalse(validator.is_valid({**entry, "entry_url": url}))
+
     def test_registration_rejects_caller_credentials_and_status(self):
         request = self.body(self.register["requestBody"])
         for payload in (WEB, MINI):

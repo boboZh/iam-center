@@ -1,6 +1,5 @@
 package com.iam.auth;
 
-import java.net.URI;
 import java.sql.Timestamp;
 import java.time.Clock;
 import java.time.Duration;
@@ -14,11 +13,10 @@ import java.util.UUID;
 
 import com.fasterxml.jackson.annotation.JsonInclude;
 import com.iam.common.LogSanitizer;
-import com.iam.common.BrowserOrigin;
+import com.iam.product.WebEntry;
 import com.iam.common.BusinessException;
 import com.iam.common.ErrorCode;
 import com.iam.common.SessionDigest;
-import org.springframework.core.env.Environment;
 import org.springframework.dao.DataAccessException;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.data.redis.core.script.DefaultRedisScript;
@@ -40,16 +38,14 @@ final class InvitationHandoff {
     private final StringRedisTemplate redis;
     private final TenantAuthorizationFlow authorization;
     private final JdbcTemplate jdbc;
-    private final Environment environment;
     private final PortalSession portal;
     private final Clock clock;
 
     InvitationHandoff(StringRedisTemplate redis, TenantAuthorizationFlow authorization, JdbcTemplate jdbc,
-                      Environment environment, PortalSession portal, Clock clock) {
+                      PortalSession portal, Clock clock) {
         this.redis = redis;
         this.authorization = authorization;
         this.jdbc = jdbc;
-        this.environment = environment;
         this.portal = portal;
         this.clock = clock;
     }
@@ -157,19 +153,24 @@ final class InvitationHandoff {
 
     private Entries entries(InvitationFlow.Pending invitation) {
         if (invitation.products().isEmpty()) return Entries.denied();
-        var statuses = new HashMap<UUID, Boolean>();
+        var subscribed = new HashSet<UUID>();
+        var configured = new HashMap<UUID, WebEntry>();
         var tenant = invitation.tenant();
         var now = Timestamp.from(clock.instant());
         try {
             jdbc.query("""
                     SELECT p.id, NOT EXISTS (SELECT FROM iam_auth_state_guard
-                        WHERE state_key IN (?, ? || p.product_code))
+                        WHERE state_key IN (?, ? || p.product_code)), p.default_web_client_id, p.entry_url
                     FROM iam_product p JOIN iam_tenant_subscription s ON s.product_id=p.id
                     JOIN iam_tenant t ON t.tenant_id=s.tenant_id
                     WHERE s.tenant_id=? AND p.id=ANY(?) AND p.status='ACTIVE' AND s.status='ACTIVE' AND t.status='ACTIVE'
                       AND s.starts_at<=? AND (s.expires_at IS NULL OR s.expires_at>?)
                     """, row -> {
-                statuses.put(row.getObject(1, UUID.class), row.getBoolean(2));
+                UUID id = row.getObject(1, UUID.class);
+                subscribed.add(id);
+                if (row.getBoolean(2) && row.getString(3) != null) {
+                    configured.put(id, new WebEntry(row.getString(3), row.getString(4)));
+                }
             }, "iam:tenant:" + tenant, "iam:entitlement:" + tenant + ":", tenant,
                     new SqlArrayValue("uuid", invitation.products().stream().map(InvitationFlow.Product::id).toArray()),
                     now, now);
@@ -178,85 +179,32 @@ final class InvitationHandoff {
         }
 
         var unsubscribed = new HashSet<UUID>();
-        var clientIds = new HashMap<UUID, String>();
+        var clientIds = new HashSet<String>();
         for (var product : invitation.products()) {
-            Boolean unguarded = statuses.get(product.id());
-            if (unguarded == null) {
-                unsubscribed.add(product.id());
-            } else if (unguarded) {
-                try {
-                    clientIds.put(product.id(), environment.getRequiredProperty(prefix(product) + "client-id"));
-                } catch (IllegalArgumentException | IllegalStateException missing) {
-                    // 未配置入口的产品仍展示在邀请中。
-                }
-            }
+            if (!subscribed.contains(product.id())) unsubscribed.add(product.id());
         }
+        configured.values().forEach(entry -> clientIds.add(entry.clientId()));
 
         Map<String, TenantAuthorizationFlow.Client> clients;
         try {
-            clients = authorization.invitationClients(Set.copyOf(clientIds.values()));
+            clients = authorization.invitationClients(clientIds);
         } catch (DataAccessException | TransactionException failure) {
             return new Entries(Map.of(), unsubscribed);
         }
         var available = new HashMap<UUID, Entry>();
-        for (var product : invitation.products()) {
-            String clientId = clientIds.get(product.id());
-            if (clientId == null) continue;
-            var client = clients.get(clientId);
-            if (client == null || !product.id().equals(client.product())) continue;
-            try {
-                String url = environment.getRequiredProperty(prefix(product) + "url");
-                if (validEntry(url, client)) available.put(product.id(), new Entry(url, client));
-            } catch (IllegalArgumentException | IllegalStateException invalid) {
-                // 配置或 URL 错误只影响当前入口。
+        configured.forEach((id, entry) -> {
+            var client = clients.get(entry.clientId());
+            if (client != null && id.equals(client.product())
+                    && WebEntry.valid(entry.url(), client.registration().getRedirectUris())) {
+                available.put(id, new Entry(entry.url(), client));
             }
-        }
+        });
         return new Entries(available, unsubscribed);
-    }
-
-    private static String prefix(InvitationFlow.Product product) {
-        return "iam.invitation.entries." + product.code() + ".";
     }
 
     private static Map<String, Object> unavailable(InvitationFlow.Product product, ErrorCode reason) {
         return Map.of("next", "UNAVAILABLE", "product_code", product.code(), "product_name", product.name(),
                 "reason", reason.name());
-    }
-
-    private static boolean validEntry(String entry, TenantAuthorizationFlow.Client client) {
-        URI uri = URI.create(entry);
-        String origin = BrowserOrigin.from(entry);
-        if (origin == null || entry.contains("@") || uri.getRawQuery() != null || uri.getRawFragment() != null) {
-            return false;
-        }
-        String path = browserPath(uri);
-        boolean sameOrigin = false;
-        for (String url : client.registration().getRedirectUris()) {
-            if (!origin.equals(BrowserOrigin.from(url))) continue;
-            sameOrigin = true;
-            URI callback = URI.create(url);
-            if (callback.getRawQuery() == null && path.equals(browserPath(callback))) return false;
-        }
-        return sameOrigin;
-    }
-
-    // 仅比较浏览器导航目标。保留重复斜线和编码的路径分隔符，不改动 OIDC 回调白名单原文。
-    private static String browserPath(URI uri) {
-        String path = URI.create(uri.toASCIIString()).getRawPath();
-        if (path.isEmpty()) return "/";
-        String[] segments = path.substring(1).split("/", -1);
-        var result = new ArrayList<String>();
-        for (int i = 0; i < segments.length; i++) {
-            String segment = segments[i];
-            String dots = segment.replace("%2e", ".").replace("%2E", ".");
-            if (".".equals(dots) || "..".equals(dots)) {
-                if ("..".equals(dots) && !result.isEmpty()) result.removeLast();
-                if (i == segments.length - 1) result.add("");
-            } else {
-                result.add(segment);
-            }
-        }
-        return "/" + String.join("/", result);
     }
 
     // 每次接续使用独立键，其他标签页的常规授权不会误消费。关联号本身不能作为身份凭证。

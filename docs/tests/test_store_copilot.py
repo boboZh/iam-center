@@ -35,8 +35,8 @@ class Registration(unittest.TestCase):
         for kind in ("internal", "public"):
             config = yaml.safe_load((DEPLOY / (kind + ".yml.example")).read_text())
             if kind == "public":
-                entry = config["iam"]["invitation"]["entries"]["FORM"]
-                self.assertEqual(set(entry), {"url", "client-id"})
+                self.assertNotIn("invitation", config["iam"])
+                self.assertNotIn("invitation", self.data["iam"])
             else:
                 self.assertTrue(config["server"]["ssl"]["enabled"])
                 self.assertEqual(config["server"]["ssl"]["client-auth"], "want")
@@ -79,39 +79,39 @@ class Registration(unittest.TestCase):
 
     def test_invitation_defaults_to_frontend_root(self):
         config = self.data["config"]
-        entry = self.data["iam"]["invitation"]["entries"]["FORM"]
-        self.assertEqual(entry["url"], config["BFF_ORIGIN"] + "/")
+        entry = self.data["product"]
+        self.assertEqual(entry["entry_url"], config["BFF_ORIGIN"] + "/")
         self.assertEqual(config.pop("BASE_URL"), "/")
         registration.check(self.data)
-        entry["url"] = config["BFF_ORIGIN"] + "/start"
+        entry["entry_url"] = config["BFF_ORIGIN"] + "/start"
         with self.assertRaisesRegex(registration.Mismatch, "BASE_URL"):
             registration.check(self.data)
 
     def test_invitation_matches_frontend_subpath_exactly(self):
         config = self.data["config"]
-        entry = self.data["iam"]["invitation"]["entries"]["FORM"]
+        entry = self.data["product"]
         config["BASE_URL"] = "/forms/"
-        entry["url"] = config["BFF_ORIGIN"] + "/forms/"
+        entry["entry_url"] = config["BFF_ORIGIN"] + "/forms/"
         registration.check(self.data)
         for path in ("/", "/forms", "/other/"):
             with self.subTest(path=path):
-                entry["url"] = config["BFF_ORIGIN"] + path
+                entry["entry_url"] = config["BFF_ORIGIN"] + path
                 with self.assertRaisesRegex(registration.Mismatch, "BASE_URL"):
                     registration.check(self.data)
         config["BASE_URL"] = "/forms"
-        entry["url"] = config["BFF_ORIGIN"] + "/forms"
+        entry["entry_url"] = config["BFF_ORIGIN"] + "/forms"
         with self.assertRaisesRegex(registration.Mismatch, "BASE_URL"):
             registration.check(self.data)
 
     def test_matching_frontend_path_still_requires_same_origin(self):
-        entry = self.data["iam"]["invitation"]["entries"]["FORM"]
-        entry["url"] = "https://other.example.test/"
+        entry = self.data["product"]
+        entry["entry_url"] = "https://other.example.test/"
         with self.assertRaisesRegex(registration.Mismatch, "^invitation URL$"):
             registration.check(self.data)
 
     def test_matching_frontend_path_cannot_be_another_registered_callback(self):
-        entry = self.data["iam"]["invitation"]["entries"]["FORM"]
-        self.data["web"]["redirect_uris"].append(entry["url"])
+        entry = self.data["product"]
+        self.data["web"]["redirect_uris"].append(entry["entry_url"])
         with self.assertRaisesRegex(registration.Mismatch, "^invitation URL$"):
             registration.check(self.data)
 
@@ -123,7 +123,7 @@ class Registration(unittest.TestCase):
 
     def test_rejects_deployment_drift(self):
         data = self.data
-        entry = data["iam"]["invitation"]["entries"]["FORM"]
+        entry = data["product"]
         service = data["iam"]["internal"]["services"][0]
         callback = data["web"]["redirect_uris"][0]
         for section, key, wrong in (
@@ -133,9 +133,9 @@ class Registration(unittest.TestCase):
             (data["mini"], "product_id", SAMPLE["member"]["account_id"]),
             (data["mini"], "client_type", "WX_MINI"),
             (data["web"], "redirect_uris", [callback + "/"]),
-            (entry, "client-id", data["mini"]["client_id"]),
-            (entry, "url", callback), (entry, "url", callback + "?x=1"),
-            (entry, "url", "https://other.example.test/start"),
+            (entry, "default_web_client_id", data["mini"]["client_id"]),
+            (entry, "entry_url", callback), (entry, "entry_url", callback + "?x=1"),
+            (entry, "entry_url", "https://other.example.test/start"),
             (service, "product-code", "OTHER"), (service, "sources", []),
             (data["config"], "redis_reader", "iam"),
         ):

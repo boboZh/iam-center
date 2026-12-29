@@ -15,10 +15,8 @@ import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.core.env.ConfigurableEnvironment;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.TestPropertySource;
-import org.springframework.test.context.support.TestPropertySourceUtils;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 
@@ -30,7 +28,6 @@ import static org.awaitility.Awaitility.await;
 @TestPropertySource(properties = "iam.sms.resend-seconds=1")
 class PortalBrowserE2E extends WebAuthFixture {
     @Autowired MockSmsGateway gateway;
-    @Autowired ConfigurableEnvironment environment;
     private static final int HTTPS_PORT = availablePort();
     @TempDir Path tempRoot;
 
@@ -166,7 +163,10 @@ class PortalBrowserE2E extends WebAuthFixture {
     @Test
     void adminProducts() throws Exception {
         platformAccount("PLATFORM_ADMIN");
-        browser("admin-products", "platform");
+        jdbc.update("UPDATE iam_product SET product_name='入口专测' WHERE id=?", product);
+        browser("admin-products", "platform", java.util.Map.of("web", web.getClientId()));
+        assertThat(jdbc.queryForObject("SELECT entry_url FROM iam_product WHERE id=?", String.class, product))
+                .isEqualTo("https://app.test/start");
         assertThat(jdbc.queryForObject("SELECT product_name FROM iam_product WHERE product_code='QC_STORES' AND status='ACTIVE'",
                 String.class)).isEqualTo("巡店检查");
     }
@@ -232,10 +232,8 @@ class PortalBrowserE2E extends WebAuthFixture {
                 INSERT INTO iam_tenant_subscription(tenant_id,product_id,starts_at)
                 SELECT ?,id,? FROM iam_product WHERE product_code='NO_ENTRY'
                 """, tenant, java.sql.Timestamp.from(clock.instant().minusSeconds(30)));
-        String prefix = "iam.invitation.entries." + jdbc.queryForObject(
-                "SELECT product_code FROM iam_product WHERE id=?", String.class, product) + ".";
-        TestPropertySourceUtils.addInlinedPropertiesToEnvironment(environment,
-                prefix + "url=https://app.test/start", prefix + "client-id=" + web.getClientId());
+        jdbc.update("UPDATE iam_product SET default_web_client_id=?, entry_url=? WHERE id=?",
+                web.getClientId(), "https://app.test/start", product);
         var input = new LinkedHashMap<String, Object>();
         input.put("scenario", "admin-invitation");
         input.put("params", parameters("tenant"));

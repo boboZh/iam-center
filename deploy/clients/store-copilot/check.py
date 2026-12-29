@@ -59,9 +59,8 @@ def check(data):
             and mini["client_id"] != web["client_id"], "IAM_MINI_CLIENT_ID")
     require(mini["wechat_app_id"] == config["wechat_app_id"], "wechat_app_id")
     require(origin + "/api/v1/bff/callback" in web["redirect_uris"], "redirect_uris")
-    entry = data["iam"]["invitation"]["entries"][code]
-    require(entry["client-id"] == web["client_id"], "invitation client-id")
-    target = https(entry["url"])
+    require(product.get("default_web_client_id") == web["client_id"], "default_web_client_id")
+    target = https(product.get("entry_url", ""))
     require(authority(target) == authority(https(origin))
             and not any(segment.lower().replace("%2e", ".") in (".", "..")
                         for segment in target.path.split("/")), "invitation URL")

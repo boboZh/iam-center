@@ -1,11 +1,13 @@
 <script setup lang="ts">
 import { ref, computed } from 'vue'
 import { api, type Product } from './api'
+import ProductEntry from './ProductEntry.vue'
 import Editor from './Editor.vue'
 import Records from './Records.vue'
 
 const list = ref<{refresh():void}>()
 const mode = ref<'新建产品'|'编辑名称'|'停用产品'|'启用产品'>()
+const entryProduct = ref<Product>()
 const item = ref<Product>()
 const name = ref('')
 const code = ref('')
@@ -37,16 +39,20 @@ async function save() {
   <!-- @vue-generic {Product} -->
   <Records ref="list" title="产品列表" path="products" search="产品名称或编码">
     <template #tools><button class="primary" @click="open('新建产品')">新建产品</button></template>
-    <template #head><th>产品名称</th><th>产品编码</th><th>全局状态</th><th>操作</th></template>
+    <template #head><th>产品名称</th><th>产品编码</th><th>产品入口地址</th><th>全局状态</th><th>操作</th></template>
     <template #default="{items}">
       <tr v-for="row in items" :key="row.product_id">
         <td>{{ row.product_name }}</td><td>{{ row.product_code }}</td>
+        <td>{{ row.entry_url || '未配置' }}</td>
         <td><span :class="row.status">{{ row.status === 'ACTIVE' ? '启用中' : '已停用' }}</span></td>
-        <td><button @click="open('编辑名称', row)">编辑名称</button>
+        <td><button @click="entryProduct = row">配置入口</button>
+          <button @click="open('编辑名称', row)">编辑名称</button>
           <button @click="open(row.status === 'ACTIVE' ? '停用产品' : '启用产品', row)">{{ row.status === 'ACTIVE' ? '停用' : '启用' }}</button></td>
       </tr>
     </template>
   </Records>
+  <ProductEntry v-if="entryProduct" :product="entryProduct" @close="entryProduct=undefined"
+    @saved="entryProduct=undefined; list?.refresh()" />
   <Editor v-if="mode" :title="mode" :submit="save" :action="mode" :danger="mode==='停用产品'"
     :disabled="!valid || !name.trim()" @close="mode=undefined">
     <template v-if="!item || mode==='编辑名称'">

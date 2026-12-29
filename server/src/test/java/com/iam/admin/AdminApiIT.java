@@ -1205,6 +1205,50 @@ class AdminApiIT extends ContainerIntegrationTest {
     }
 
     @Test
+    void productWebEntry() throws Exception {
+        String products = "/api/admin/products";
+        UUID id = jdbc.queryForObject("""
+                INSERT INTO iam_product(product_code,product_name) VALUES ('ENTRY','入口') RETURNING id
+                """, UUID.class);
+        UUID other = jdbc.queryForObject("""
+                INSERT INTO iam_product(product_code,product_name) VALUES ('OTHER','其他') RETURNING id
+                """, UUID.class);
+        mvc.perform(post("/api/admin/clients").header("Authorization", platform).contentType("application/json")
+                .content("""
+                        {"client_name":"entry-web","product_id":"%s","client_type":"WEB",
+                         "redirect_uris":["https://example.org/callback"]}
+                        """.formatted(id))).andExpect(status().isOk());
+        String client = jdbc.queryForObject("SELECT client_id FROM oauth2_registered_client WHERE client_name='entry-web'",
+                String.class);
+        String body = """
+                {"default_web_client_id":"%s","entry_url":"https://example.org/start"}
+                """.formatted(client);
+        String path = products + "/" + id;
+        mvc.perform(patch(path).header("Authorization", local).contentType("application/json")
+                .content(body)).andExpect(status().isForbidden());
+        mvc.perform(patch(products + "/" + other).header("Authorization", platform).contentType("application/json")
+                .content(body)).andExpect(status().isBadRequest());
+        mvc.perform(patch(path).header("Authorization", platform).contentType("application/json")
+                .content(body)).andExpect(status().isNoContent());
+        for (String bad : List.of(body.replace("start", "callback"), body.replace("start", "start?q"),
+                body.replace("example.org", "other.org"), body.replace("https", "http"),
+                body.replace(client, "iam-admin-web"), "{\"entry_url\":null}")) {
+            mvc.perform(patch(path).header("Authorization", platform).contentType("application/json")
+                    .content(bad)).andExpect(status().isBadRequest());
+        }
+        mvc.perform(patch(path).header("Authorization", platform).contentType("application/json")
+                .content("{\"product_name\":\"改名\"}")).andExpect(status().isNoContent());
+        mvc.perform(get(products).header("Authorization", platform).param("keyword", "ENTRY"))
+                .andExpect(jsonPath("$.items[0].default_web_client_id").value(client))
+                .andExpect(jsonPath("$.items[0].entry_url").value("https://example.org/start"));
+        mvc.perform(patch(path).header("Authorization", platform).contentType("application/json")
+                .content("{\"default_web_client_id\":null,\"entry_url\":null}")).andExpect(status().isNoContent());
+        mvc.perform(get(products).header("Authorization", platform).param("keyword", "ENTRY"))
+                .andExpect(jsonPath("$.items[0].default_web_client_id").doesNotHaveJsonPath())
+                .andExpect(jsonPath("$.items[0].entry_url").doesNotHaveJsonPath());
+    }
+
+    @Test
     void clientSecretsAndConfiguration() throws Exception {
         String base = "/api/admin/clients";
         UUID product = jdbc.queryForObject("""

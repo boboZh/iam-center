@@ -21,7 +21,7 @@
 ### 平台引导、产品和客户端
 
 1. 引导器从外置凭证初始化 `iam-admin-web`、首个 PLATFORM 超管和 ACTIVE 签名密钥。专用账号有 username、无 phone，初始 `must_change_password=true`，须先由数据库运维换密并清除此标记，禁止进入应用改密流程。只有管理客户端可无 product_id。普通注册接口只登记业务客户端。
-2. [建产品](#createproduct)写 `iam_product(id,product_code,product_name,status)`。id 为生成的 UUID，对外称 product_id。编码唯一、符合 `^[A-Z][A-Z0-9_]{0,31}$`，保留 IAM_ADMIN。名称非空白，初始 ACTIVE。更名和启停用 [PATCH](#updateproduct)，无改码或删除入口。
+2. [建产品](#createproduct)写 `iam_product(id,product_code,product_name,status)`。id 为生成的 UUID，对外称 product_id。编码唯一、符合 `^[A-Z][A-Z0-9_]{0,31}$`，保留 IAM_ADMIN。名称非空白，初始 ACTIVE。更名、启停和配置入口用 [PATCH](#updateproduct)，无改码或删除入口。登记 WEB 后在产品目录成对保存 default_web_client_id 和 entry_url，两项同时传 null 清空，省略则保留。保存和邀请接续时均核对同产品 WEB 及入口与回调同源。
 3. [登记客户端](#registerclient)按 product_id 查产品。同一事务插入 `oauth2_registered_client` 和 `iam_client_metadata`。请求不得携带 client_id 或 client_secret，否则返回 400。IAM 以 cli_ 加去掉连字符的小写 UUID v4 生成公开 client_id，由 sas_client_identifier 唯一索引兜底。冲突时回滚并重新生成，禁止覆盖已有记录。两类客户端均从响应 client.client_id 取得标识。client_name 最多 200 字符。扩展表主外键 registered_client_id 指向 SAS 内部 id。业务受众用扩展表 product_id 关联产品得到，不能由调用方临时指定。
 4. WEB 要求至少一个互异的 redirect_uris，单条和含分隔符的整列均 ≤1000 字符。按默认 SAS 映射拒绝原始逗号，回读集合须一致。配置 Basic、授权码与刷新、S256、openid。登记和轮换时分别用安全随机数生成器生成 32 字节，按无填充 Base64URL 编码为 client_secret。IAM 仅存单向哈希，明文一次交 BFF。扩展表三个微信字段为 NULL。
 5. WECHAT_MINI 要求非空白 wechat_app_id、wechat_app_secret，密钥仅加密入库，替换时重新提交，不回显。所有业务产品都可登记小程序。返回 client，无 client_secret。两类都记录 client_type，按客户端类型隔离授权入口，禁止小程序走 Web 兑换。

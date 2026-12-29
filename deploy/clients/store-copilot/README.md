@@ -11,3 +11,9 @@
 此单产品示例按一个指定发送小程序核对。分别填写 STORE_API_CERT_SHA256、STORE_WORKER_CERT_SHA256，配套 STORE_API_SOURCE_CIDR、STORE_WORKER_SOURCE_CIDR 取直连来源。每个环境单独核实 AppID 和 IAM_MINI_CLIENT_ID。两个进程分别挂载证书与私钥，轮换时追加同服务、同产品的新指纹，复验后删除旧指纹。禁止共用证书或将后台私钥挂载到 API。
 
 只在拟开通 C07 的内网实例上合并 wechat 块。按操作指定允许的 clients，登记摘录核对单客户端、双操作已开通场景。STORE_WECHAT_TOKEN_PER_MINUTE 与 STORE_WECHAT_RECIPIENT_PER_MINUTE 独立配置，超时样例接受正整数 ms 或 s。示例 60、450 和并发 2 均为合成值。逐条解析按 5 次/秒已达 300 次/分钟，另计意愿、跳过、重试与突发。按[实际环境](../../../docs/store-copilot-integration.md#工单-26-微信后台服务)复测线程、请求延迟与连接池后再分配。凭据权限覆盖整个 Worker 进程，撤权无法召回已签发的微信凭据。
+
+## 本机巡店 Web 联调
+
+在 IAM 项目根目录运行 `./deploy/clients/store-copilot/local-internal.sh`，另开终端运行巡店后端。需要 OpenSSL 3、Java 21 和已打包的本仓服务。首次或代码更新后执行 `(cd server && mvn -DskipTests package)`。保持公共 IAM、数据库和 Redis 运行，脚本复用 local 配置，仅在 127.0.0.1:9443 接受双向 TLS。
+
+首次启动在 Git 忽略的 deploy/tls/store-local 生成本地 CA、服务端和 store-api 证书。仅向巡店 API 提供 store-api.pem、store-api.key、ca.pem 的路径。CA 私钥留在 IAM，勿导入系统信任库。该实例只登记本机 STORE_COPILOT 的 store-api，不含 Worker。叶证书有效期 365 天，到期后停内网服务、移走旧证书目录并重新运行脚本，重启巡店服务。

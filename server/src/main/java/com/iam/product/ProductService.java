@@ -5,6 +5,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.databind.PropertyNamingStrategies;
 import com.fasterxml.jackson.databind.annotation.JsonNaming;
 import com.iam.audit.SecurityAudit;
@@ -22,7 +23,13 @@ import org.springframework.transaction.support.TransactionTemplate;
 public class ProductService {
     public enum Status { ACTIVE, DISABLED }
     @JsonNaming(PropertyNamingStrategies.SnakeCaseStrategy.class)
-    public record Product(UUID productId, String productCode, String productName, Status status) {}
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    public record Product(UUID productId, String productCode, String productName, Status status,
+                          String defaultWebClientId, String entryUrl) {
+        public Product(UUID productId, String productCode, String productName, Status status) {
+            this(productId, productCode, productName, status, null, null);
+        }
+    }
     public record Page(List<Product> items, long page, int size, long total) {}
 
     private final JdbcTemplate jdbc;
@@ -71,7 +78,7 @@ public class ProductService {
             // 同一条查询共享快照。即使请求的页为空，左连接也会保留总数。
             return jdbc.query("""
                     WITH matching AS NOT MATERIALIZED (
-                        SELECT id, product_code, product_name, status
+                        SELECT id, product_code, product_name, status, default_web_client_id, entry_url
                         FROM iam_product
                         WHERE strpos(lower(product_code), lower(?)) > 0 OR strpos(lower(product_name), lower(?)) > 0
                     )
@@ -86,7 +93,8 @@ public class ProductService {
                 do {
                     if (row.getString("product_code") != null) {
                         items.add(new Product(row.getObject("id", UUID.class), row.getString("product_code"),
-                                row.getString("product_name"), Status.valueOf(row.getString("status"))));
+                                row.getString("product_name"), Status.valueOf(row.getString("status")),
+                                row.getString("default_web_client_id"), row.getString("entry_url")));
                     }
                 } while (row.next());
                 return new Page(items, page, size, total);
@@ -95,20 +103,26 @@ public class ProductService {
     }
 
     public AuthStateService.Result update(UUID actor, UUID id, String name, Status status) {
+        return update(actor, id, name, status, null);
+    }
+
+    // 未提供入口时保留原配置，显式提交两个 null 时清空。
+    public AuthStateService.Result update(UUID actor, UUID id, String name, Status status, WebEntry entry) {
         AuthStateTransactions.requireOutsideTransaction();
         return audit.execute(actor, null, "PRODUCT_UPDATE", String.valueOf(id), () -> {
             List<AuthStateKey> keys = transaction.execute(tx -> {
                 access.lockPlatformAdmin(actor);
-                if (id == null || name == null && status == null) {
+                if (id == null || name == null && status == null && entry == null) {
                     throw new BusinessException(ErrorCode.INVALID_REQUEST);
                 }
                 if (name != null) {
                     validateName(name);
                 }
                 var affected = affectedKeys(id, status);
+                validateEntry(id, entry);
                 // 没有受影响的授权键时，在同一产品行锁内完成变更。
                 if (affected.isEmpty()) {
-                    updateRow(id, name, status);
+                    updateRow(id, name, status, entry);
                 }
                 return affected;
             });
@@ -120,8 +134,9 @@ public class ProductService {
                 if (!keys.equals(affectedKeys(id, status))) {
                     throw new BusinessException(ErrorCode.RESOURCE_CONFLICT);
                 }
+                validateEntry(id, entry);
             }, () -> {
-                updateRow(id, name, status);
+                updateRow(id, name, status, entry);
                 int updated = jdbc.update("""
                         UPDATE iam_tenant_subscription SET entitlement_version=entitlement_version+1
                         WHERE product_id=?
@@ -154,7 +169,26 @@ public class ProductService {
 
     private record LockedProduct(String code, Status status) {}
 
-    private void updateRow(UUID id, String name, Status status) {
+    private void validateEntry(UUID id, WebEntry entry) {
+        if (entry == null || entry.clientId() == null && entry.url() == null) return;
+        var callbacks = jdbc.queryForList("""
+                SELECT c.redirect_uris FROM oauth2_registered_client c
+                JOIN iam_client_metadata m ON m.registered_client_id=c.id
+                WHERE c.client_id=? AND m.product_id=? AND m.client_type='WEB'
+                FOR SHARE OF c,m
+                """, String.class, entry.clientId(), id);
+        if (callbacks.isEmpty() || callbacks.getFirst() == null || entry.url() == null
+                || !WebEntry.valid(entry.url(), List.of(callbacks.getFirst().split(",")))) {
+            throw new BusinessException(ErrorCode.INVALID_REQUEST);
+        }
+    }
+
+    private void updateRow(UUID id, String name, Status status, WebEntry entry) {
+        if (entry != null) {
+            jdbc.update("UPDATE iam_product SET default_web_client_id=?, entry_url=? WHERE id=?",
+                    entry.clientId(), entry.url(), id);
+        }
+        if (name == null && status == null) return;
         jdbc.update("""
                 UPDATE iam_product SET product_name=coalesce(?,product_name), status=coalesce(?,status)
                 WHERE id=?

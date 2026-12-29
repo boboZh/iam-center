@@ -171,6 +171,12 @@ CREATE TABLE oauth2_authorization (
 );
 
 CREATE UNIQUE INDEX sas_client_identifier ON oauth2_registered_client(client_id);
+
+ALTER TABLE iam_product
+    ADD COLUMN default_web_client_id varchar(100) REFERENCES oauth2_registered_client(client_id),
+    ADD COLUMN entry_url text,
+    ADD CONSTRAINT product_web_entry_pair CHECK ((default_web_client_id IS NULL) = (entry_url IS NULL));
+
 CREATE INDEX sas_code ON oauth2_authorization(authorization_code_value);
 CREATE INDEX sas_state ON oauth2_authorization(state);
 -- 自定义授权存储剥离原始 RT，含 attributes/metadata，续签只查 iam_refresh_token。

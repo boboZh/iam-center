@@ -1,0 +1,10 @@
+{
+  "files": {
+    "errors.json": "115687e7b96cb3d23cdb93ce5e31422bc974546dd0d891a58f6d9501422fb819",
+    "internal.json": "82d33efda5eabd648a83ed2c4415f227d63bd0e3c61ac4feb7200ea0536db7a6",
+    "publisher.json": "8505a82b81a3a07532e0d4f92f22ce2fc9992ac35d9252ab43afa034404dffe9",
+    "workspace.json": "4993009df26eac5974ec65fdaf79d3b4bde8976376356442fd29b8fbc9faf951"
+  },
+  "source_sha256": "a4af7a2e73f7b874ab0abf374f117bdfbf1e2e070a8a85585d5dc66e6100d186",
+  "version": "3.0.0-draft.3"
+}

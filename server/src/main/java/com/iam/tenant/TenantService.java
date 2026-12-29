@@ -12,6 +12,7 @@ import com.iam.identity.AccountAccessService;
 import com.iam.identity.AccountPasswordEncoder;
 import com.iam.identity.AccountPasswordPolicy;
 import com.iam.infrastructure.AuthStateKey;
+import com.iam.org.OrganizationInitializer;
 import com.iam.token.AuthStateService;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
@@ -23,6 +24,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 public class TenantService {
     public enum Status { ACTIVE, DISABLED }
 
+    private final OrganizationInitializer organization;
     private final AuthStateService states;
     private final JdbcTemplate jdbc;
     private final TransactionTemplate transaction;
@@ -31,7 +33,9 @@ public class TenantService {
     private final AccountPasswordEncoder encoder;
 
     public TenantService(JdbcTemplate jdbc, TransactionTemplate transaction, AccountAccessService access,
-                         TenantCodeService codes, AccountPasswordEncoder encoder, AuthStateService states) {
+                         TenantCodeService codes, AccountPasswordEncoder encoder, AuthStateService states,
+                         OrganizationInitializer organization) {
+        this.organization = organization;
         this.states = states;
         this.jdbc = jdbc;
         this.transaction = transaction;
@@ -69,6 +73,7 @@ public class TenantService {
             if (inserted != 1) {
                 throw new IllegalStateException("初始管理员成员关系写入失败");
             }
+            organization.createRoot(tenant.tenantId());
             return new Created(tenant, accountId, available.username(), password);
         });
     }

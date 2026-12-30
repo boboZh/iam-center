@@ -1,5 +1,45 @@
 # 开发问题与结论
 
+## 2026-12-30 · V2 节点查询必填 `purpose` 与 M3 后置确认（已确认）
+
+- **Q25 · 节点查询必填 `purpose`（`OQ-NODE`）**　内网 `POST /internal/iam/v2/tenants/{tenant_id}/nodes`（`searchNodes`）与巡店 `GET /api/v2/me/nodes`（`getNodes`）均将 `purpose` 改为必填、无默认值，省略或传非法值统一返回 `400 INVALID_REQUEST`（与 `/scope`、`/check`、`/filter`、`/stores/batch`、`/jobs/check`、`/candidates`、`/eligibility` 保持一致；不移用 `POST /api/v2/me/actions` 的 `default: OPEN`）。在当前有效授权范围内，节点按 `effective_status` 过滤：`NEW` 仅返回 `ACTIVE`；`OPEN` 返回 `ACTIVE` 与 `DISABLED`（不含 `ARCHIVED`）；`HISTORY` 返回 `ACTIVE`、`DISABLED` 与 `ARCHIVED`。
+- **M3-GATE · M3 扫码入企继续后置确认**　确认 `M3-GATE` 继续维持后置，首轮（M1/M2/M4-05）沿用现有手机号定向邀请 + V2 授权，不将 `M3-01`、`M3-02` 纳入首轮可执行范围。待第一轮 M4-05 两仓联验（AC01–AC08、AC10–AC14）通过并运行稳定后，由责任人确认另开第二轮规划，补齐 M3 两表（`iam_join_code`、`iam_join_application`）完整 DDL/约束、8 路径/10 操作 OpenAPI 契约与 AC09 细化用例后再放行。
+
+## 2026-12-30 · V2 受托人持有人查询与全企授角边界（已确认）
+
+- **Q23 · 角色持有人查询归属（`TENANT_ADMIN` 独占）**　`GET /api/v2/tenants/{tenant_id}/roles/{role_id}/holders` 由企业专用管理员（`TENANT_ADMIN`）独占，用于角色管理页查看全企持有人与评估影响面，不挂在 `role.read` 或 `member.read` 下，不向受委派个人（`DELEGATE`）开放。受托人按角色筛选自身 `USE` 范围内成员统一使用 `GET /members?role_id=...`（仅校验 `member.read` 并按 `USE` 范围裁剪）。
+- **Q24 · 全企业受托人分配 `TENANT` 策略业务角色**　允许管理域策略为 `scope_type = TENANT` 的全企业受托人按 `assignable_roles` 白名单分配 `TENANT` 策略业务角色（仍受禁自授、禁再委派管理域角色约束），此时 `assign_node_ids` 可留空表示全企业。判定全企业受托人的唯一标准为源管理角色在 IAM 公共管理域的 `scope_type = TENANT`，非 `TENANT` 策略的管理角色（即使 `assign_node_ids` 选中总部节点）一律禁止分配 `TENANT` 策略业务角色，且 `PUT /roles/{role_id}/delegation` 配置阶段同步拦截。
+
+## 2026-12-30 · V2 多产品取权模式（已确认）
+
+- **Q22 · 角色优先与门店优先分层**　IAM 统一维护组织树、门店、归属/管辖、角色、授权与改权强制重登（现有 V2 17 表数据模型完全支持，不因消费模式改表），消费侧按产品形态并存两种取权模式，不强行统一前端交互：
+  1. **角色优先（巡店沿用）**　保持先选角色再选视角（门店/区域/全范围）、单授权生效，支撑区域/跨店写操作、总部运营配置及同区域角色职责隔离（如 Q21 督导与执行总监）。
+  2. **门店优先 + 区域只读预览（记账定案；排班接入时按实际业务选定）**　前端按本人有效授权的门店并集登录并切换具体门店；切店后自动筛选覆盖该门店的全部有效授权并在当前门店内合并权限（无需店内切角色，同操作不同数据范围在当前门店内按较宽范围生效，严禁跨店拼接）；记账全部写操作（含审批、付款等）均锁定当前登录门店，不在大区视角发起写操作，需操作他店时由用户自行切店；统计/看板页可直接预览有效授权覆盖的大区/跨店汇总数据（跨区兼职按实际管辖范围计算，不随当前登录门店推导），且仅限只读预览。
+  3. **实施分期**　本轮仅定原则与口径，第一轮 M1/M2/M4 继续聚焦巡店交付，不改动现行 V2 第一轮 OpenAPI 与数据库方案；记账所需的门店优先内网扩展接口（跨授权可进门店查询、按当前门店合并鉴权、跨授权只读统计范围解析）待记账接入前再补充契约并实施。详见[跨仓设计决策](iam-store-rbac/07-platform-v2-decisions.md#多产品取权模式)。
+
+## 2026-12-30 · V2 巡店内置角色（已确认）
+
+- **Q21 · 执行总监范围**　采用 `ORG_SUBTREE`，默认跟随当前任职的全部 `MANAGE` 分支，无管辖时门店范围为空。允许显式收窄。与督导共用范围策略，操作集独立，内置模板中仅督导有发起巡查权。见[首版模板](platform-v2/01-requirements.md#巡店首版内置角色)和[授权契约](platform-v2/03-contract.md#巡店执行总监的发布与授权)。
+
+## 2026-12-30 · V2 候选资格（已确认）
+
+- **Q20 · 分配前资格与本人职责**　[两条候选接口](platform-v2/03-contract.md#候选查询与资格复验)统一必填 `candidate_scope`。具体责任可用 `ALLOW_SELF`，整体管理用 `EXCLUDE_SELF`，逐授权检查全部操作和门店。候选结果不授予业务读写权限。[R11 与 AC10](platform-v2/01-requirements.md)覆盖转派、交班与失权复验。
+
+## 2026-12-29 · 公共底座 V2 评审
+
+- **Q18 已确认 · 组织与授权边界**　见[跨仓设计决策](iam-store-rbac/07-platform-v2-decisions.md)。组织、权限目录、角色、委派和扫码审核归 IAM。按当前角色、门店或组织视角按需取权，不下发全部权限和门店。管理员调店或改权后，受影响员工必须重新登录。业务保留实际责任和状态校验。门店调区未结工作随店走，改名保留 ID 和必要历史快照。当前只有联调数据，V2 采用新环境初始化，免做历史迁移与旧版兼容。现行代码尚未切换。
+- **Q19 已确认 · V2 M0 评审收敛与 M3 后置**　2026-12-29 复评确认五项设计修订并已同步至 [docs/platform-v2](platform-v2/01-requirements.md)：
+  1. **JWT 与统一回源**：V2 业务访问令牌直接新增 `authz_version` 声明，合并内网回源为单次原子 `/auth-state`，取消独立 `iam:session:authz:S` 键。
+  2. **委派收敛为 `ASSIGN`-only**：受委派个人（`DELEGATE`）仅保留角色分配与组织/成员受限管理，移除 `iam_delegated_permission` 与共享角色 `EDIT`；角色定义、产品域权限与委派配置收归 `TENANT_ADMIN` 独占，保留非全企业受托人禁授 `TENANT` 角色校验。
+  3. **对称 `MANAGE + ORG_SUBTREE`**：`iam_member_node(MANAGE)` 为所辖节点唯一事实源，`ORG_SUBTREE` 授权 `use_node_ids` 留空默认继承 `MANAGE`（仅少数需缩小时可选填收窄），与 `BELONG + OWN_STORES` 对称，避免调岗分步重配与多次重登。
+  4. **组织结构与展示资料分版本 + 万店查询优化**：拆分 `org_authz_version`（结构变更，受 `BLOCKED` 保护）与 `org_directory_version`（展示与经营资料变更，不阻塞请求、不失效鉴权缓存）；`/directory` 支持增量同步；内网新增 `/scope` 返回范围谓词、`/check` 返回逐操作明细；`X-Policy-Revision` 改为仅配合 `POST /preview` 的可选头。
+  5. **M3 扫码入企后置与规则确认**：M3 与 M4 巡店切换解耦并后置，第一轮暂不落 `iam_join_code`、`iam_join_application` 两表及对应 10 个操作（沿用定向邀请 + V2 授权）。M3 确认采用 H5 扫码（微信内直接扫码打开）+ 短信核验、提交申请时再建账号、码过期或手动撤销仅禁止新申请提交而不自动作废已提交待审申请。
+
+## 2026-12-29 · 账号额度与登录限制
+
+- **Q16 待确认 · 收费口径**　需要按租户开通的产品和账号数量限制使用。具体收费方案尚未确定。同一员工同时使用巡店和排班，是按产品各占一个名额，还是在租户内共占一个名额，待商业方案确认。还需明确专用管理员、只有基础访问资格的成员、临时禁用和停订期间的计数，以及名额释放和降配规则。暂不固定额度归属或计费时点。
+- **Q17 待确认 · 登录限制**　用户明确暂不确定登录限制。账号全局一个登录端、Web 与小程序各一个、按产品限制等均为[评估选项](iam-store-rbac/06-account-limits-review.md)，未选定默认方案。独立于 Q18 已确认的调店、改权强制重登规则。
+
 ## 2026-12-27 · IAM–Store 身份契约版本
 
 - **Q15 已确认**　[跨仓发布约定](../../integration/docs/iam-store-rbac/03-contract-changes.md#兼容测试和发布)要求对不兼容的身份契约升版。IAM 目录已增加必填 `membership_id`，旧 Store 消费子集仍只接受四个字段，新旧版本不能混用。用户确认 IAM 的 OpenAPI `info.version` 升至 2.0.0，保留文件名和 URL，同步本仓说明与版本比对。Store 在 M4 跟进。

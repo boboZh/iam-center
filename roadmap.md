@@ -3,6 +3,17 @@
 > [公共底座 V2 决策](docs/iam-store-rbac/07-platform-v2-decisions.md) · [重构前的进度与测试记录](docs/archive/v1/roadmap.md)
 > 文末保留租户编码、邀请及登录决策，供相关任务按章节查阅。
 
+## 2026-12-30 21:44（北京时间） · M0-02-I 空库样本与生产方契约
+
+- [空库回归](server/src/test/java/com/iam/infrastructure/PlatformV2SchemaIT.java)在 PostgreSQL 16.16 测试容器内从 `template0` 新建独立库，确认库名、版本、本地套接字和空库后依次执行基线、V2 DDL 和约束样本。基线已含 V17，样本库不叠加迁移。核对新增 17 表、样本回滚和管理域种子保留。
+- [生产方回归](docs/tests/test_platform_v2_producer.py)从含 Q25 的 draft.4 生成[发布、管理、内网子集及夹具](server/src/test/resources/platform-v2/producer/)，分别含 1、26、12 个操作。核对引用闭包、请求与响应头、安全方案、14 个错误码、候选主体互斥和两端节点用途。源文件和派生文件共 7 项 SHA-256 通过。
+- Python 3.11.12 契约检查通过 34 个正例、57 个反例，文档测试 81 项通过。Java 21.0.6、Maven 3.9.9、Testcontainers 下 226 项单元测试和 1 项指定集成测试通过。仅验证设计与空库样本，未验正式 V2 Flyway 迁移、并发事务、运行时鉴权、缓存及双端业务流程。
+
+## 2026-12-30 21:39（北京时间） · M0-01-I 首轮设计与双仓验收覆盖
+
+- [设计回归](docs/tests/test_platform_v2.py)核对 Q18–Q25、首轮 15 张设计卡、12 项需求和 13 项 AC，单列 M3 两卡、R09、R10 和 AC09。WX-03 的 5 项指纹按 `ae11d06` 核验，现行 2.1.0 双向核对 17 项消费操作和 57 个引用组件。单仓自测与跨仓检查分开。
+- Python 3.11.12 双仓并排复验，draft.4 的 38 路径、44 操作、51 模型、17 表清单通过，文档测试 74 项、显式配对测试 17 项通过。该卡未执行 SQL、服务切换或业务联验。
+
 ## 2026-12-30 15:42（北京时间） · V2 节点查询必填 `purpose` 与 M3 后置确认（Q25、OQ-NODE、M3-GATE）
 
 - **变更内容**　在 [open-questions.md](docs/open-questions.md) 登记 Q25（`OQ-NODE`）与 `M3-GATE` 已确认结论，并同步修订 [OpenAPI 草案](docs/platform-v2/openapi.yaml)、[接口契约](docs/platform-v2/03-contract.md)、[需求与验收](docs/platform-v2/01-requirements.md)、[开发计划](docs/platform-v2/04-delivery.md) 及 [契约校验脚本](docs/platform-v2/check-contract.py)：

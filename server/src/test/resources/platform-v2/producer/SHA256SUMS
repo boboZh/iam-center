@@ -1,0 +1,7 @@
+4860134f8003d0319df1636f2c5ee427229d612ae4306e1b2a7774117852f276  docs/platform-v2/openapi.yaml
+35d6c631938a950e134fe5750262cd94fc966caaa059d4b3d4240ffc81176e02  docs/platform-v2/03-contract.md
+d0e0a8dbdaeaa4f0631af86cec233ce3536d6f61ae1200e016da4acff7f47857  server/src/test/resources/platform-v2/producer/publisher.json
+551be910d67821e64f46bcede923ca6071b413a43f284b316532ce8aedff110c  server/src/test/resources/platform-v2/producer/management.json
+ff2842df5fab57c3d7bb8da0fb8de249de778dd6c03f80b8220fc8d28569674d  server/src/test/resources/platform-v2/producer/internal.json
+36ff982708bb748a0e6133f9858ecf1486bc1900874cce3e8a04bb69405d046f  server/src/test/resources/platform-v2/producer/fixtures.json
+77c366d846c69835d7853e59d279918c06446a525134467815e71cc57fb9309f  server/src/test/resources/platform-v2/producer/errors.json

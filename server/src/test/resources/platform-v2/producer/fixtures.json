@@ -1,0 +1,857 @@
+{
+  "publishCatalog": {
+    "version": 1,
+    "permissions": [
+      {
+        "permission_code": "example.read",
+        "name": "示例读取",
+        "module": "示例",
+        "clients": [
+          "WEB"
+        ],
+        "scope_kind": "STORE",
+        "qualification": false,
+        "configurable": true
+      }
+    ],
+    "templates": [
+      {
+        "template_code": "EXAMPLE",
+        "name": "示例",
+        "scope_type": "OWN_STORES",
+        "permission_codes": [
+          "example.read"
+        ]
+      }
+    ]
+  },
+  "examples": {
+    "TemplateInput": {
+      "template_code": "DIRECTOR",
+      "name": "执行总监",
+      "scope_type": "ORG_SUBTREE",
+      "permission_codes": [
+        "memo.create",
+        "memo.own.read",
+        "memo.handover.assign",
+        "memo.card.create",
+        "memo.convert",
+        "inspection.received.read",
+        "inspection.card.create",
+        "inspection.card.update",
+        "inspection.card.discard",
+        "inspection.evaluate",
+        "inspection.confirm",
+        "action.read",
+        "action.rectify.review",
+        "action.prep.review",
+        "action.prep.complete",
+        "action.prep.close",
+        "action.plan.progress",
+        "action.plan.review",
+        "action.plan.create",
+        "action.transfer",
+        "action.defer",
+        "handover.reviewer.receive",
+        "handover.inspection.receive",
+        "memo.ai.retry",
+        "notification.read",
+        "notification.mark"
+      ]
+    },
+    "GrantInput": {
+      "role_id": "77777777-7777-4777-8777-777777777777",
+      "product_id": "33333333-3333-4333-8333-333333333333",
+      "use_node_ids": []
+    },
+    "NewNode": {
+      "kind": "STORE",
+      "name": "杭州一店",
+      "store_code": "HZ01",
+      "parent_id": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+      "lifecycle_stage": "PREPARING",
+      "planned_opening_date": "2027-03-01"
+    },
+    "EditNode": {
+      "lifecycle_stage": "RAMP_UP",
+      "actual_opening_date": "2027-03-03",
+      "address": null
+    },
+    "Node": {
+      "id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+      "parent_id": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+      "kind": "STORE",
+      "name": "杭州一店",
+      "store_code": "HZ01",
+      "status": "ACTIVE",
+      "effective_status": "ACTIVE",
+      "revision": 2,
+      "directory_version": 5,
+      "lifecycle_stage": "RAMP_UP",
+      "planned_opening_date": "2027-03-01",
+      "actual_opening_date": "2027-03-03"
+    },
+    "Delegation": {
+      "assignable_roles": [
+        {
+          "role_id": "55555555-5555-4555-8555-555555555555",
+          "product_id": "77777777-7777-4777-8777-777777777777"
+        }
+      ]
+    },
+    "Check": {
+      "subject": {
+        "account_id": "11111111-1111-4111-8111-111111111111",
+        "membership_id": "44444444-4444-4444-8444-444444444444",
+        "client_id": "cli_demo",
+        "sid": "33333333-3333-4333-8333-333333333333"
+      },
+      "context": {
+        "role_id": "55555555-5555-4555-8555-555555555555",
+        "grant_id": "66666666-6666-4666-8666-666666666666",
+        "view": {
+          "kind": "STORE",
+          "id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+        },
+        "context_version": "8"
+      },
+      "operations": [
+        "inspection.create",
+        "inspection.export"
+      ],
+      "store_ids": [
+        "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+      ],
+      "purpose": "NEW",
+      "org_authz_version": 28,
+      "authz_version": 103
+    },
+    "Decision": {
+      "allowed": false,
+      "restriction": "DENY",
+      "operation_results": [
+        {
+          "operation": "inspection.create",
+          "allowed": true,
+          "restriction": "NONE"
+        },
+        {
+          "operation": "inspection.export",
+          "allowed": false,
+          "restriction": "DENY"
+        }
+      ],
+      "org_authz_version": 28,
+      "authz_version": 103,
+      "max_age_seconds": 15
+    },
+    "ScopeDescriptor": {
+      "allowed": true,
+      "mode": "SUBTREE_ROOTS",
+      "restriction": "NONE",
+      "root_node_ids": [
+        "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
+      ],
+      "org_authz_version": 28,
+      "authz_version": 103,
+      "max_age_seconds": 15
+    },
+    "Error": {
+      "code": "REAUTH_REQUIRED",
+      "message": "您的门店或角色权限已变更，请重新登录。",
+      "request_id": "demo-reauth-001"
+    }
+  },
+  "searchNodes": {
+    "valid": [
+      {
+        "role_id": "55555555-5555-4555-8555-555555555555",
+        "subject": {
+          "account_id": "11111111-1111-4111-8111-111111111111",
+          "membership_id": "44444444-4444-4444-8444-444444444444",
+          "client_id": "cli_demo",
+          "sid": "33333333-3333-4333-8333-333333333333"
+        },
+        "org_authz_version": 28,
+        "authz_version": 103,
+        "purpose": "NEW"
+      },
+      {
+        "role_id": "55555555-5555-4555-8555-555555555555",
+        "subject": {
+          "account_id": "11111111-1111-4111-8111-111111111111",
+          "membership_id": "44444444-4444-4444-8444-444444444444",
+          "client_id": "cli_demo",
+          "sid": "33333333-3333-4333-8333-333333333333"
+        },
+        "org_authz_version": 28,
+        "authz_version": 103,
+        "purpose": "OPEN"
+      },
+      {
+        "role_id": "55555555-5555-4555-8555-555555555555",
+        "subject": {
+          "account_id": "11111111-1111-4111-8111-111111111111",
+          "membership_id": "44444444-4444-4444-8444-444444444444",
+          "client_id": "cli_demo",
+          "sid": "33333333-3333-4333-8333-333333333333"
+        },
+        "org_authz_version": 28,
+        "authz_version": 103,
+        "purpose": "HISTORY"
+      }
+    ],
+    "invalid": [
+      {
+        "role_id": "55555555-5555-4555-8555-555555555555",
+        "subject": {
+          "account_id": "11111111-1111-4111-8111-111111111111",
+          "membership_id": "44444444-4444-4444-8444-444444444444",
+          "client_id": "cli_demo",
+          "sid": "33333333-3333-4333-8333-333333333333"
+        },
+        "org_authz_version": 28,
+        "authz_version": 103
+      },
+      {
+        "role_id": "55555555-5555-4555-8555-555555555555",
+        "subject": {
+          "account_id": "11111111-1111-4111-8111-111111111111",
+          "membership_id": "44444444-4444-4444-8444-444444444444",
+          "client_id": "cli_demo",
+          "sid": "33333333-3333-4333-8333-333333333333"
+        },
+        "org_authz_version": 28,
+        "authz_version": 103,
+        "purpose": "UNKNOWN"
+      },
+      {
+        "role_id": "55555555-5555-4555-8555-555555555555",
+        "subject": {
+          "account_id": "11111111-1111-4111-8111-111111111111",
+          "membership_id": "44444444-4444-4444-8444-444444444444",
+          "client_id": "cli_demo",
+          "sid": "33333333-3333-4333-8333-333333333333"
+        },
+        "org_authz_version": 28,
+        "authz_version": 103,
+        "purpose": ""
+      }
+    ]
+  },
+  "getNodes": {
+    "valid": [
+      {
+        "role_id": "55555555-5555-4555-8555-555555555555",
+        "purpose": "NEW"
+      },
+      {
+        "role_id": "55555555-5555-4555-8555-555555555555",
+        "purpose": "OPEN"
+      },
+      {
+        "role_id": "55555555-5555-4555-8555-555555555555",
+        "purpose": "HISTORY"
+      }
+    ],
+    "invalid": [
+      {
+        "role_id": "55555555-5555-4555-8555-555555555555"
+      },
+      {
+        "role_id": "55555555-5555-4555-8555-555555555555",
+        "purpose": "UNKNOWN"
+      },
+      {
+        "role_id": "55555555-5555-4555-8555-555555555555",
+        "purpose": ""
+      }
+    ]
+  },
+  "CandidateQuery": {
+    "valid": {
+      "operator": {
+        "candidate_scope": "ALLOW_SELF",
+        "purpose": "NEW",
+        "required_operations": [
+          "action.read",
+          "action.rectify.execute"
+        ],
+        "store_ids": [
+          "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+        ],
+        "operator": {
+          "subject": {
+            "account_id": "11111111-1111-4111-8111-111111111111",
+            "membership_id": "44444444-4444-4444-8444-444444444444",
+            "client_id": "cli_demo",
+            "sid": "33333333-3333-4333-8333-333333333333"
+          },
+          "context": {
+            "role_id": "55555555-5555-4555-8555-555555555555",
+            "grant_id": "66666666-6666-4666-8666-666666666666",
+            "view": {
+              "kind": "STORE",
+              "id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+            },
+            "context_version": "8"
+          },
+          "org_authz_version": 28,
+          "authz_version": 103,
+          "operation": "inspection.confirm"
+        }
+      },
+      "job": {
+        "candidate_scope": "ALLOW_SELF",
+        "purpose": "NEW",
+        "required_operations": [
+          "action.read",
+          "action.rectify.execute"
+        ],
+        "store_ids": [
+          "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+        ],
+        "job_purpose": "NOTIFY"
+      },
+      "management": {
+        "candidate_scope": "EXCLUDE_SELF",
+        "purpose": "NEW",
+        "required_operations": [
+          "action.read",
+          "action.rectify.execute"
+        ],
+        "store_ids": [
+          "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+        ],
+        "operator": {
+          "subject": {
+            "account_id": "11111111-1111-4111-8111-111111111111",
+            "membership_id": "44444444-4444-4444-8444-444444444444",
+            "client_id": "cli_demo",
+            "sid": "33333333-3333-4333-8333-333333333333"
+          },
+          "context": {
+            "role_id": "55555555-5555-4555-8555-555555555555",
+            "grant_id": "66666666-6666-4666-8666-666666666666",
+            "view": {
+              "kind": "STORE",
+              "id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+            },
+            "context_version": "8"
+          },
+          "org_authz_version": 28,
+          "authz_version": 103,
+          "operation": "inspection.confirm"
+        }
+      }
+    },
+    "invalid": {
+      "both": {
+        "candidate_scope": "ALLOW_SELF",
+        "purpose": "NEW",
+        "required_operations": [
+          "action.read",
+          "action.rectify.execute"
+        ],
+        "store_ids": [
+          "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+        ],
+        "operator": {
+          "subject": {
+            "account_id": "11111111-1111-4111-8111-111111111111",
+            "membership_id": "44444444-4444-4444-8444-444444444444",
+            "client_id": "cli_demo",
+            "sid": "33333333-3333-4333-8333-333333333333"
+          },
+          "context": {
+            "role_id": "55555555-5555-4555-8555-555555555555",
+            "grant_id": "66666666-6666-4666-8666-666666666666",
+            "view": {
+              "kind": "STORE",
+              "id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+            },
+            "context_version": "8"
+          },
+          "org_authz_version": 28,
+          "authz_version": 103,
+          "operation": "inspection.confirm"
+        },
+        "job_purpose": "NOTIFY"
+      },
+      "neither": {
+        "candidate_scope": "ALLOW_SELF",
+        "purpose": "NEW",
+        "required_operations": [
+          "action.read",
+          "action.rectify.execute"
+        ],
+        "store_ids": [
+          "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+        ]
+      },
+      "missing_scope": {
+        "purpose": "NEW",
+        "required_operations": [
+          "action.read",
+          "action.rectify.execute"
+        ],
+        "store_ids": [
+          "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+        ],
+        "operator": {
+          "subject": {
+            "account_id": "11111111-1111-4111-8111-111111111111",
+            "membership_id": "44444444-4444-4444-8444-444444444444",
+            "client_id": "cli_demo",
+            "sid": "33333333-3333-4333-8333-333333333333"
+          },
+          "context": {
+            "role_id": "55555555-5555-4555-8555-555555555555",
+            "grant_id": "66666666-6666-4666-8666-666666666666",
+            "view": {
+              "kind": "STORE",
+              "id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+            },
+            "context_version": "8"
+          },
+          "org_authz_version": 28,
+          "authz_version": 103,
+          "operation": "inspection.confirm"
+        }
+      },
+      "missing_purpose": {
+        "candidate_scope": "ALLOW_SELF",
+        "required_operations": [
+          "action.read",
+          "action.rectify.execute"
+        ],
+        "store_ids": [
+          "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+        ],
+        "operator": {
+          "subject": {
+            "account_id": "11111111-1111-4111-8111-111111111111",
+            "membership_id": "44444444-4444-4444-8444-444444444444",
+            "client_id": "cli_demo",
+            "sid": "33333333-3333-4333-8333-333333333333"
+          },
+          "context": {
+            "role_id": "55555555-5555-4555-8555-555555555555",
+            "grant_id": "66666666-6666-4666-8666-666666666666",
+            "view": {
+              "kind": "STORE",
+              "id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+            },
+            "context_version": "8"
+          },
+          "org_authz_version": 28,
+          "authz_version": 103,
+          "operation": "inspection.confirm"
+        }
+      },
+      "unknown_scope": {
+        "candidate_scope": "UNKNOWN",
+        "purpose": "NEW",
+        "required_operations": [
+          "action.read",
+          "action.rectify.execute"
+        ],
+        "store_ids": [
+          "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+        ],
+        "operator": {
+          "subject": {
+            "account_id": "11111111-1111-4111-8111-111111111111",
+            "membership_id": "44444444-4444-4444-8444-444444444444",
+            "client_id": "cli_demo",
+            "sid": "33333333-3333-4333-8333-333333333333"
+          },
+          "context": {
+            "role_id": "55555555-5555-4555-8555-555555555555",
+            "grant_id": "66666666-6666-4666-8666-666666666666",
+            "view": {
+              "kind": "STORE",
+              "id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+            },
+            "context_version": "8"
+          },
+          "org_authz_version": 28,
+          "authz_version": 103,
+          "operation": "inspection.confirm"
+        }
+      },
+      "legacy_allow": {
+        "candidate_scope": "ALLOW_SELF",
+        "purpose": "NEW",
+        "required_operations": [
+          "action.read",
+          "action.rectify.execute"
+        ],
+        "store_ids": [
+          "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+        ],
+        "operator": {
+          "subject": {
+            "account_id": "11111111-1111-4111-8111-111111111111",
+            "membership_id": "44444444-4444-4444-8444-444444444444",
+            "client_id": "cli_demo",
+            "sid": "33333333-3333-4333-8333-333333333333"
+          },
+          "context": {
+            "role_id": "55555555-5555-4555-8555-555555555555",
+            "grant_id": "66666666-6666-4666-8666-666666666666",
+            "view": {
+              "kind": "STORE",
+              "id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+            },
+            "context_version": "8"
+          },
+          "org_authz_version": 28,
+          "authz_version": 103,
+          "operation": "inspection.confirm"
+        },
+        "allow_self_scope": true
+      },
+      "legacy_exclude": {
+        "candidate_scope": "ALLOW_SELF",
+        "purpose": "NEW",
+        "required_operations": [
+          "action.read",
+          "action.rectify.execute"
+        ],
+        "store_ids": [
+          "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+        ],
+        "operator": {
+          "subject": {
+            "account_id": "11111111-1111-4111-8111-111111111111",
+            "membership_id": "44444444-4444-4444-8444-444444444444",
+            "client_id": "cli_demo",
+            "sid": "33333333-3333-4333-8333-333333333333"
+          },
+          "context": {
+            "role_id": "55555555-5555-4555-8555-555555555555",
+            "grant_id": "66666666-6666-4666-8666-666666666666",
+            "view": {
+              "kind": "STORE",
+              "id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+            },
+            "context_version": "8"
+          },
+          "org_authz_version": 28,
+          "authz_version": 103,
+          "operation": "inspection.confirm"
+        },
+        "exclude_self": false
+      }
+    }
+  },
+  "CandidateBatch": {
+    "valid": {
+      "operator": {
+        "candidate_scope": "ALLOW_SELF",
+        "purpose": "NEW",
+        "required_operations": [
+          "action.read",
+          "action.rectify.execute"
+        ],
+        "store_ids": [
+          "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+        ],
+        "membership_ids": [
+          "77777777-7777-4777-8777-777777777777"
+        ],
+        "operator": {
+          "subject": {
+            "account_id": "11111111-1111-4111-8111-111111111111",
+            "membership_id": "44444444-4444-4444-8444-444444444444",
+            "client_id": "cli_demo",
+            "sid": "33333333-3333-4333-8333-333333333333"
+          },
+          "context": {
+            "role_id": "55555555-5555-4555-8555-555555555555",
+            "grant_id": "66666666-6666-4666-8666-666666666666",
+            "view": {
+              "kind": "STORE",
+              "id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+            },
+            "context_version": "8"
+          },
+          "org_authz_version": 28,
+          "authz_version": 103,
+          "operation": "inspection.confirm"
+        }
+      },
+      "job": {
+        "candidate_scope": "ALLOW_SELF",
+        "purpose": "NEW",
+        "required_operations": [
+          "action.read",
+          "action.rectify.execute"
+        ],
+        "store_ids": [
+          "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+        ],
+        "membership_ids": [
+          "77777777-7777-4777-8777-777777777777"
+        ],
+        "job_purpose": "NOTIFY"
+      },
+      "management": {
+        "candidate_scope": "EXCLUDE_SELF",
+        "purpose": "NEW",
+        "required_operations": [
+          "action.read",
+          "action.rectify.execute"
+        ],
+        "store_ids": [
+          "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+        ],
+        "membership_ids": [
+          "77777777-7777-4777-8777-777777777777"
+        ],
+        "operator": {
+          "subject": {
+            "account_id": "11111111-1111-4111-8111-111111111111",
+            "membership_id": "44444444-4444-4444-8444-444444444444",
+            "client_id": "cli_demo",
+            "sid": "33333333-3333-4333-8333-333333333333"
+          },
+          "context": {
+            "role_id": "55555555-5555-4555-8555-555555555555",
+            "grant_id": "66666666-6666-4666-8666-666666666666",
+            "view": {
+              "kind": "STORE",
+              "id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+            },
+            "context_version": "8"
+          },
+          "org_authz_version": 28,
+          "authz_version": 103,
+          "operation": "inspection.confirm"
+        }
+      }
+    },
+    "invalid": {
+      "both": {
+        "candidate_scope": "ALLOW_SELF",
+        "purpose": "NEW",
+        "required_operations": [
+          "action.read",
+          "action.rectify.execute"
+        ],
+        "store_ids": [
+          "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+        ],
+        "membership_ids": [
+          "77777777-7777-4777-8777-777777777777"
+        ],
+        "operator": {
+          "subject": {
+            "account_id": "11111111-1111-4111-8111-111111111111",
+            "membership_id": "44444444-4444-4444-8444-444444444444",
+            "client_id": "cli_demo",
+            "sid": "33333333-3333-4333-8333-333333333333"
+          },
+          "context": {
+            "role_id": "55555555-5555-4555-8555-555555555555",
+            "grant_id": "66666666-6666-4666-8666-666666666666",
+            "view": {
+              "kind": "STORE",
+              "id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+            },
+            "context_version": "8"
+          },
+          "org_authz_version": 28,
+          "authz_version": 103,
+          "operation": "inspection.confirm"
+        },
+        "job_purpose": "NOTIFY"
+      },
+      "neither": {
+        "candidate_scope": "ALLOW_SELF",
+        "purpose": "NEW",
+        "required_operations": [
+          "action.read",
+          "action.rectify.execute"
+        ],
+        "store_ids": [
+          "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+        ],
+        "membership_ids": [
+          "77777777-7777-4777-8777-777777777777"
+        ]
+      },
+      "missing_scope": {
+        "purpose": "NEW",
+        "required_operations": [
+          "action.read",
+          "action.rectify.execute"
+        ],
+        "store_ids": [
+          "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+        ],
+        "membership_ids": [
+          "77777777-7777-4777-8777-777777777777"
+        ],
+        "operator": {
+          "subject": {
+            "account_id": "11111111-1111-4111-8111-111111111111",
+            "membership_id": "44444444-4444-4444-8444-444444444444",
+            "client_id": "cli_demo",
+            "sid": "33333333-3333-4333-8333-333333333333"
+          },
+          "context": {
+            "role_id": "55555555-5555-4555-8555-555555555555",
+            "grant_id": "66666666-6666-4666-8666-666666666666",
+            "view": {
+              "kind": "STORE",
+              "id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+            },
+            "context_version": "8"
+          },
+          "org_authz_version": 28,
+          "authz_version": 103,
+          "operation": "inspection.confirm"
+        }
+      },
+      "missing_purpose": {
+        "candidate_scope": "ALLOW_SELF",
+        "required_operations": [
+          "action.read",
+          "action.rectify.execute"
+        ],
+        "store_ids": [
+          "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+        ],
+        "membership_ids": [
+          "77777777-7777-4777-8777-777777777777"
+        ],
+        "operator": {
+          "subject": {
+            "account_id": "11111111-1111-4111-8111-111111111111",
+            "membership_id": "44444444-4444-4444-8444-444444444444",
+            "client_id": "cli_demo",
+            "sid": "33333333-3333-4333-8333-333333333333"
+          },
+          "context": {
+            "role_id": "55555555-5555-4555-8555-555555555555",
+            "grant_id": "66666666-6666-4666-8666-666666666666",
+            "view": {
+              "kind": "STORE",
+              "id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+            },
+            "context_version": "8"
+          },
+          "org_authz_version": 28,
+          "authz_version": 103,
+          "operation": "inspection.confirm"
+        }
+      },
+      "unknown_scope": {
+        "candidate_scope": "UNKNOWN",
+        "purpose": "NEW",
+        "required_operations": [
+          "action.read",
+          "action.rectify.execute"
+        ],
+        "store_ids": [
+          "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+        ],
+        "membership_ids": [
+          "77777777-7777-4777-8777-777777777777"
+        ],
+        "operator": {
+          "subject": {
+            "account_id": "11111111-1111-4111-8111-111111111111",
+            "membership_id": "44444444-4444-4444-8444-444444444444",
+            "client_id": "cli_demo",
+            "sid": "33333333-3333-4333-8333-333333333333"
+          },
+          "context": {
+            "role_id": "55555555-5555-4555-8555-555555555555",
+            "grant_id": "66666666-6666-4666-8666-666666666666",
+            "view": {
+              "kind": "STORE",
+              "id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+            },
+            "context_version": "8"
+          },
+          "org_authz_version": 28,
+          "authz_version": 103,
+          "operation": "inspection.confirm"
+        }
+      },
+      "legacy_allow": {
+        "candidate_scope": "ALLOW_SELF",
+        "purpose": "NEW",
+        "required_operations": [
+          "action.read",
+          "action.rectify.execute"
+        ],
+        "store_ids": [
+          "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+        ],
+        "membership_ids": [
+          "77777777-7777-4777-8777-777777777777"
+        ],
+        "operator": {
+          "subject": {
+            "account_id": "11111111-1111-4111-8111-111111111111",
+            "membership_id": "44444444-4444-4444-8444-444444444444",
+            "client_id": "cli_demo",
+            "sid": "33333333-3333-4333-8333-333333333333"
+          },
+          "context": {
+            "role_id": "55555555-5555-4555-8555-555555555555",
+            "grant_id": "66666666-6666-4666-8666-666666666666",
+            "view": {
+              "kind": "STORE",
+              "id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+            },
+            "context_version": "8"
+          },
+          "org_authz_version": 28,
+          "authz_version": 103,
+          "operation": "inspection.confirm"
+        },
+        "allow_self_scope": true
+      },
+      "legacy_exclude": {
+        "candidate_scope": "ALLOW_SELF",
+        "purpose": "NEW",
+        "required_operations": [
+          "action.read",
+          "action.rectify.execute"
+        ],
+        "store_ids": [
+          "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+        ],
+        "membership_ids": [
+          "77777777-7777-4777-8777-777777777777"
+        ],
+        "operator": {
+          "subject": {
+            "account_id": "11111111-1111-4111-8111-111111111111",
+            "membership_id": "44444444-4444-4444-8444-444444444444",
+            "client_id": "cli_demo",
+            "sid": "33333333-3333-4333-8333-333333333333"
+          },
+          "context": {
+            "role_id": "55555555-5555-4555-8555-555555555555",
+            "grant_id": "66666666-6666-4666-8666-666666666666",
+            "view": {
+              "kind": "STORE",
+              "id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+            },
+            "context_version": "8"
+          },
+          "org_authz_version": 28,
+          "authz_version": 103,
+          "operation": "inspection.confirm"
+        },
+        "exclude_self": false
+      }
+    }
+  }
+}

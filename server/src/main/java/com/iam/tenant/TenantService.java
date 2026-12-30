@@ -69,6 +69,7 @@ public class TenantService {
             if (inserted != 1) {
                 throw new IllegalStateException("初始管理员成员关系写入失败");
             }
+            initializeOrganization(tenant.tenantId());
             return new Created(tenant, accountId, available.username(), password);
         });
     }
@@ -128,5 +129,17 @@ public class TenantService {
                 ON CONFLICT (username) DO NOTHING RETURNING account_id
                 """, UUID.class, username, username, hash).stream().findFirst()
                 .orElseThrow(() -> new BusinessException(ErrorCode.RESOURCE_CONFLICT));
+    }
+
+    // 新租户的状态行和根节点共用建租事务，版本从 V18 的初值起步。
+    private void initializeOrganization(UUID tenantId) {
+        if (jdbc.update("INSERT INTO iam_org_state(tenant_id) VALUES (?)", tenantId) != 1) {
+            throw new IllegalStateException("组织状态初始化失败");
+        }
+        if (jdbc.update("""
+                INSERT INTO iam_org_node(tenant_id, kind, name) VALUES (?, 'HQ', '总部')
+                """, tenantId) != 1) {
+            throw new IllegalStateException("总部节点初始化失败");
+        }
     }
 }

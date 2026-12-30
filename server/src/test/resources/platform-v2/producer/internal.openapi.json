@@ -1,0 +1,2432 @@
+{
+  "components": {
+    "responses": {
+      "Failure": {
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        },
+        "description": "错误码与 HTTP 状态按 03-contract.md 映射",
+        "headers": {
+          "Retry-After": {
+            "description": "429 或 503 时建议重试等待秒数",
+            "required": false,
+            "schema": {
+              "maximum": 86400,
+              "minimum": 0,
+              "type": "integer"
+            }
+          }
+        }
+      }
+    },
+    "schemas": {
+      "AncestorRef": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "format": "uuid",
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "HQ",
+              "REGION",
+              "AREA",
+              "DEPARTMENT"
+            ],
+            "type": "string"
+          },
+          "name": {
+            "maxLength": 100,
+            "minLength": 1,
+            "pattern": ".*\\S.*",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "kind",
+          "name"
+        ],
+        "type": "object"
+      },
+      "AuthStateSnapshot": {
+        "additionalProperties": false,
+        "properties": {
+          "account_token_version": {
+            "maximum": 9007199254740991,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "authz_version": {
+            "maximum": 9007199254740991,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "entitlement_version": {
+            "maximum": 9007199254740991,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "membership_version": {
+            "maximum": 9007199254740991,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "org_authz_version": {
+            "maximum": 9007199254740991,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "org_directory_version": {
+            "maximum": 9007199254740991,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "session_authz_version": {
+            "maximum": 9007199254740991,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "session_expires_at": {
+            "maximum": 253402300799,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "subscription_expires_at": {
+            "maximum": 253402300799,
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "subscription_starts_at": {
+            "maximum": 253402300799,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "tenant_version": {
+            "maximum": 9007199254740991,
+            "minimum": 1,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "account_token_version",
+          "tenant_version",
+          "membership_version",
+          "entitlement_version",
+          "subscription_starts_at",
+          "subscription_expires_at",
+          "session_expires_at",
+          "org_authz_version",
+          "org_directory_version",
+          "authz_version",
+          "session_authz_version"
+        ],
+        "type": "object"
+      },
+      "Binding": {
+        "additionalProperties": false,
+        "properties": {
+          "grant_id": {
+            "format": "uuid",
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "type": "string"
+          },
+          "role_id": {
+            "format": "uuid",
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "role_id",
+          "grant_id"
+        ],
+        "type": "object"
+      },
+      "CandidateBatch": {
+        "additionalProperties": false,
+        "oneOf": [
+          {
+            "required": [
+              "operator"
+            ]
+          },
+          {
+            "required": [
+              "job_purpose"
+            ]
+          }
+        ],
+        "properties": {
+          "candidate_scope": {
+            "description": "必填，无默认值。ALLOW_SELF 允许具备本人职责的 SELF 授权参与分配前校验， 涉店仅取直接所属门店与可选 USE 的交集。EXCLUDE_SELF 逐条排除 SELF 授权， 同一任职仍可凭其他单条合格授权入选。两种策略均须同一授权覆盖全部操作和目标店。",
+            "enum": [
+              "ALLOW_SELF",
+              "EXCLUDE_SELF"
+            ],
+            "type": "string"
+          },
+          "job_purpose": {
+            "maxLength": 32,
+            "minLength": 1,
+            "pattern": "^[A-Z][A-Z0-9_]{0,31}$",
+            "type": "string"
+          },
+          "membership_ids": {
+            "items": {
+              "format": "uuid",
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+              "type": "string"
+            },
+            "maxItems": 200,
+            "minItems": 1,
+            "type": "array",
+            "uniqueItems": true
+          },
+          "operator": {
+            "additionalProperties": false,
+            "properties": {
+              "authz_version": {
+                "maximum": 9007199254740991,
+                "minimum": 1,
+                "type": "integer"
+              },
+              "context": {
+                "$ref": "#/components/schemas/Context"
+              },
+              "operation": {
+                "maxLength": 100,
+                "minLength": 1,
+                "pattern": "^[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*)+$",
+                "type": "string"
+              },
+              "org_authz_version": {
+                "maximum": 9007199254740991,
+                "minimum": 1,
+                "type": "integer"
+              },
+              "subject": {
+                "$ref": "#/components/schemas/Session"
+              }
+            },
+            "required": [
+              "subject",
+              "context",
+              "org_authz_version",
+              "authz_version",
+              "operation"
+            ],
+            "type": "object"
+          },
+          "purpose": {
+            "enum": [
+              "NEW",
+              "OPEN",
+              "HISTORY"
+            ],
+            "type": "string"
+          },
+          "required_operations": {
+            "items": {
+              "maxLength": 100,
+              "minLength": 1,
+              "pattern": "^[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*)+$",
+              "type": "string"
+            },
+            "maxItems": 32,
+            "minItems": 1,
+            "type": "array",
+            "uniqueItems": true
+          },
+          "store_ids": {
+            "items": {
+              "format": "uuid",
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+              "type": "string"
+            },
+            "maxItems": 200,
+            "minItems": 0,
+            "type": "array",
+            "uniqueItems": true
+          }
+        },
+        "required": [
+          "candidate_scope",
+          "required_operations",
+          "store_ids",
+          "purpose",
+          "membership_ids"
+        ],
+        "type": "object"
+      },
+      "CandidateQuery": {
+        "additionalProperties": false,
+        "oneOf": [
+          {
+            "required": [
+              "operator"
+            ]
+          },
+          {
+            "required": [
+              "job_purpose"
+            ]
+          }
+        ],
+        "properties": {
+          "candidate_scope": {
+            "description": "必填，无默认值。ALLOW_SELF 允许具备本人职责的 SELF 授权参与分配前校验， 涉店仅取直接所属门店与可选 USE 的交集。EXCLUDE_SELF 逐条排除 SELF 授权， 同一任职仍可凭其他单条合格授权入选。两种策略均须同一授权覆盖全部操作和目标店。",
+            "enum": [
+              "ALLOW_SELF",
+              "EXCLUDE_SELF"
+            ],
+            "type": "string"
+          },
+          "cursor": {
+            "maxLength": 2048,
+            "minLength": 1,
+            "type": "string"
+          },
+          "job_purpose": {
+            "maxLength": 32,
+            "minLength": 1,
+            "pattern": "^[A-Z][A-Z0-9_]{0,31}$",
+            "type": "string"
+          },
+          "limit": {
+            "default": 30,
+            "maximum": 100,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "membership_ids": {
+            "items": {
+              "format": "uuid",
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+              "type": "string"
+            },
+            "maxItems": 200,
+            "minItems": 1,
+            "type": "array",
+            "uniqueItems": true
+          },
+          "operator": {
+            "additionalProperties": false,
+            "properties": {
+              "authz_version": {
+                "maximum": 9007199254740991,
+                "minimum": 1,
+                "type": "integer"
+              },
+              "context": {
+                "$ref": "#/components/schemas/Context"
+              },
+              "operation": {
+                "maxLength": 100,
+                "minLength": 1,
+                "pattern": "^[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*)+$",
+                "type": "string"
+              },
+              "org_authz_version": {
+                "maximum": 9007199254740991,
+                "minimum": 1,
+                "type": "integer"
+              },
+              "subject": {
+                "$ref": "#/components/schemas/Session"
+              }
+            },
+            "required": [
+              "subject",
+              "context",
+              "org_authz_version",
+              "authz_version",
+              "operation"
+            ],
+            "type": "object"
+          },
+          "purpose": {
+            "enum": [
+              "NEW",
+              "OPEN",
+              "HISTORY"
+            ],
+            "type": "string"
+          },
+          "required_operations": {
+            "items": {
+              "maxLength": 100,
+              "minLength": 1,
+              "pattern": "^[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*)+$",
+              "type": "string"
+            },
+            "maxItems": 32,
+            "minItems": 1,
+            "type": "array",
+            "uniqueItems": true
+          },
+          "store_ids": {
+            "items": {
+              "format": "uuid",
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+              "type": "string"
+            },
+            "maxItems": 200,
+            "minItems": 0,
+            "type": "array",
+            "uniqueItems": true
+          }
+        },
+        "required": [
+          "candidate_scope",
+          "required_operations",
+          "store_ids",
+          "purpose"
+        ],
+        "type": "object"
+      },
+      "Candidates": {
+        "additionalProperties": false,
+        "properties": {
+          "items": {
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "display_name": {
+                  "maxLength": 100,
+                  "minLength": 1,
+                  "pattern": ".*\\S.*",
+                  "type": "string"
+                },
+                "membership_id": {
+                  "format": "uuid",
+                  "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "membership_id",
+                "display_name"
+              ],
+              "type": "object"
+            },
+            "maxItems": 100,
+            "minItems": 0,
+            "type": "array",
+            "uniqueItems": true
+          },
+          "next_cursor": {
+            "maxLength": 2048,
+            "minLength": 1,
+            "type": "string"
+          },
+          "org_authz_version": {
+            "maximum": 9007199254740991,
+            "minimum": 1,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "items",
+          "org_authz_version"
+        ],
+        "type": "object"
+      },
+      "Check": {
+        "additionalProperties": false,
+        "properties": {
+          "authz_version": {
+            "maximum": 9007199254740991,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "context": {
+            "$ref": "#/components/schemas/Context"
+          },
+          "operations": {
+            "items": {
+              "maxLength": 100,
+              "minLength": 1,
+              "pattern": "^[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*)+$",
+              "type": "string"
+            },
+            "maxItems": 32,
+            "minItems": 1,
+            "type": "array",
+            "uniqueItems": true
+          },
+          "org_authz_version": {
+            "maximum": 9007199254740991,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "purpose": {
+            "enum": [
+              "NEW",
+              "OPEN",
+              "HISTORY"
+            ],
+            "type": "string"
+          },
+          "store_ids": {
+            "items": {
+              "format": "uuid",
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+              "type": "string"
+            },
+            "maxItems": 200,
+            "minItems": 0,
+            "type": "array",
+            "uniqueItems": true
+          },
+          "subject": {
+            "$ref": "#/components/schemas/Session"
+          }
+        },
+        "required": [
+          "operations",
+          "store_ids",
+          "purpose",
+          "subject",
+          "context",
+          "org_authz_version",
+          "authz_version"
+        ],
+        "type": "object"
+      },
+      "Choice": {
+        "additionalProperties": false,
+        "properties": {
+          "can_use_tenant_view": {
+            "type": "boolean"
+          },
+          "grant_id": {
+            "format": "uuid",
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "type": "string"
+          },
+          "name": {
+            "maxLength": 100,
+            "minLength": 1,
+            "pattern": ".*\\S.*",
+            "type": "string"
+          },
+          "role_id": {
+            "format": "uuid",
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "type": "string"
+          },
+          "scope_type": {
+            "enum": [
+              "TENANT",
+              "ORG_SUBTREE",
+              "ASSIGNED_STORES",
+              "OWN_STORES",
+              "SELF"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "role_id",
+          "name",
+          "grant_id",
+          "scope_type",
+          "can_use_tenant_view"
+        ],
+        "type": "object"
+      },
+      "Choices": {
+        "additionalProperties": false,
+        "properties": {
+          "authz_version": {
+            "maximum": 9007199254740991,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/Choice"
+            },
+            "maxItems": 100,
+            "minItems": 0,
+            "type": "array",
+            "uniqueItems": true
+          },
+          "next_cursor": {
+            "maxLength": 2048,
+            "minLength": 1,
+            "type": "string"
+          },
+          "org_authz_version": {
+            "maximum": 9007199254740991,
+            "minimum": 1,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "items",
+          "org_authz_version",
+          "authz_version"
+        ],
+        "type": "object"
+      },
+      "Context": {
+        "additionalProperties": false,
+        "properties": {
+          "context_version": {
+            "maxLength": 19,
+            "minLength": 1,
+            "pattern": "^[1-9][0-9]*$",
+            "type": "string"
+          },
+          "grant_id": {
+            "format": "uuid",
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "type": "string"
+          },
+          "role_id": {
+            "format": "uuid",
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "type": "string"
+          },
+          "view": {
+            "$ref": "#/components/schemas/View"
+          }
+        },
+        "required": [
+          "role_id",
+          "grant_id",
+          "view",
+          "context_version"
+        ],
+        "type": "object"
+      },
+      "Decision": {
+        "additionalProperties": false,
+        "else": {
+          "properties": {
+            "restriction": {
+              "enum": [
+                "NONE",
+                "SELF"
+              ],
+              "type": "string"
+            }
+          }
+        },
+        "if": {
+          "properties": {
+            "allowed": {
+              "const": false
+            }
+          }
+        },
+        "properties": {
+          "allowed": {
+            "type": "boolean"
+          },
+          "authz_version": {
+            "maximum": 9007199254740991,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "max_age_seconds": {
+            "maximum": 30,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "operation_results": {
+            "items": {
+              "$ref": "#/components/schemas/OperationResult"
+            },
+            "maxItems": 32,
+            "minItems": 1,
+            "type": "array",
+            "uniqueItems": true
+          },
+          "org_authz_version": {
+            "maximum": 9007199254740991,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "restriction": {
+            "enum": [
+              "NONE",
+              "SELF",
+              "DENY"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "allowed",
+          "restriction",
+          "operation_results",
+          "max_age_seconds",
+          "org_authz_version",
+          "authz_version"
+        ],
+        "then": {
+          "properties": {
+            "restriction": {
+              "const": "DENY"
+            }
+          }
+        },
+        "type": "object"
+      },
+      "DirectoryPage": {
+        "additionalProperties": false,
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/Node"
+            },
+            "maxItems": 500,
+            "minItems": 0,
+            "type": "array",
+            "uniqueItems": true
+          },
+          "next_cursor": {
+            "maxLength": 2048,
+            "minLength": 1,
+            "type": "string"
+          },
+          "org_authz_version": {
+            "maximum": 9007199254740991,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "org_directory_version": {
+            "maximum": 9007199254740991,
+            "minimum": 1,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "items",
+          "org_authz_version",
+          "org_directory_version"
+        ],
+        "type": "object"
+      },
+      "Error": {
+        "additionalProperties": false,
+        "properties": {
+          "code": {
+            "enum": [
+              "INVALID_REQUEST",
+              "SESSION_REVOKED",
+              "REAUTH_REQUIRED",
+              "ACCESS_DENIED",
+              "PRODUCT_NOT_SUBSCRIBED",
+              "SCOPE_DENIED",
+              "NOT_FOUND",
+              "VERSION_CONFLICT",
+              "ROLE_CONTEXT_CHANGED",
+              "CURSOR_STALE",
+              "REQUEST_CONFLICT",
+              "RATE_LIMITED",
+              "AUTH_STATE_UNAVAILABLE",
+              "INTERNAL_ERROR"
+            ],
+            "type": "string"
+          },
+          "message": {
+            "maxLength": 300,
+            "minLength": 1,
+            "pattern": ".*\\S.*",
+            "type": "string"
+          },
+          "request_id": {
+            "maxLength": 128,
+            "minLength": 1,
+            "pattern": ".*\\S.*",
+            "type": "string"
+          },
+          "retry_after": {
+            "description": "建议重试等待秒数",
+            "maximum": 86400,
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "code",
+          "message",
+          "request_id"
+        ],
+        "type": "object"
+      },
+      "Node": {
+        "additionalProperties": false,
+        "allOf": [
+          {
+            "else": {
+              "not": {
+                "anyOf": [
+                  {
+                    "required": [
+                      "address"
+                    ]
+                  },
+                  {
+                    "required": [
+                      "store_code"
+                    ]
+                  },
+                  {
+                    "required": [
+                      "lifecycle_stage"
+                    ]
+                  },
+                  {
+                    "required": [
+                      "planned_opening_date"
+                    ]
+                  },
+                  {
+                    "required": [
+                      "actual_opening_date"
+                    ]
+                  }
+                ]
+              }
+            },
+            "if": {
+              "properties": {
+                "kind": {
+                  "const": "STORE"
+                }
+              }
+            },
+            "then": {
+              "required": [
+                "store_code",
+                "lifecycle_stage",
+                "planned_opening_date",
+                "actual_opening_date"
+              ]
+            }
+          },
+          {
+            "else": {
+              "required": [
+                "parent_id"
+              ]
+            },
+            "if": {
+              "properties": {
+                "kind": {
+                  "const": "HQ"
+                }
+              }
+            },
+            "then": {
+              "not": {
+                "required": [
+                  "parent_id"
+                ]
+              }
+            }
+          }
+        ],
+        "properties": {
+          "actual_opening_date": {
+            "$ref": "#/components/schemas/OpeningDate"
+          },
+          "address": {
+            "$ref": "#/components/schemas/NullableAddress"
+          },
+          "ancestor_path": {
+            "items": {
+              "$ref": "#/components/schemas/AncestorRef"
+            },
+            "maxItems": 32,
+            "minItems": 0,
+            "type": "array"
+          },
+          "directory_version": {
+            "maximum": 9007199254740991,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "effective_status": {
+            "description": "结合祖先链动态计算的有效状态",
+            "enum": [
+              "ACTIVE",
+              "DISABLED",
+              "ARCHIVED"
+            ],
+            "type": "string"
+          },
+          "id": {
+            "format": "uuid",
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "HQ",
+              "REGION",
+              "AREA",
+              "DEPARTMENT",
+              "STORE"
+            ],
+            "type": "string"
+          },
+          "lifecycle_stage": {
+            "$ref": "#/components/schemas/StoreLifecycleStage"
+          },
+          "name": {
+            "maxLength": 100,
+            "minLength": 1,
+            "pattern": ".*\\S.*",
+            "type": "string"
+          },
+          "parent_id": {
+            "format": "uuid",
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "type": "string"
+          },
+          "planned_opening_date": {
+            "$ref": "#/components/schemas/OpeningDate"
+          },
+          "revision": {
+            "maximum": 9007199254740991,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "status": {
+            "enum": [
+              "ACTIVE",
+              "DISABLED",
+              "ARCHIVED"
+            ],
+            "type": "string"
+          },
+          "store_code": {
+            "maxLength": 64,
+            "minLength": 1,
+            "pattern": ".*\\S.*",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "status",
+          "effective_status",
+          "revision",
+          "kind",
+          "name"
+        ],
+        "type": "object"
+      },
+      "NodeBatch": {
+        "additionalProperties": false,
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/Node"
+            },
+            "maxItems": 200,
+            "minItems": 0,
+            "type": "array",
+            "uniqueItems": true
+          },
+          "org_authz_version": {
+            "maximum": 9007199254740991,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "org_directory_version": {
+            "maximum": 9007199254740991,
+            "minimum": 1,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "items",
+          "org_authz_version",
+          "org_directory_version"
+        ],
+        "type": "object"
+      },
+      "NodePage": {
+        "additionalProperties": false,
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/Node"
+            },
+            "maxItems": 100,
+            "minItems": 0,
+            "type": "array",
+            "uniqueItems": true
+          },
+          "next_cursor": {
+            "maxLength": 2048,
+            "minLength": 1,
+            "type": "string"
+          },
+          "org_authz_version": {
+            "maximum": 9007199254740991,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "org_directory_version": {
+            "maximum": 9007199254740991,
+            "minimum": 1,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "items",
+          "org_authz_version"
+        ],
+        "type": "object"
+      },
+      "NullableAddress": {
+        "description": "门店地址，未知为 null，PATCH 传 null 清空，省略保留",
+        "maxLength": 500,
+        "minLength": 1,
+        "pattern": ".*\\S.*",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "OpeningDate": {
+        "description": "门店当地自然日，未知为 null，PATCH 传 null 清空，省略保留",
+        "format": "date",
+        "pattern": "^(?!0000)[0-9]{4}-[0-9]{2}-[0-9]{2}$",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "OperationResult": {
+        "additionalProperties": false,
+        "else": {
+          "properties": {
+            "restriction": {
+              "enum": [
+                "NONE",
+                "SELF"
+              ],
+              "type": "string"
+            }
+          }
+        },
+        "if": {
+          "properties": {
+            "allowed": {
+              "const": false
+            }
+          }
+        },
+        "properties": {
+          "allowed": {
+            "type": "boolean"
+          },
+          "operation": {
+            "maxLength": 100,
+            "minLength": 1,
+            "pattern": "^[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*)+$",
+            "type": "string"
+          },
+          "restriction": {
+            "enum": [
+              "NONE",
+              "SELF",
+              "DENY"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "operation",
+          "allowed",
+          "restriction"
+        ],
+        "then": {
+          "properties": {
+            "restriction": {
+              "const": "DENY"
+            }
+          }
+        },
+        "type": "object"
+      },
+      "ScopeDescriptor": {
+        "additionalProperties": false,
+        "allOf": [
+          {
+            "else": {
+              "properties": {
+                "mode": {
+                  "enum": [
+                    "ALL_TENANT",
+                    "SUBTREE_ROOTS",
+                    "STORE_IDS",
+                    "FILTER_REQUIRED"
+                  ]
+                },
+                "restriction": {
+                  "enum": [
+                    "NONE",
+                    "SELF"
+                  ]
+                }
+              }
+            },
+            "if": {
+              "properties": {
+                "allowed": {
+                  "const": false
+                }
+              }
+            },
+            "then": {
+              "not": {
+                "anyOf": [
+                  {
+                    "required": [
+                      "root_node_ids"
+                    ]
+                  },
+                  {
+                    "required": [
+                      "store_ids"
+                    ]
+                  }
+                ]
+              },
+              "properties": {
+                "mode": {
+                  "const": "NONE"
+                },
+                "restriction": {
+                  "const": "DENY"
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "mode": {
+                  "const": "SUBTREE_ROOTS"
+                }
+              }
+            },
+            "then": {
+              "not": {
+                "required": [
+                  "store_ids"
+                ]
+              },
+              "required": [
+                "root_node_ids"
+              ]
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "mode": {
+                  "const": "STORE_IDS"
+                }
+              }
+            },
+            "then": {
+              "not": {
+                "required": [
+                  "root_node_ids"
+                ]
+              },
+              "required": [
+                "store_ids"
+              ]
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "mode": {
+                  "enum": [
+                    "ALL_TENANT",
+                    "FILTER_REQUIRED"
+                  ]
+                }
+              }
+            },
+            "then": {
+              "not": {
+                "anyOf": [
+                  {
+                    "required": [
+                      "root_node_ids"
+                    ]
+                  },
+                  {
+                    "required": [
+                      "store_ids"
+                    ]
+                  }
+                ]
+              }
+            }
+          }
+        ],
+        "properties": {
+          "allowed": {
+            "type": "boolean"
+          },
+          "authz_version": {
+            "maximum": 9007199254740991,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "max_age_seconds": {
+            "maximum": 30,
+            "minimum": 0,
+            "type": "integer"
+          },
+          "mode": {
+            "enum": [
+              "NONE",
+              "ALL_TENANT",
+              "SUBTREE_ROOTS",
+              "STORE_IDS",
+              "FILTER_REQUIRED"
+            ],
+            "type": "string"
+          },
+          "org_authz_version": {
+            "maximum": 9007199254740991,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "restriction": {
+            "enum": [
+              "NONE",
+              "SELF",
+              "DENY"
+            ],
+            "type": "string"
+          },
+          "root_node_ids": {
+            "items": {
+              "format": "uuid",
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+              "type": "string"
+            },
+            "maxItems": 200,
+            "minItems": 1,
+            "type": "array",
+            "uniqueItems": true
+          },
+          "store_ids": {
+            "items": {
+              "format": "uuid",
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+              "type": "string"
+            },
+            "maxItems": 200,
+            "minItems": 1,
+            "type": "array",
+            "uniqueItems": true
+          }
+        },
+        "required": [
+          "allowed",
+          "mode",
+          "restriction",
+          "max_age_seconds",
+          "org_authz_version",
+          "authz_version"
+        ],
+        "type": "object"
+      },
+      "Session": {
+        "additionalProperties": false,
+        "properties": {
+          "account_id": {
+            "format": "uuid",
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "type": "string"
+          },
+          "client_id": {
+            "maxLength": 100,
+            "minLength": 1,
+            "type": "string"
+          },
+          "membership_id": {
+            "format": "uuid",
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "type": "string"
+          },
+          "sid": {
+            "format": "uuid",
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "account_id",
+          "membership_id",
+          "client_id",
+          "sid"
+        ],
+        "type": "object"
+      },
+      "StoreLifecycleStage": {
+        "description": "门店经营阶段，依次为筹备期、爬坡期、正常运营期，与节点状态独立",
+        "enum": [
+          "PREPARING",
+          "RAMP_UP",
+          "REGULAR"
+        ],
+        "type": "string"
+      },
+      "View": {
+        "additionalProperties": false,
+        "else": {
+          "required": [
+            "id"
+          ]
+        },
+        "if": {
+          "properties": {
+            "kind": {
+              "const": "TENANT"
+            }
+          }
+        },
+        "properties": {
+          "id": {
+            "format": "uuid",
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "TENANT",
+              "ORG",
+              "STORE"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind"
+        ],
+        "then": {
+          "not": {
+            "required": [
+              "id"
+            ]
+          }
+        },
+        "type": "object"
+      }
+    },
+    "securitySchemes": {
+      "Service": {
+        "description": "内网只读，按产品和操作限定服务证书",
+        "type": "mutualTLS"
+      }
+    }
+  },
+  "info": {
+    "description": "第一轮覆盖发布服务、IAM 管理工作区、内网核验与巡店业务网关（M1/M2/M4）；M3 扫码入企与审核单独后置，不在本轮路由中暴露。部署主机和权限边界见 03-contract.md。",
+    "title": "公共底座 V2 · 增量接口草案",
+    "version": "3.0.0-draft.4"
+  },
+  "openapi": "3.1.0",
+  "paths": {
+    "/internal/iam/v2/tenants/{tenant_id}/auth-state": {
+      "post": {
+        "operationId": "readAuthState",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "tenant_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Session"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AuthStateSnapshot"
+                }
+              }
+            },
+            "description": "成功"
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "Service": []
+          }
+        ],
+        "summary": "单次原子回源账号、租户、任职、订阅、会话与组织/授权版本",
+        "tags": [
+          "核验"
+        ]
+      }
+    },
+    "/internal/iam/v2/tenants/{tenant_id}/candidates": {
+      "post": {
+        "description": "由业务服务端指定候选策略。每条授权独立核对全部 required_operations 和 store_ids，通过后按任职去重。游标绑定策略及查询条件。",
+        "operationId": "listCandidates",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "tenant_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CandidateQuery"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Candidates"
+                }
+              }
+            },
+            "description": "成功"
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "Service": []
+          }
+        ],
+        "summary": "按分配前资格筛选候选人",
+        "tags": [
+          "核验"
+        ]
+      }
+    },
+    "/internal/iam/v2/tenants/{tenant_id}/check": {
+      "post": {
+        "operationId": "checkAccess",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "tenant_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Check"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Decision"
+                }
+              }
+            },
+            "description": "成功"
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "Service": []
+          }
+        ],
+        "summary": "核验同一授权下全部操作和来源店，并返回逐操作结果",
+        "tags": [
+          "核验"
+        ]
+      }
+    },
+    "/internal/iam/v2/tenants/{tenant_id}/context": {
+      "post": {
+        "operationId": "validateContext",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "tenant_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": false,
+                "properties": {
+                  "authz_version": {
+                    "maximum": 9007199254740991,
+                    "minimum": 1,
+                    "type": "integer"
+                  },
+                  "grant_id": {
+                    "format": "uuid",
+                    "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                    "type": "string"
+                  },
+                  "org_authz_version": {
+                    "maximum": 9007199254740991,
+                    "minimum": 1,
+                    "type": "integer"
+                  },
+                  "role_id": {
+                    "format": "uuid",
+                    "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                    "type": "string"
+                  },
+                  "subject": {
+                    "$ref": "#/components/schemas/Session"
+                  },
+                  "view": {
+                    "$ref": "#/components/schemas/View"
+                  }
+                },
+                "required": [
+                  "subject",
+                  "role_id",
+                  "org_authz_version",
+                  "authz_version"
+                ],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "authz_version": {
+                      "maximum": 9007199254740991,
+                      "minimum": 1,
+                      "type": "integer"
+                    },
+                    "binding": {
+                      "$ref": "#/components/schemas/Binding"
+                    },
+                    "org_authz_version": {
+                      "maximum": 9007199254740991,
+                      "minimum": 1,
+                      "type": "integer"
+                    },
+                    "valid": {
+                      "const": true
+                    },
+                    "view_name": {
+                      "maxLength": 100,
+                      "minLength": 1,
+                      "pattern": ".*\\S.*",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "valid",
+                    "binding",
+                    "org_authz_version",
+                    "authz_version"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "成功"
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "Service": []
+          }
+        ],
+        "summary": "校验角色授权与可选视角，返回权威绑定与视角名称",
+        "tags": [
+          "核验"
+        ]
+      }
+    },
+    "/internal/iam/v2/tenants/{tenant_id}/directory": {
+      "post": {
+        "operationId": "syncDirectory",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "tenant_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": false,
+                "properties": {
+                  "cursor": {
+                    "maxLength": 2048,
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "limit": {
+                    "default": 100,
+                    "maximum": 500,
+                    "minimum": 1,
+                    "type": "integer"
+                  },
+                  "org_directory_version": {
+                    "maximum": 9007199254740991,
+                    "minimum": 1,
+                    "type": "integer"
+                  },
+                  "since_directory_version": {
+                    "maximum": 9007199254740991,
+                    "minimum": 1,
+                    "type": "integer"
+                  }
+                },
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DirectoryPage"
+                }
+              }
+            },
+            "description": "成功"
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "Service": []
+          }
+        ],
+        "summary": "专用同步身份全量或按目录版本增量构建业务只读组织副本",
+        "tags": [
+          "核验"
+        ]
+      }
+    },
+    "/internal/iam/v2/tenants/{tenant_id}/eligibility": {
+      "post": {
+        "description": "提交或投递前使用与查询一致的候选策略、职责、用途和全部来源店复验。每个请求任职均须得到明确结果，入选不授予资源读写权。",
+        "operationId": "checkEligibility",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "tenant_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CandidateBatch"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "items": {
+                      "items": {
+                        "additionalProperties": false,
+                        "properties": {
+                          "eligible": {
+                            "type": "boolean"
+                          },
+                          "membership_id": {
+                            "format": "uuid",
+                            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "membership_id",
+                          "eligible"
+                        ],
+                        "type": "object"
+                      },
+                      "maxItems": 200,
+                      "minItems": 1,
+                      "type": "array",
+                      "uniqueItems": true
+                    },
+                    "org_authz_version": {
+                      "maximum": 9007199254740991,
+                      "minimum": 1,
+                      "type": "integer"
+                    }
+                  },
+                  "required": [
+                    "items",
+                    "org_authz_version"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "成功"
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "Service": []
+          }
+        ],
+        "summary": "按同一候选策略逐人复验资格",
+        "tags": [
+          "核验"
+        ]
+      }
+    },
+    "/internal/iam/v2/tenants/{tenant_id}/filter": {
+      "post": {
+        "operationId": "filterStores",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "tenant_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": false,
+                "properties": {
+                  "authz_version": {
+                    "maximum": 9007199254740991,
+                    "minimum": 1,
+                    "type": "integer"
+                  },
+                  "context": {
+                    "$ref": "#/components/schemas/Context"
+                  },
+                  "operation": {
+                    "maxLength": 100,
+                    "minLength": 1,
+                    "pattern": "^[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*)+$",
+                    "type": "string"
+                  },
+                  "org_authz_version": {
+                    "maximum": 9007199254740991,
+                    "minimum": 1,
+                    "type": "integer"
+                  },
+                  "purpose": {
+                    "enum": [
+                      "NEW",
+                      "OPEN",
+                      "HISTORY"
+                    ],
+                    "type": "string"
+                  },
+                  "store_ids": {
+                    "items": {
+                      "format": "uuid",
+                      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                      "type": "string"
+                    },
+                    "maxItems": 200,
+                    "minItems": 1,
+                    "type": "array",
+                    "uniqueItems": true
+                  },
+                  "subject": {
+                    "$ref": "#/components/schemas/Session"
+                  }
+                },
+                "required": [
+                  "subject",
+                  "context",
+                  "org_authz_version",
+                  "authz_version",
+                  "operation",
+                  "store_ids",
+                  "purpose"
+                ],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "authz_version": {
+                      "maximum": 9007199254740991,
+                      "minimum": 1,
+                      "type": "integer"
+                    },
+                    "included": {
+                      "items": {
+                        "format": "uuid",
+                        "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                        "type": "string"
+                      },
+                      "maxItems": 200,
+                      "minItems": 0,
+                      "type": "array",
+                      "uniqueItems": true
+                    },
+                    "org_authz_version": {
+                      "maximum": 9007199254740991,
+                      "minimum": 1,
+                      "type": "integer"
+                    },
+                    "restriction": {
+                      "enum": [
+                        "NONE",
+                        "SELF"
+                      ],
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "included",
+                    "restriction",
+                    "org_authz_version",
+                    "authz_version"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "成功"
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "Service": []
+          }
+        ],
+        "summary": "无本地副本或超限离散授权时按单操作批量过滤有限门店集",
+        "tags": [
+          "核验"
+        ]
+      }
+    },
+    "/internal/iam/v2/tenants/{tenant_id}/jobs/check": {
+      "post": {
+        "operationId": "checkJob",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "tenant_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": false,
+                "properties": {
+                  "binding": {
+                    "$ref": "#/components/schemas/Binding"
+                  },
+                  "job_purpose": {
+                    "maxLength": 32,
+                    "minLength": 1,
+                    "pattern": "^[A-Z][A-Z0-9_]{0,31}$",
+                    "type": "string"
+                  },
+                  "membership_id": {
+                    "format": "uuid",
+                    "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                    "type": "string"
+                  },
+                  "operations": {
+                    "items": {
+                      "maxLength": 100,
+                      "minLength": 1,
+                      "pattern": "^[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*)+$",
+                      "type": "string"
+                    },
+                    "maxItems": 32,
+                    "minItems": 1,
+                    "type": "array",
+                    "uniqueItems": true
+                  },
+                  "purpose": {
+                    "enum": [
+                      "NEW",
+                      "OPEN",
+                      "HISTORY"
+                    ],
+                    "type": "string"
+                  },
+                  "store_ids": {
+                    "items": {
+                      "format": "uuid",
+                      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                      "type": "string"
+                    },
+                    "maxItems": 200,
+                    "minItems": 0,
+                    "type": "array",
+                    "uniqueItems": true
+                  }
+                },
+                "required": [
+                  "job_purpose",
+                  "membership_id",
+                  "binding",
+                  "operations",
+                  "store_ids",
+                  "purpose"
+                ],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Decision"
+                }
+              }
+            },
+            "description": "成功"
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "Service": []
+          }
+        ],
+        "summary": "仅后台按原任职授权复验写回，不依赖在线会话",
+        "tags": [
+          "核验"
+        ]
+      }
+    },
+    "/internal/iam/v2/tenants/{tenant_id}/nodes": {
+      "post": {
+        "operationId": "searchNodes",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "tenant_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": false,
+                "properties": {
+                  "authz_version": {
+                    "maximum": 9007199254740991,
+                    "minimum": 1,
+                    "type": "integer"
+                  },
+                  "cursor": {
+                    "maxLength": 2048,
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "grant_id": {
+                    "format": "uuid",
+                    "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                    "type": "string"
+                  },
+                  "kind": {
+                    "enum": [
+                      "HQ",
+                      "REGION",
+                      "AREA",
+                      "DEPARTMENT",
+                      "STORE"
+                    ],
+                    "type": "string"
+                  },
+                  "limit": {
+                    "default": 30,
+                    "maximum": 100,
+                    "minimum": 1,
+                    "type": "integer"
+                  },
+                  "org_authz_version": {
+                    "maximum": 9007199254740991,
+                    "minimum": 1,
+                    "type": "integer"
+                  },
+                  "parent_id": {
+                    "format": "uuid",
+                    "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                    "type": "string"
+                  },
+                  "purpose": {
+                    "enum": [
+                      "NEW",
+                      "OPEN",
+                      "HISTORY"
+                    ],
+                    "type": "string"
+                  },
+                  "query": {
+                    "maxLength": 100,
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "role_id": {
+                    "format": "uuid",
+                    "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                    "type": "string"
+                  },
+                  "subject": {
+                    "$ref": "#/components/schemas/Session"
+                  }
+                },
+                "required": [
+                  "subject",
+                  "role_id",
+                  "org_authz_version",
+                  "authz_version",
+                  "purpose"
+                ],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NodePage"
+                }
+              }
+            },
+            "description": "成功"
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "Service": []
+          }
+        ],
+        "summary": "按角色授权分页加载可选节点和门店",
+        "tags": [
+          "核验"
+        ]
+      }
+    },
+    "/internal/iam/v2/tenants/{tenant_id}/roles": {
+      "post": {
+        "operationId": "roleChoices",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "tenant_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": false,
+                "properties": {
+                  "cursor": {
+                    "maxLength": 2048,
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "limit": {
+                    "default": 30,
+                    "maximum": 100,
+                    "minimum": 1,
+                    "type": "integer"
+                  },
+                  "subject": {
+                    "$ref": "#/components/schemas/Session"
+                  }
+                },
+                "required": [
+                  "subject"
+                ],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Choices"
+                }
+              }
+            },
+            "description": "成功"
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "Service": []
+          }
+        ],
+        "summary": "列出本人当前产品及客户端的角色摘要",
+        "tags": [
+          "核验"
+        ]
+      }
+    },
+    "/internal/iam/v2/tenants/{tenant_id}/scope": {
+      "post": {
+        "operationId": "resolveScope",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "tenant_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": false,
+                "properties": {
+                  "authz_version": {
+                    "maximum": 9007199254740991,
+                    "minimum": 1,
+                    "type": "integer"
+                  },
+                  "context": {
+                    "$ref": "#/components/schemas/Context"
+                  },
+                  "operation": {
+                    "maxLength": 100,
+                    "minLength": 1,
+                    "pattern": "^[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*)+$",
+                    "type": "string"
+                  },
+                  "org_authz_version": {
+                    "maximum": 9007199254740991,
+                    "minimum": 1,
+                    "type": "integer"
+                  },
+                  "purpose": {
+                    "enum": [
+                      "NEW",
+                      "OPEN",
+                      "HISTORY"
+                    ],
+                    "type": "string"
+                  },
+                  "subject": {
+                    "$ref": "#/components/schemas/Session"
+                  }
+                },
+                "required": [
+                  "subject",
+                  "context",
+                  "operation",
+                  "purpose",
+                  "org_authz_version",
+                  "authz_version"
+                ],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ScopeDescriptor"
+                }
+              }
+            },
+            "description": "成功"
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "Service": []
+          }
+        ],
+        "summary": "解析当前视角与操作的数据范围谓词，供业务结合同版本本地副本一次过滤",
+        "tags": [
+          "核验"
+        ]
+      }
+    },
+    "/internal/iam/v2/tenants/{tenant_id}/stores/batch": {
+      "post": {
+        "operationId": "storeNames",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "tenant_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": false,
+                "properties": {
+                  "authz_version": {
+                    "maximum": 9007199254740991,
+                    "minimum": 1,
+                    "type": "integer"
+                  },
+                  "context": {
+                    "$ref": "#/components/schemas/Context"
+                  },
+                  "operation": {
+                    "maxLength": 100,
+                    "minLength": 1,
+                    "pattern": "^[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*)+$",
+                    "type": "string"
+                  },
+                  "org_authz_version": {
+                    "maximum": 9007199254740991,
+                    "minimum": 1,
+                    "type": "integer"
+                  },
+                  "purpose": {
+                    "enum": [
+                      "NEW",
+                      "OPEN",
+                      "HISTORY"
+                    ],
+                    "type": "string"
+                  },
+                  "store_ids": {
+                    "items": {
+                      "format": "uuid",
+                      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                      "type": "string"
+                    },
+                    "maxItems": 200,
+                    "minItems": 1,
+                    "type": "array",
+                    "uniqueItems": true
+                  },
+                  "subject": {
+                    "$ref": "#/components/schemas/Session"
+                  }
+                },
+                "required": [
+                  "subject",
+                  "context",
+                  "org_authz_version",
+                  "authz_version",
+                  "store_ids",
+                  "purpose",
+                  "operation"
+                ],
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NodeBatch"
+                }
+              }
+            },
+            "description": "成功"
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "Service": []
+          }
+        ],
+        "summary": "按当前授权批量回显门店资料与祖先路径",
+        "tags": [
+          "核验"
+        ]
+      }
+    }
+  }
+}

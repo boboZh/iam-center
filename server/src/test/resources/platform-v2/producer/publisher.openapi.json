@@ -1,0 +1,322 @@
+{
+  "components": {
+    "parameters": {
+      "Key": {
+        "description": "创建或会话切换写请求的幂等键。提交结果未知时原样重发。",
+        "in": "header",
+        "name": "Idempotency-Key",
+        "required": true,
+        "schema": {
+          "format": "uuid",
+          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+          "type": "string"
+        }
+      }
+    },
+    "responses": {
+      "Failure": {
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        },
+        "description": "错误码与 HTTP 状态按 03-contract.md 映射",
+        "headers": {
+          "Retry-After": {
+            "description": "429 或 503 时建议重试等待秒数",
+            "required": false,
+            "schema": {
+              "maximum": 86400,
+              "minimum": 0,
+              "type": "integer"
+            }
+          }
+        }
+      }
+    },
+    "schemas": {
+      "Error": {
+        "additionalProperties": false,
+        "properties": {
+          "code": {
+            "enum": [
+              "INVALID_REQUEST",
+              "SESSION_REVOKED",
+              "REAUTH_REQUIRED",
+              "ACCESS_DENIED",
+              "PRODUCT_NOT_SUBSCRIBED",
+              "SCOPE_DENIED",
+              "NOT_FOUND",
+              "VERSION_CONFLICT",
+              "ROLE_CONTEXT_CHANGED",
+              "CURSOR_STALE",
+              "REQUEST_CONFLICT",
+              "RATE_LIMITED",
+              "AUTH_STATE_UNAVAILABLE",
+              "INTERNAL_ERROR"
+            ],
+            "type": "string"
+          },
+          "message": {
+            "maxLength": 300,
+            "minLength": 1,
+            "pattern": ".*\\S.*",
+            "type": "string"
+          },
+          "request_id": {
+            "maxLength": 128,
+            "minLength": 1,
+            "pattern": ".*\\S.*",
+            "type": "string"
+          },
+          "retry_after": {
+            "description": "建议重试等待秒数",
+            "maximum": 86400,
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "code",
+          "message",
+          "request_id"
+        ],
+        "type": "object"
+      },
+      "Permission": {
+        "additionalProperties": false,
+        "properties": {
+          "clients": {
+            "items": {
+              "enum": [
+                "WEB",
+                "WECHAT_MINI",
+                "SERVER"
+              ],
+              "type": "string"
+            },
+            "maxItems": 3,
+            "minItems": 1,
+            "type": "array",
+            "uniqueItems": true
+          },
+          "configurable": {
+            "type": "boolean"
+          },
+          "module": {
+            "maxLength": 100,
+            "minLength": 1,
+            "pattern": ".*\\S.*",
+            "type": "string"
+          },
+          "name": {
+            "maxLength": 100,
+            "minLength": 1,
+            "pattern": ".*\\S.*",
+            "type": "string"
+          },
+          "permission_code": {
+            "maxLength": 100,
+            "minLength": 1,
+            "pattern": "^[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*)+$",
+            "type": "string"
+          },
+          "qualification": {
+            "type": "boolean"
+          },
+          "scope_kind": {
+            "enum": [
+              "TENANT",
+              "REGION",
+              "STORE",
+              "RESOURCE",
+              "DELEGATED"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "permission_code",
+          "name",
+          "module",
+          "clients",
+          "scope_kind",
+          "qualification",
+          "configurable"
+        ],
+        "type": "object"
+      },
+      "Receipt": {
+        "additionalProperties": false,
+        "properties": {
+          "resource_id": {
+            "format": "uuid",
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "type": "string"
+          },
+          "revision": {
+            "maximum": 9007199254740991,
+            "minimum": 1,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "resource_id",
+          "revision"
+        ],
+        "type": "object"
+      },
+      "Release": {
+        "additionalProperties": false,
+        "properties": {
+          "permissions": {
+            "items": {
+              "$ref": "#/components/schemas/Permission"
+            },
+            "maxItems": 1000,
+            "minItems": 1,
+            "type": "array",
+            "uniqueItems": true
+          },
+          "templates": {
+            "items": {
+              "$ref": "#/components/schemas/TemplateInput"
+            },
+            "maxItems": 100,
+            "minItems": 0,
+            "type": "array",
+            "uniqueItems": true
+          },
+          "version": {
+            "maximum": 9007199254740991,
+            "minimum": 1,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "version",
+          "permissions",
+          "templates"
+        ],
+        "type": "object"
+      },
+      "TemplateInput": {
+        "additionalProperties": false,
+        "description": "产品发布的只读模板。巡店首版执行总监（DIRECTOR）和督导均为 ORG_SUBTREE， 按各自 permission_codes 授权。巡店内置模板中仅督导包含 inspection.create。 不按角色名称或其他产品的同名模板推断权限。",
+        "properties": {
+          "name": {
+            "maxLength": 100,
+            "minLength": 1,
+            "pattern": ".*\\S.*",
+            "type": "string"
+          },
+          "permission_codes": {
+            "items": {
+              "maxLength": 100,
+              "minLength": 1,
+              "pattern": "^[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*)+$",
+              "type": "string"
+            },
+            "maxItems": 1000,
+            "minItems": 1,
+            "type": "array",
+            "uniqueItems": true
+          },
+          "scope_type": {
+            "enum": [
+              "TENANT",
+              "ORG_SUBTREE",
+              "ASSIGNED_STORES",
+              "OWN_STORES",
+              "SELF"
+            ],
+            "type": "string"
+          },
+          "template_code": {
+            "maxLength": 64,
+            "minLength": 1,
+            "pattern": ".*\\S.*",
+            "type": "string"
+          }
+        },
+        "required": [
+          "template_code",
+          "name",
+          "scope_type",
+          "permission_codes"
+        ],
+        "type": "object"
+      }
+    },
+    "securitySchemes": {
+      "Publisher": {
+        "description": "产品发布身份，不能借用业务读证书",
+        "type": "mutualTLS"
+      }
+    }
+  },
+  "info": {
+    "description": "第一轮覆盖发布服务、IAM 管理工作区、内网核验与巡店业务网关（M1/M2/M4）；M3 扫码入企与审核单独后置，不在本轮路由中暴露。部署主机和权限边界见 03-contract.md。",
+    "title": "公共底座 V2 · 增量接口草案",
+    "version": "3.0.0-draft.4"
+  },
+  "openapi": "3.1.0",
+  "paths": {
+    "/internal/publisher/v2/products/{product_id}/catalog": {
+      "put": {
+        "operationId": "publishCatalog",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "product_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/Key"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Release"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Receipt"
+                }
+              }
+            },
+            "description": "成功"
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "Publisher": []
+          }
+        ],
+        "summary": "按版本发布完整权限和模板清单",
+        "tags": [
+          "发布"
+        ]
+      }
+    }
+  }
+}

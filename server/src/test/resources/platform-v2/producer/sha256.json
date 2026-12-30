@@ -1,0 +1,19 @@
+{
+  "fixtures": {
+    "admin.openapi.json": "97c24c22d59e7855634d42f9455bfc392b0e91fdb1c0f00c3c7d94697c476ef6",
+    "cases.json": "32241f9dd55918c9406751c15e0d4765ae5a7c1f67e5aa83c86dc2c0beabb68c",
+    "check-schema.sql": "425df72452ada06f8f920faf8080e1166bc5563492f7140419099ff3b960a379",
+    "errors.json": "115687e7b96cb3d23cdb93ce5e31422bc974546dd0d891a58f6d9501422fb819",
+    "internal.openapi.json": "fe58e33250daad189607e05305f9021a6c35e3cbde579ee2935529debc1e104d",
+    "publisher.openapi.json": "3e235e4e0cbf94af81b3194dd237e60142c7af7a771a788305b940dccba69809",
+    "schema.sql": "532e2325d260a49a96c6c1da5360d351bdf4ee1c9c2bf37445ac3543b97e8398"
+  },
+  "sources": {
+    "03-contract.md": "35d6c631938a950e134fe5750262cd94fc966caaa059d4b3d4240ffc81176e02",
+    "check-schema.sql": "425df72452ada06f8f920faf8080e1166bc5563492f7140419099ff3b960a379",
+    "iam-v1.sql": "a83fd94adda8127f093ae6255052abf4c77a5fb15f4230002e5c35a8e03102be",
+    "openapi.yaml": "4860134f8003d0319df1636f2c5ee427229d612ae4306e1b2a7774117852f276",
+    "schema.sql": "532e2325d260a49a96c6c1da5360d351bdf4ee1c9c2bf37445ac3543b97e8398"
+  },
+  "version": "3.0.0-draft.4"
+}

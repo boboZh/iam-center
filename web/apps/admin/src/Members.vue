@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { ref } from 'vue'
-import { api, Failure, user, type AdminMembership as Member } from './api'
+import { api, Failure, orgAvailable, user, type AdminMembership as Member } from './api'
+import Relations from './org/Relations.vue'
 import Invitations from './Invitations.vue'
 import Records from './Records.vue'
 import Editor from './Editor.vue'
@@ -12,12 +13,12 @@ const list = ref<{refresh():void}>()
 const mode = ref<Action>()
 const item = ref<Member>()
 const name = ref('')
-const inviting = ref(false)
+const tab = ref<'members'|'invitations'|'relations'>('members')
 const openOnMount = ref(false)
 
 function showInvitations(create: boolean) {
   openOnMount.value = create
-  inviting.value = true
+  tab.value = 'invitations'
 }
 
 function open(action: Action, row: Member) {
@@ -45,10 +46,13 @@ async function save() {
 </script>
 <template>
   <div class="bar" role="group" aria-label="成员管理视图">
-    <button :class="{primary: !inviting}" :aria-pressed="!inviting" @click="inviting = false">企业成员</button>
-    <button :class="{primary: inviting}" :aria-pressed="inviting" @click="showInvitations(false)">邀请记录</button>
+    <button :class="{primary: tab === 'members'}" :aria-pressed="tab === 'members'" @click="tab = 'members'">企业成员</button>
+    <button :class="{primary: tab === 'invitations'}" :aria-pressed="tab === 'invitations'" @click="showInvitations(false)">邀请记录</button>
+    <button v-if="orgAvailable" :class="{primary: tab === 'relations'}" :aria-pressed="tab === 'relations'"
+      @click="tab = 'relations'">归属与管辖</button>
   </div>
-  <Invitations v-if="inviting" :open-on-mount="openOnMount" />
+  <Relations v-if="tab === 'relations' && orgAvailable" />
+  <Invitations v-else-if="tab === 'invitations'" :open-on-mount="openOnMount" />
   <template v-else>
     <!-- @vue-generic {Member} -->
     <Records ref="list" :path="path" :title="user?.tenant_name + ' · 成员'" search="姓名、手机号或后四位">

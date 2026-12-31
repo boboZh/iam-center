@@ -1,0 +1,25 @@
+.org-layout { display:grid; grid-template-columns:minmax(310px,2fr) minmax(0,3fr); align-items:start; gap:20px }
+.org-layout h3 { font-size:16px; margin:0 auto 0 0 }
+.org-browser { display:grid; gap:10px; margin:12px 0; min-width:0; grid-template-columns:minmax(0,1fr) }
+.org-tree { padding:0; list-style:none; margin:0; overflow:auto; max-height:60vh }
+.org-tree .org-tree { padding-left:12px; border-left:1px solid #dce7e4; max-height:none }
+.org-tree li { min-width:180px }
+.org-row { display:flex; align-items:center; gap:8px; padding:8px 0; border-bottom:1px solid #edf2f1; justify-content:space-between }
+.org-row button { flex-shrink:0 }
+.org-row button[aria-expanded] { padding:4px; width:34px; color:#006e61 }
+.org-item { text-align:left; justify-content:space-between; flex:1; min-width:0; border-color:transparent; background:transparent }
+.org-item span:last-child:not(:first-child) { flex:none }
+.org-layout .chosen { background:#e0f5ef; color:#00594f; border-radius:10px }
+.org-note { padding:16px; border-radius:12px; background:#e0f5ef; color:#103d37; margin-bottom:16px }
+.org-note.compare { background:#fff6e5; color:#6c420d; font-size:14px }
+.org-note p { margin:6px 0 }
+.org-dates { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(175px,100%),1fr)); gap:12px }
+.org-facts { display:grid; grid-template-columns:auto 1fr; gap:12px 20px; font-size:15px }
+.org-facts dt { color:#526b67 }
+.org-facts dd { margin:0 }
+@media(max-width:1020px) {
+  .org-layout { grid-template-columns:minmax(0,1fr); gap:0 }
+  .org-layout > .panel:first-child { max-height:44vh; overflow:auto }
+}
+/* 店码的内部空格参与唯一性判断。 */
+.org-layout .org-code, .org-note.compare p { white-space:break-spaces }

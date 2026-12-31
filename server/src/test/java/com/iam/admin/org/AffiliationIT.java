@@ -280,6 +280,35 @@ class AffiliationIT extends MemberFixture {
     }
 
     @Test
+    void searchUsesOnlyVisibleNameAndExplicitPhoneKeys() throws Exception {
+        String phone = jdbc.queryForObject("""
+                SELECT phone FROM iam_account JOIN iam_account_tenant USING(account_id) WHERE id=?
+                """, String.class, member);
+        String masked = phone.substring(0, 3) + "****" + phone.substring(7);
+        jdbc.update("UPDATE iam_account_tenant SET member_name=? WHERE id=?", "Team " + phone, member);
+        for (String hidden : List.of("Alice", phone.substring(1, 7), phone.substring(6))) {
+            assertThat(ok(list().param("query", hidden), 1).path("items").size()).isZero();
+        }
+        for (String key : List.of("eam " + masked, phone, phone.substring(7))) {
+            var page = ok(list().param("query", key), 1);
+            assertThat(page.at("/items/0/display_name").asText()).isEqualTo("Team " + masked);
+            assertThat(page.at("/items/0/phone_masked").asText()).isEqualTo(masked);
+        }
+    }
+
+    @Test
+    void searchFiltersBeforePaging() throws Exception {
+        personal("Alice Two");
+        personal("Unrelated");
+        personal("Other");
+        var first = ok(list().param("limit", "1").param("query", "ali"), 1);
+        var second = ok(list().param("limit", "1").param("query", "ali")
+                .param("cursor", first.get("next_cursor").asText()), 1);
+        assertThat(second.at("/items/0/membership_id").asText()).isEqualTo(member.toString());
+        assertThat(second.has("next_cursor")).isFalse();
+    }
+
+    @Test
     void groupedPhoneIsMaskedInMemberAndAccountNames() throws Exception {
         var phone = jdbc.queryForObject("""
                 SELECT phone FROM iam_account JOIN iam_account_tenant USING(account_id) WHERE id=?
@@ -295,6 +324,8 @@ class AffiliationIT extends MemberFixture {
                 UPDATE iam_account SET display_name=? WHERE account_id=(
                     SELECT account_id FROM iam_account_tenant WHERE id=?)
                 """, "乙 +86 " + grouped, member);
+        assertThat(ok(list().param("query", grouped), 1).path("items").size()).isZero();
+        assertThat(ok(list().param("query", "乙 " + masked), 1).path("items").size()).isOne();
         var impact = ok(preview("AFFILIATIONS", member, body(List.of(a), List.of())), 1);
         assertThat(impact.at("/affected_samples/0/display_name").asText().equals("乙 " + masked)).isTrue();
     }

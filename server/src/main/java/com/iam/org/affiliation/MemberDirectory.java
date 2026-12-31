@@ -1,8 +1,10 @@
 package com.iam.org.affiliation;
 
 import java.time.Clock;
+import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Set;
 import java.util.UUID;
 import java.util.regex.Pattern;
@@ -90,13 +92,6 @@ public class MemberDirectory {
             sql += " AND m.status=:status";
             params.addValue("status", filter.status());
         }
-        if (filter.query() != null) {
-            sql += """
-                     AND (strpos(lower(m.member_name),lower(:query))>0 OR strpos(lower(a.display_name),lower(:query))>0
-                          OR a.phone=:query OR right(a.phone,4)=:query)
-                    """;
-            params.addValue("query", filter.query());
-        }
         if (filter.roleId() != null) {
             // V19 尚无授权。空匹配不能退化为返回全部成员，也不读取旧产品名单。
             if (!jdbc.queryForObject("SELECT to_regclass('iam_member_grant') IS NOT NULL", Boolean.class)) {
@@ -115,9 +110,26 @@ public class MemberDirectory {
                     """;
             params.addValue("after", after);
         }
-        var rows = named.query(sql + " ORDER BY m.joined_at DESC,m.id DESC LIMIT :limit", params,
-                (rs, i) -> new Member(rs.getObject("id", UUID.class), displayName(rs.getString("label")),
-                        rs.getString("status"), LogSanitizer.maskPhone(rs.getString("phone"))));
+        String query = filter.query();
+        String needle = query == null ? null : query.toLowerCase(Locale.ROOT);
+        // 先按权限和游标取候选，再按实际展示名匹配。提前 LIMIT 会漏掉后面的命中项。
+        sql += " ORDER BY m.joined_at DESC,m.id DESC" + (query == null ? " LIMIT :limit" : "");
+        List<Member> rows = named.execute(sql, params, statement -> {
+            statement.setFetchSize(256);
+            var matches = new ArrayList<Member>();
+            try (var rs = statement.executeQuery()) {
+                while (matches.size() <= filter.limit() && rs.next()) {
+                    String name = displayName(rs.getString("label"));
+                    String phone = rs.getString("phone");
+                    if (needle == null || name.toLowerCase(Locale.ROOT).contains(needle)
+                            || query.equals(phone) || (query.length() == 4 && phone != null && phone.endsWith(query))) {
+                        matches.add(new Member(rs.getObject("id", UUID.class), name,
+                                rs.getString("status"), LogSanitizer.maskPhone(phone)));
+                    }
+                }
+            }
+            return matches;
+        });
         String next = null;
         if (rows.size() > filter.limit()) {
             rows = rows.subList(0, filter.limit());

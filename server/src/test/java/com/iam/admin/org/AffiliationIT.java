@@ -331,6 +331,58 @@ class AffiliationIT extends MemberFixture {
     }
 
     @Test
+    void hyphenatedNumbersAreMaskedBeforeSearchAndDisplayForBothNameSources() throws Exception {
+        String grouped = "138-1234-5678";
+        jdbc.update("UPDATE iam_account_tenant SET member_name=? WHERE id=?", "甲 " + grouped, member);
+        assertVisibleName("甲 138****5678", grouped);
+
+        useAccountName("乙 +86-" + grouped);
+        assertVisibleName("乙 138****5678", grouped);
+    }
+
+    @Test
+    void groupedNumbersAreMaskedAcrossDisplayAndReadWindowBoundaries() throws Exception {
+        String prefix = "𠮷".repeat(90);
+        jdbc.update("UPDATE iam_account_tenant SET member_name=? WHERE id=?",
+                prefix + "138‑1234－5678", member);
+        assertVisibleName(prefix + "138****567", "138‑1234");
+
+        // 第 128 个码点恰为连字符，预读窗口内只有前七位。
+        String split = prefix + "138-1234" + "\u00a0".repeat(29) + "-5678";
+        jdbc.update("UPDATE iam_account_tenant SET member_name=? WHERE id=?", split, member);
+        assertVisibleName(prefix + "***", "138-1234");
+        useAccountName(split);
+        assertVisibleName(prefix + "***", "138-1234");
+    }
+
+    @Test
+    void separatorsOnlyJoinNumericGroupsAndPreserveOrdinaryNames() {
+        for (String separator : List.of("-", "‑", "—", "－", "−", ".", "·", "/", "_", " \u00a0- ")) {
+            String name = "李-甲 138" + separator + "1234" + separator + "5678";
+            assertThat(MemberDirectory.displayName(name)).isEqualTo("李-甲 138****5678");
+        }
+        assertThat(MemberDirectory.displayName("工号1234567-138-1234-5678")).isEqualTo("工号123****5678");
+        assertThat(MemberDirectory.displayName("甲-12.34 班")).isEqualTo("甲-12.34 班");
+    }
+
+    private void useAccountName(String name) {
+        jdbc.update("UPDATE iam_account_tenant SET member_name=NULL WHERE id=?", member);
+        jdbc.update("""
+                UPDATE iam_account SET display_name=? WHERE account_id=(
+                    SELECT account_id FROM iam_account_tenant WHERE id=?)
+                """, name, member);
+    }
+
+    private void assertVisibleName(String expected, String hidden) throws Exception {
+        assertThat(ok(list().param("query", hidden), 1).path("items").size()).isZero();
+        var page = ok(list().param("query", expected), 1);
+        assertThat(page.at("/items/0/display_name").asText()).isEqualTo(expected);
+        assertThat(ok(detail(member), 1).path("display_name").asText()).isEqualTo(expected);
+        var impact = ok(preview("AFFILIATIONS", member, body(List.of(a), List.of())), 1);
+        assertThat(impact.at("/affected_samples/0/display_name").asText()).isEqualTo(expected);
+    }
+
+    @Test
     void numericPrefixNeverLeavesAnIntactPhoneInTheResponse() throws Exception {
         String phone = jdbc.queryForObject("""
                 SELECT phone FROM iam_account JOIN iam_account_tenant USING(account_id) WHERE id=?

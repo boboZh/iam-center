@@ -464,6 +464,32 @@ class NodeWriteIT extends ContainerIntegrationTest {
 
     @Test
     @ExtendWith(OutputCaptureExtension.class)
+    void nodeWriteAndAuditOutageKeepTheSameServerRequestId(CapturedOutput output) throws Exception {
+        UUID requestId = UUID.fromString("28051de4-33dd-42d1-831d-a46070809469");
+        String clientId = "00000000-0000-4000-8000-a13812345678";
+        jdbc.execute("ALTER TABLE iam_audit_log ADD CONSTRAINT reject_node_audits CHECK (false) NOT VALID");
+        try {
+            var response = mvc.perform(edit(east, 1, "{\"name\":\"PrivateName\"}")
+                            .requestAttr(GlobalExceptionHandler.class.getName() + ".requestId", requestId)
+                            .header("X-Request-Id", clientId))
+                    .andExpect(status().isInternalServerError())
+                    .andExpect(header().string("Cache-Control", "no-store")).andReturn().getResponse();
+            var failure = JSON.readTree(response.getContentAsByteArray());
+            assertThat(failure.path("code").asText()).isEqualTo("INTERNAL_ERROR");
+            assertThat(failure.path("request_id").asText()).isEqualTo(requestId.toString());
+            assertThat(output.getAll())
+                    .contains("Node command audit unavailable for request " + requestId + " action=org.update reason=INTERNAL_ERROR",
+                            "Node command failed for request " + requestId)
+                    .doesNotContain(clientId, "13812345678", "PrivateName", "test-csrf", "reject_node_audits");
+            assertThat(read(east).name()).isEqualTo("East");
+            assertThat(versions()).containsExactly(3L, 3L, 3L);
+        } finally {
+            jdbc.execute("ALTER TABLE iam_audit_log DROP CONSTRAINT reject_node_audits");
+        }
+    }
+
+    @Test
+    @ExtendWith(OutputCaptureExtension.class)
     void auditOutagePreservesRequestAndReasonWithoutRequestContents(CapturedOutput output) throws Exception {
         jdbc.execute("ALTER TABLE iam_audit_log ADD CONSTRAINT reject_failure CHECK (result <> 'FAILURE') NOT VALID");
         try {

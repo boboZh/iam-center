@@ -7,7 +7,6 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Set;
 import java.util.UUID;
-import java.util.regex.Pattern;
 
 import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.databind.PropertyNamingStrategies;
@@ -67,16 +66,7 @@ public class MemberDirectory {
             FROM iam_account_tenant m JOIN iam_account a USING(account_id)
             WHERE m.tenant_id=:tenant AND a.account_type='PERSONAL' AND m.iam_role='MEMBER' AND m.status IN ('ACTIVE','DISABLED')
             """;
-    // 完整号码和预读窗口末尾的残段必须识别相同的分组符，避免截断时漏掉前几组。
-    private static final String PHONE_SEPARATORS = "\\p{IsWhite_Space}\\p{Pd}\u00ad−.．·()（）/／_";
-    private static final String PHONE_GAP = "[" + PHONE_SEPARATORS + "]*+";
-    private static final Pattern DISPLAY_PHONE = Pattern.compile(
-            "(?:\\+86" + PHONE_GAP + ")?([0-9](?:" + PHONE_GAP + "[0-9]){10,}+)");
-    private static final Pattern TRAILING_DIGITS = Pattern.compile("[0-9][0-9" + PHONE_SEPARATORS + "]*+\\z");
-    private static final Pattern GROUPING = Pattern.compile("[" + PHONE_SEPARATORS + "]+");
-    // 预读跨越 100 码点边界的号码，同时限制关系联查时每行返回的姓名长度。
-    private static final int LABEL_WINDOW = 128;
-    private static final String NAME = "left(coalesce(nullif(btrim(m.member_name),''),a.display_name)," + LABEL_WINDOW + ")";
+    private static final String NAME = "left(coalesce(nullif(btrim(m.member_name),''),a.display_name)," + MemberNameMask.READ_WINDOW + ")";
 
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     public Result<Page> list(Session session, Filter filter, String cursor) {
@@ -251,21 +241,11 @@ public class MemberDirectory {
     }
 
     public static String displayName(String name) {
-        // 分组符可任意长。读满窗口时末尾数字可能只是号码前缀，不能原样返回。
-        if (name.codePointCount(0, name.length()) == LABEL_WINDOW) {
-            name = TRAILING_DIGITS.matcher(name).replaceFirst("***");
-        }
-        String safe = DISPLAY_PHONE.matcher(name).replaceAll(match -> {
-            // 工号与手机号相连时整体处理，不能把后续号码拆在两次匹配之间。
-            String digits = GROUPING.matcher(match.group(1)).replaceAll("");
-            if (digits.length() == 11) return LogSanitizer.maskPhone(digits);
-            return digits.substring(0, 3) + "****" + digits.substring(digits.length() - 4);
-        });
-        if (safe.codePointCount(0, safe.length()) > 100) {
-            safe = safe.substring(0, safe.offsetByCodePoints(0, 100));
-        }
-        return safe.codePoints().allMatch(c -> Character.isWhitespace(c) || Character.isSpaceChar(c) || c == 0x85)
-                ? "***" : safe;
+        return MemberNameMask.display(name);
+    }
+
+    public static String nodeSampleName(String name) {
+        return MemberNameMask.nodeSample(name);
     }
 
     private static BusinessException missing() { return new BusinessException(ErrorCode.NOT_FOUND); }

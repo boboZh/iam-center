@@ -11,6 +11,7 @@ import com.iam.common.BusinessException;
 import com.iam.common.ErrorCode;
 import com.iam.common.GlobalExceptionHandler;
 import com.iam.common.InternalJson;
+import com.iam.common.LogSanitizer.CommandFailure;
 import com.iam.common.v2.CommandConflict;
 import com.iam.org.command.NodeChange;
 import com.iam.org.command.NodeCommandService;
@@ -104,25 +105,24 @@ public class NodeWriteController {
         } catch (BusinessException | CommandConflict rejected) {
             String code = rejected instanceof BusinessException failure ? failure.code().name()
                     : ((CommandConflict) rejected).code().name();
-            failure(new Request(requestId, actor, action, target, key), code);
+            failure(http, new Request(requestId, actor, action, target, key), code);
             if (rejected instanceof BusinessException failure) throw failure;
             return error(requestId, 409, code, "请求冲突，请核对当前状态");
         } catch (IOException | org.springframework.web.HttpMediaTypeNotAcceptableException malformed) {
-            failure(new Request(requestId, actor, action, target, key), "INVALID_REQUEST");
+            failure(http, new Request(requestId, actor, action, target, key), "INVALID_REQUEST");
             throw invalid();
         } catch (RuntimeException unknown) {
-            failure(new Request(requestId, actor, action, target, key), "INTERNAL_ERROR");
-            LOG.error("Node command failed for request {}", requestId);
+            failure(http, new Request(requestId, actor, action, target, key), "INTERNAL_ERROR");
+            LOG.error("{}", CommandFailure.nodeWriteFailed(http));
             return error(requestId, 500, "INTERNAL_ERROR", "操作结果未确认，请先核实状态");
         }
     }
 
-    private void failure(Request request, String reason) {
+    private void failure(HttpServletRequest http, Request request, String reason) {
         try {
             audit.failure(request, reason);
         } catch (RuntimeException unavailable) {
-            LOG.error("Node command audit unavailable for request {} action={} reason={}",
-                    request.requestId(), request.action(), reason);
+            LOG.error("{}", CommandFailure.nodeAuditUnavailable(http, request.action(), reason));
         }
     }
 

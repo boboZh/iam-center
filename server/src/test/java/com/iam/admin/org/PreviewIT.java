@@ -68,6 +68,161 @@ class PreviewIT extends MemberFixture {
     }
 
     @Test
+    void nodeSamplesMaskEveryDecimalDigitEvenWhenTheNumberIsTruncated() throws Exception {
+        link(member, "MANAGE", east);
+        String prefix = "𠮷".repeat(93);
+        jdbc.update("UPDATE iam_account_tenant SET member_name=? WHERE id=?", prefix + "１3𝟠１２３４５６７８", member);
+        var result = ok(preview("NODE", a, "{\"parent_id\":\"" + west + "\"}"), 1);
+        assertThat(result.at("/affected_samples/0/display_name").asText()).isEqualTo(prefix + "*******");
+        assertThat(links(member)).containsExactly("MANAGE:" + east);
+        assertThat(policy()).isOne();
+    }
+
+    @Test
+    void nodeSamplesHideNumericGlyphsForBothSources() throws Exception {
+        link(member, "MANAGE", east);
+        String label = "甲①³₈⑫";
+        jdbc.update("UPDATE iam_account_tenant SET member_name=? WHERE id=?", label, member);
+        String change = "{\"parent_id\":\"" + west + "\"}";
+        assertThat(ok(preview("NODE", a, change), 1).at("/affected_samples/0/display_name").asText())
+                .isEqualTo("甲****");
+        jdbc.update("UPDATE iam_account_tenant SET member_name=NULL WHERE id=?", member);
+        jdbc.update("UPDATE iam_account SET display_name=? WHERE account_id=(SELECT account_id FROM iam_account_tenant WHERE id=?)",
+                label, member);
+        assertThat(ok(preview("NODE", a, change), 1).at("/affected_samples/0/display_name").asText())
+                .isEqualTo("甲****");
+        assertThat(policy()).isOne();
+    }
+
+    @Test
+    void nodeSamplesAlsoMaskTheTenKeycapAtTheTruncationBoundary() throws Exception {
+        link(member, "MANAGE", east);
+        String prefix = "𠮷".repeat(99);
+        jdbc.update("UPDATE iam_account_tenant SET member_name=? WHERE id=?", prefix + "🔟123", member);
+        var result = ok(preview("NODE", a, "{\"parent_id\":\"" + west + "\"}"), 1);
+        assertThat(result.at("/affected_samples/0/display_name").asText()).isEqualTo(prefix + "*");
+        assertThat(policy()).isOne();
+    }
+
+    @Test
+    void nodeSamplesHideTruncatedHanAndPreviouslyMaskedMixedNumbers() throws Exception {
+        link(member, "MANAGE", east);
+        String change = "{\"parent_id\":\"" + west + "\"}";
+        String prefix = "𠮷".repeat(93);
+        for (String raw : List.of("一三八一二三四五六七八", "13八1二③\uf9d15678")) {
+            jdbc.update("UPDATE iam_account_tenant SET member_name=? WHERE id=?", prefix + raw, member);
+            assertThat(ok(preview("NODE", a, change), 1).at("/affected_samples/0/display_name").asText())
+                    .isEqualTo(prefix + "*******");
+        }
+        jdbc.update("UPDATE iam_account_tenant SET member_name=NULL WHERE id=?", member);
+        jdbc.update("UPDATE iam_account SET display_name=? WHERE account_id=(SELECT account_id FROM iam_account_tenant WHERE id=?)",
+                "王五ʼ13812345\uf9d178", member);
+        assertThat(ok(preview("NODE", a, change), 1).at("/affected_samples/0/display_name").asText())
+                .isEqualTo("王五ʼ***********");
+        assertThat(links(member)).containsExactly("MANAGE:" + east);
+        assertThat(policy()).isOne();
+    }
+
+    @Test
+    void bothNodeSampleSourcesDistinguishNamesFromJoinedNumbers() throws Exception {
+        link(member, "MANAGE", east);
+        assertNodeNames("乙一三廿-123-4567 / 13900001111", "乙***-***-**** / ***********");
+        assertNodeNames("一三八12345678/13812345六七八", "***********/***********");
+        assertNodeNames("一三八12345678 001", "*********** ***");
+        assertNodeNames("乙千1234567 8901", "乙******** ****");
+        assertNodeNames("乙一千123456 78901", "乙******** *****");
+        assertNodeNames("𠮷".repeat(97) + "一三廿12345678", "𠮷".repeat(97) + "***");
+        for (String phone : List.of("13812345678", "１３８１２３４５６７８")) {
+            assertNodeNames("赵千（" + phone + "）", "赵千（***********）");
+        }
+        assertNodeNames("王五 +86 13812345678", "王五 +** ***********");
+        assertNodeNames("赵千（+86 138-1234-5678）", "赵千（+** ***-****-****）");
+        assertNodeNames("赵千（1381234 5678）", "赵千（******* ****）");
+        assertNodeNames("千百 1234", "** ****");
+        assertNodeNames("王五 138-1234-5678/13912345678", "王五 ***-****-****/***********");
+        assertNodeNames("王五 138-1234-5678 一鸣", "王五 ***-****-**** 一鸣");
+        assertNodeNames("13812345678 万里", "*********** 万里");
+        assertNodeNames("王兆一 2026", "王兆一 ****");
+        assertNodeNames("王百万 123", "王百万 ***");
+        assertNodeNames("万一 12345", "万一 *****");
+        assertNodeNames("王兆 O01", "王兆 O**");
+        assertNodeNames("张一亿 2026", "张一亿 ****");
+        assertNodeNames("张一亿 O01", "张一亿 O**");
+        assertNodeNames("陆一（1381234O567）", "陆一（***********）");
+        assertNodeNames("陆一（13812345678）", "陆一（***********）");
+        assertNodeNames("伍一(+86 138-1234-5678)", "伍一(+** ***-****-****)");
+        assertNodeNames("一三八1234567O", "***********");
+        assertNodeNames("一三八1234567-O（OPS）", "**********-*（OPS）");
+        assertNodeNames("一三八1234567 Ｏ（OʼNeil）", "********** *（OʼNeil）");
+        assertNodeNames("王兆（01）", "王兆（**）");
+        assertNodeNames("张一亿(O01)", "张一亿(O**)");
+        assertNodeNames("王兆一 O01", "王兆一 O**");
+        for (String note : List.of("（OPS）", "（OʼNeil）", "(Oliver)", " / Owen", "［ＯＰＳ］")) {
+            assertNodeNames("王兆一 O01" + note, "王兆一 O**" + note);
+        }
+        assertNodeNames("王百万 O123", "王百万 O***");
+        assertNodeNames("万一 Ｏ12345", "万一 Ｏ*****");
+        assertNodeNames("王百万 ｏ１２", "王百万 ｏ**");
+        assertNodeNames("万一 o1234", "万一 o****");
+        assertNodeNames("王百万 O1234567 8901", "王** O******* ****");
+        assertThat(links(member)).containsExactly("MANAGE:" + east);
+        assertThat(policy()).isOne();
+    }
+
+    private void assertNodeNames(String raw, String expected) throws Exception {
+        String change = "{\"parent_id\":\"" + west + "\"}";
+        jdbc.update("UPDATE iam_account_tenant SET member_name=? WHERE id=?", raw, member);
+        assertThat(ok(preview("NODE", a, change), 1).at("/affected_samples/0/display_name").asText())
+                .isEqualTo(expected);
+        jdbc.update("UPDATE iam_account_tenant SET member_name=NULL WHERE id=?", member);
+        jdbc.update("""
+                UPDATE iam_account SET display_name=? WHERE account_id=(
+                    SELECT account_id FROM iam_account_tenant WHERE id=?)
+                """, raw, member);
+        assertThat(ok(preview("NODE", a, change), 1).at("/affected_samples/0/display_name").asText())
+                .isEqualTo(expected);
+    }
+
+    @Test
+    void nodeSamplesHandleLetterDividersAndCirclesInBothSources() throws Exception {
+        link(member, "MANAGE", east);
+        for (String gap : List.of("ㆍ", "ᆞ", "ㆎ", "ᆡ", "ᆢ", "ᣟ", "ꞏ", "ㄧ")) {
+            assertNodeNames("一三八-一二三四" + gap + "五六七八", "***-****" + gap + "****");
+        }
+        for (String end : List.of("O", "oㆍ", "Ｏｏ", "ｏ-Ｏ")) {
+            String prefix = "𠮷".repeat(93 - end.length());
+            assertNodeNames(prefix + "一三八1二３四" + end + "567", prefix + "*******" + end);
+        }
+        for (String zero : List.of("○", "◯", "🄍", "⚪", "⭕", "O", "Ｏ")) {
+            assertNodeNames("一三八1234" + zero + "五六七", "***********");
+            assertNodeNames("138" + zero + "1234" + zero + "0567", "***" + zero + "****" + zero + "****");
+        }
+        assertThat(links(member)).containsExactly("MANAGE:" + east);
+        assertThat(policy()).isOne();
+    }
+
+    @Test
+    void nodeSamplesKeepNamesAndHideHanGroupsIncludingTheWindowEdge() throws Exception {
+        link(member, "MANAGE", east);
+        String change = "{\"parent_id\":\"" + west + "\"}";
+        for (String tens : List.of("廿", "卄", "卅", "卌")) {
+            jdbc.update("UPDATE iam_account_tenant SET member_name=? WHERE id=?", "一三八一二三四" + tens + "七八", member);
+            assertThat(ok(preview("NODE", a, change), 1).at("/affected_samples/0/display_name").asText())
+                    .isEqualTo("*".repeat(10));
+        }
+        jdbc.update("UPDATE iam_account_tenant SET member_name=NULL WHERE id=?", member);
+        for (String phone : List.of("一三八一二三四五六七八", "一3812345678", "一三八一二三四廿七八")) {
+            String prefix = "王五" + " ".repeat(98 - phone.length());
+            jdbc.update("UPDATE iam_account SET display_name=? WHERE account_id=(SELECT account_id FROM iam_account_tenant WHERE id=?)",
+                    prefix + phone + "甲", member);
+            assertThat(ok(preview("NODE", a, change), 1).at("/affected_samples/0/display_name").asText())
+                    .isEqualTo(prefix + "*".repeat(phone.length()));
+        }
+        assertThat(links(member)).containsExactly("MANAGE:" + east);
+        assertThat(policy()).isOne();
+    }
+
+    @Test
     void nodeSamplesRemainNonBlankAfterTruncation() throws Exception {
         jdbc.update("UPDATE iam_account_tenant SET member_name=? WHERE id=?", "\u00a0".repeat(100) + "甲", member);
         link(member, "MANAGE", east);

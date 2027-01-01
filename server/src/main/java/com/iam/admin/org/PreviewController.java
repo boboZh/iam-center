@@ -55,10 +55,10 @@ public class PreviewController {
         return MemberAccessController.success(new Result<>(impact, impact.policyRevision()));
     }
 
-    // 节点侧按 100 字符截断后，可能只剩不换行空格。保留其已有的数字遮蔽。
     private static NodeImpact nodeSamples(NodeImpact impact) {
         var samples = impact.affectedSamples().stream()
-                .map(s -> new NodeImpact.Sample(s.membershipId(), MemberDirectory.displayName(s.displayName()), s.roleIds()))
+                .map(s -> new NodeImpact.Sample(s.membershipId(),
+                        MemberDirectory.nodeSampleName(s.displayName()), s.roleIds()))
                 .toList();
         return new NodeImpact(impact.policyRevision(), impact.affectedMembers(), impact.affectedStores(),
                 impact.requiresRelogin(), samples);

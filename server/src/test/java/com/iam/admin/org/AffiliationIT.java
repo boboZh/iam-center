@@ -23,7 +23,10 @@ import com.iam.org.command.NodeCommandService.Workspace;
 import com.iam.support.ContainerIntegrationTest;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.system.CapturedOutput;
+import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.context.ApplicationContext;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.web.servlet.MockMvc;
@@ -259,6 +262,29 @@ class AffiliationIT extends MemberFixture {
     }
 
     @Test
+    @ExtendWith(OutputCaptureExtension.class)
+    void affiliationWriteAndAuditOutageKeepTheSameServerRequestId(CapturedOutput output) throws Exception {
+        UUID requestId = UUID.fromString("28051de4-33dd-42d1-831d-46070809469a");
+        String clientId = "00000000-0000-4000-8000-a13812345678";
+        link(member, "BELONG", a);
+        jdbc.execute("ALTER TABLE iam_audit_log ADD CONSTRAINT reject_member_audits CHECK (false) NOT VALID");
+        try {
+            var failure = error(replace(member, body(List.of(b), List.of(west)))
+                    .requestAttr(GlobalExceptionHandler.class.getName() + ".requestId", requestId)
+                    .header("X-Request-Id", clientId), 500, "INTERNAL_ERROR");
+            assertThat(failure.path("request_id").asText()).isEqualTo(requestId.toString());
+            assertThat(output.getAll())
+                    .contains("Affiliation audit unavailable for request " + requestId + " reason=INTERNAL_ERROR",
+                            "Affiliation write failed for request " + requestId)
+                    .doesNotContain(clientId, "13812345678", "test-only", "reject_member_audits", member.toString());
+            assertThat(links(member)).containsExactly("BELONG:" + a);
+            assertThat(policy()).isOne();
+        } finally {
+            jdbc.execute("ALTER TABLE iam_audit_log DROP CONSTRAINT reject_member_audits");
+        }
+    }
+
+    @Test
     void deniedWritesAuditTheAuthenticatedWorkspace() throws Exception {
         var stale = write(put(base + "/members/" + member + "/affiliations"), empty())
                 .with(request -> {
@@ -338,6 +364,384 @@ class AffiliationIT extends MemberFixture {
 
         useAccountName("乙 +86-" + grouped);
         assertVisibleName("乙 138****5678", grouped);
+    }
+
+    @Test
+    void invisibleSeparatorsAndUnicodeDigitsAreMaskedForBothNameSources() throws Exception {
+        for (String number : List.of("138\u200b1234\u200b5678", "１３８１２３４５６７８",
+                "＋８６ １3８\u2060１２-3４\ufeff５６７８", "𝟙𝟛𝟠-１２３４-5678")) {
+            jdbc.update("UPDATE iam_account_tenant SET member_name=? WHERE id=?", "甲 " + number, member);
+            assertVisibleName("甲 138****5678", number);
+            useAccountName("乙 " + number);
+            assertVisibleName("乙 138****5678", number);
+        }
+    }
+
+    @Test
+    void compatibleSeparatorsStayMaskedWhenEarlierDigitsShortenTheName() throws Exception {
+        String grouped = "138＿1234＿5678";
+        assertBothNameSources(grouped, "138****5678", grouped);
+        String prefix = "甲".repeat(75);
+        String raw = prefix + "１２３４５６７８９０１２３４５６７８９０乙" + grouped;
+        String expected = prefix + "123****7890乙138****5678";
+        assertBothNameSources(raw, expected, grouped);
+
+        // 第 128 个码点为全角下划线，截断前须遮住可能与手机号尾号拼接的残段。
+        String edge = "𠮷".repeat(90);
+        String fragment = "138＿1234";
+        assertBothNameSources(edge + fragment + " ".repeat(29) + "＿5678", edge + "***", fragment);
+    }
+
+    @Test
+    void letterShapedDividersDoNotExposeNumbersAfterCompressionOrAtTheReadEdge() throws Exception {
+        String prefix = "甲".repeat(75);
+        String raw = prefix + "１".repeat(30) + "乙";
+        String edge = "𠮷".repeat(90);
+        for (String gap : List.of("ㆍ", "ᆞ", "ㆎ", "ᆡ", "ᆢ", "ᣟ", "ꞏ", "ㄧ")) {
+            assertBothNameSources(raw + "138-1234" + gap + "5678", prefix + "111****1111乙138****5678", "138-1234");
+            assertBothNameSources(edge + "138-1234" + " ".repeat(29) + gap + "5678", edge + "***", "138-1234");
+            assertThat(MemberDirectory.displayName("甲" + gap + "乙 2026")).isEqualTo("甲" + gap + "乙 2026");
+        }
+    }
+
+    @Test
+    void circleAsZeroCannotExposeSevenDigitsAlongsideTheAccountTail() throws Exception {
+        String prefix = "甲".repeat(75);
+        String raw = prefix + "１".repeat(30) + "乙";
+        jdbc.update("""
+                UPDATE iam_account SET phone='13812340567'
+                WHERE account_id=(SELECT account_id FROM iam_account_tenant WHERE id=?)
+                """, member);
+        for (String zero : List.of("○", "◯", "🄍", "⚪", "⭕", "O", "Ｏ", "o", "ｏ")) {
+            String phone = "1381234" + zero + "567";
+            assertBothNameSources(raw + phone, prefix + "111****1111乙138****0567", "1381234");
+            var row = ok(list(), 1).at("/items/0");
+            assertThat(row.get("phone_masked").asText()).isEqualTo("138****0567");
+            assertThat(row.get("display_name").asText()).doesNotContain("1381234", phone);
+            assertThat(MemberDirectory.displayName("138" + zero + "1234" + zero + "0567")).isEqualTo("138****0567");
+            assertThat(MemberDirectory.displayName("工号12" + zero + "3")).isEqualTo("工号12" + zero + "3");
+        }
+        for (String zero : List.of("O", "o", "Ｏ", "ｏ")) {
+            assertBothNameSources(raw + "1381234567" + zero, prefix + "111****1111乙138****5670", "1381234");
+            assertBothNameSources(raw + "138123456" + zero + zero, prefix + "111****1111乙138****5600", "1381234");
+            assertBothNameSources(raw + "1381234567-" + zero + "备注", prefix + "111****1111乙138****5670备注", "1381234");
+            assertBothNameSources(raw + "1381234567" + zero + "备注", prefix + "111****1111乙138****5670备注", "1381234");
+        }
+        for (String note : List.of("（OPS）", "（OʼNeil）", " / Tom", " [Owner]")) {
+            assertBothNameSources("甲".repeat(66) + "１".repeat(34) + "乙1381234567-O" + note,
+                    "甲".repeat(66) + "111****1111乙138****5670" + note, "1381234");
+            assertBothNameSources("1381234567 Ｏ" + note, "138****5670" + note, "1381234");
+        }
+        // 前段压缩后，第二段的 O、连续零形字母或其后分隔符恰好占满 128 个码点。
+        for (String end : List.of("O", "oㆍ", "Ｏｏ", "ｏ-Ｏ")) {
+            for (String gap : List.of("ㆍ", "O")) {
+                String first = prefix + "１".repeat(21) + gap + "１".repeat(23 - end.length()) + "乙";
+                assertBothNameSources(first + "1381234" + end + "567", prefix + "111****1111乙***", "1381234");
+            }
+        }
+        assertBothNameSources("甲".repeat(68) + "１".repeat(32) + "乙1381234🄍678",
+                "甲".repeat(68) + "111****1111乙138****0678", "1381234");
+        assertThat(MemberDirectory.displayName("138○○○○0567")).isEqualTo("138****0567");
+        assertThat(MemberDirectory.displayName("1234567890 OʼNeil")).isEqualTo("1234567890 OʼNeil");
+        assertThat(MemberDirectory.displayName("1234567890（OʼNeil）")).isEqualTo("1234567890（OʼNeil）");
+    }
+
+    @Test
+    void numericGlyphsCannotExposeLaterNumbersThroughEitherNameSource() throws Exception {
+        String prefix = "甲".repeat(75);
+        String first = prefix + "１２３４５６７８９０".repeat(3) + "乙";
+        for (String number : List.of("1381234567⑧", "138①2345678", "¹³⁸-₁₂③④-５６７８", "138⑫345678")) {
+            assertBothNameSources(first + number, prefix + "123****7890乙138****5678", number.substring(0, 7));
+        }
+        String edge = "𠮷".repeat(90);
+        assertBothNameSources(edge + "1381234" + " ".repeat(30) + "⑤678", edge + "***", "1381234");
+        assertBothNameSources(edge + "①3812345678", edge + "138****567", "①381234");
+        String shortName = "Ａ组①$2\\³ ⑫";
+        assertThat(MemberDirectory.displayName(shortName)).isEqualTo(shortName);
+        assertThat(MemberDirectory.displayName("+⑧⑥ ①3812345678")).isEqualTo("138****5678");
+    }
+
+    @Test
+    void numericKeycapsAndChineseDigitsStayMaskedForBothSources() throws Exception {
+        String prefix = "甲".repeat(75);
+        String first = prefix + "１２３４５６７８９０".repeat(3) + "乙";
+        for (String number : List.of("138🔟345678", "138-🔟-345678", "1381234五678", "一三八壹贰叁肆伍陆柒捌")) {
+            assertBothNameSources(first + number, prefix + "123****7890乙138****5678", number);
+        }
+        String edge = "𠮷".repeat(90);
+        for (String end : List.of("五", "🔟")) {
+            assertBothNameSources(edge + "1381234" + " ".repeat(30) + end + "5678", edge + "***", "1381234");
+        }
+        assertBothNameSources(prefix + "①".repeat(30) + "乙1381234五678", prefix + "111****1111乙138****5678", "1381234");
+        assertThat(MemberDirectory.nodeSampleName("一三八壹贰叁肆伍陆柒捌")).isEqualTo("*".repeat(11));
+        assertThat(MemberDirectory.nodeSampleName("王五")).isEqualTo("王五");
+        assertThat(MemberDirectory.displayName("王五与李四")).isEqualTo("王五与李四");
+        assertThat(MemberDirectory.displayName("🔟812345678")).isEqualTo("108****5678");
+        assertThat(MemberDirectory.displayName("138123456🔟")).isEqualTo("138****5610");
+        assertThat(MemberDirectory.displayName("138🔟3🔟5678")).isEqualTo("138****5678");
+        assertThat(MemberDirectory.displayName("OʼNeil 组🔟")).isEqualTo("OʼNeil 组🔟");
+    }
+
+    @Test
+    void modifierGapsCannotSwallowNumericSymbolsOrExposeLaterNumbers() throws Exception {
+        String prefix = "甲".repeat(75);
+        String first = prefix + "１２３４５６７８９０".repeat(3) + "乙";
+        for (String number : List.of("138ʼ1234ʼ5678", "138ʻ1234ʹ5678", "138ʼ🔟ʼ345678", "138ʼ①234ʼ五678")) {
+            assertBothNameSources(first + number, prefix + "123****7890乙138****5678", number);
+        }
+        String edge = "𠮷".repeat(90);
+        assertBothNameSources(edge + "1381234" + " ".repeat(30) + "ʼ5678", edge + "***", "1381234");
+        assertThat(MemberDirectory.displayName("DʼArcy ①ʹ②")).isEqualTo("DʼArcy ①ʹ②");
+        assertThat(MemberDirectory.nodeSampleName("138ʼ🔟ʼ345678")).isEqualTo("***ʼ*ʼ******");
+    }
+
+    @Test
+    void compatibleHanDigitsRemainHiddenAfterEarlierGroupsShrink() throws Exception {
+        String prefix = "甲".repeat(75);
+        String first = String.join("ʼ", java.util.Collections.nCopies(3, "１２３４５６７８９０"));
+        assertBothNameSources(prefix + first + "乙138ʼ🔟ʼ345\uf9d178",
+                prefix + "123****7890乙138****5678", "138ʼ🔟ʼ345");
+        for (String six : List.of("六", "陸", "\uf9d1", "\uf9d3", "𠫪")) {
+            assertBothNameSources(prefix + "①".repeat(30) + "乙13812345" + six + "78",
+                    prefix + "111****1111乙138****5678", "1381234");
+        }
+        String edge = "𠮷".repeat(90);
+        assertBothNameSources(edge + "1381234" + " ".repeat(30) + "\uf9d1678", edge + "***", "1381234");
+        String han = "一三八一二三四五六七八";
+        assertBothNameSources(han.repeat(2), "138****5678", han);
+        assertBothNameSources("王五 " + han, "王五 138****5678", han);
+        assertBothNameSources("1381234567⼋", "138****5678", "1381234");
+        assertBothNameSources("138🈩2345678", "138****5678", "138🈩234");
+    }
+
+    @Test
+    void adjacentPhoneKeepsOrdinaryNameAndItsSearchKey() throws Exception {
+        assertBothNameSources("王五 +86 13812345678", "王五 138****5678", "1381234");
+        for (String gap : List.of("", " ", "ʼ")) {
+            assertBothNameSources("王五" + gap + "13812345678", "王五" + gap + "138****5678", "1381234");
+            assertThat(ok(list().param("query", "王五"), 1).path("items").size()).isOne();
+        }
+        assertBothNameSources("张三（１３８１２３４５６７８）", "张三（138****5678）", "１３８１２３４");
+        assertThat(MemberDirectory.displayName("13812345678 一鸣")).isEqualTo("138****5678 一鸣");
+        assertThat(MemberDirectory.displayName("李四与王五 2026")).isEqualTo("李四与王五 2026");
+    }
+
+    @Test
+    void mixedStrokeAndCompatibilityGapsStayMaskedAfterEarlierGroupsShrink() throws Exception {
+        String prefix = "甲".repeat(75);
+        String ten = "１".repeat(10);
+        for (String gap : List.of("丨", "\ufe70", "\ufc5e")) {
+            String first = prefix + String.join(gap, ten, ten, ten) + "乙";
+            for (String grouped : List.of("138I1234ǀ5678", "138ǀ1234I5678", "138" + gap + "1234" + gap + "5678")) {
+                assertBothNameSources(first + grouped, prefix + "111****1111乙138****5678", grouped);
+            }
+        }
+        assertBothNameSources("王五 138I1234I5678", "王五 138****5678", "138I1234");
+        assertBothNameSources("+86 138I1234I5678", "138****5678", "138I1234");
+    }
+
+    @Test
+    void groupingIsIndependentOfTheOtherDividerAndReadWindow() {
+        String edge = "𠮷".repeat(90);
+        for (String gap : List.of("丨", "⼁", "丶", "丿", "亅", "ǀ", "ǁ", "ǂ", "ǃ", "I", "Ｉ", "ᛁ", "Ӏ",
+                "ᅵ", "ㅣ", "ￜ", "ᅳ", "ㅡ", "ￚ", "\ufe70", "\ufc5e", "\ufe71")) {
+            assertThat(MemberDirectory.displayName("138" + gap + "1234ǀ5678")).isEqualTo("138****5678");
+            assertThat(MemberDirectory.displayName(edge + "1381234" + " ".repeat(30) + gap + "5678"))
+                    .isEqualTo(edge + "***");
+            String label = "王" + gap + "乙 20" + gap + "26";
+            assertThat(MemberDirectory.displayName(label)).isEqualTo(label);
+        }
+        for (String label : List.of("王伟 001A2024A00001", "123456\ufe8d12345", "123456王12345")) {
+            assertThat(MemberDirectory.displayName(label)).isEqualTo(label);
+        }
+    }
+
+    @Test
+    void hanTensContributeTheirFullWidthBeforeTruncationAndSearch() throws Exception {
+        String prefix = "甲".repeat(75);
+        String edge = "𠮷".repeat(90);
+        for (String tens : List.of("廿", "卄", "卅", "卌", "𠦃", "𠦌", "𠦜")) {
+            String value = switch (tens) {
+                case "廿", "卄" -> "20";
+                case "卅", "𠦃" -> "30";
+                default -> "40";
+            };
+            assertBothNameSources(prefix + "１".repeat(30) + "乙1381234" + tens + "78",
+                    prefix + "111****1111乙138****" + value + "78", "1381234");
+            assertBothNameSources(edge + "1381234" + " ".repeat(30) + tens + "78", edge + "***", "1381234");
+        }
+    }
+
+    @Test
+    void joinedNumbersCannotExposeExtraDigitsAlongsideTheMaskedAccountPhone() throws Exception {
+        String prefix = "甲".repeat(68);
+        String first = prefix + "１".repeat(32) + "乙";
+        String shown = prefix + "111****1111乙";
+        jdbc.update("""
+                UPDATE iam_account SET phone='13201234567'
+                WHERE account_id=(SELECT account_id FROM iam_account_tenant WHERE id=?)
+                """, member);
+        assertBothNameSources(first + "一三廿-123-4567 / 13900001111", shown + "132****1111", "一三廿-123");
+        var page = ok(list(), 1);
+        assertThat(page.at("/items/0/phone_masked").asText()).isEqualTo("132****4567");
+        assertThat(page.at("/items/0/display_name").asText()).isEqualTo(shown + "132****1111");
+        assertBothNameSources(first + "一三十1234567 00001", shown + "131****0001", "一三十123");
+        assertBothNameSources(first + "一三八12345678/13812345六七八", shown + "138****5678", "2345六七八");
+        assertBothNameSources(first + "一三八-1234-5678/13900001111", shown + "138****1111", "一三八-123");
+        assertBothNameSources(first + "13900001111/13812345六七八", shown + "139****5678", "六七八");
+        assertBothNameSources(first + "千1234567 8901", shown + "100****8901", "千123");
+        assertBothNameSources(first + "一千123456 78901", shown + "110****8901", "一千123");
+        for (String head : List.of("一三八123", "一三8123", "一38123")) {
+            assertBothNameSources(first + head + "45678 001", shown + "138****8001", head);
+        }
+        assertBothNameSources("一三廿12345678901" + " ".repeat(114) + "甲", "***", "一三廿");
+    }
+
+    @Test
+    void ambiguousHanEdgesStayInsideTheSameMask() {
+        for (String head : List.of("一三廿", "一三卄", "一三卅", "一三卌", "一三十", "一三拾", "一三百",
+                "一三千", "一三𠦃", "一万", "一亿", "千", "一千", "百万", "兆一")) {
+            for (String tail : List.of("-123-4567 / 13900001111", "1234567 8901", "12345678901",
+                    "-12345678901", "12345678901 / 12345")) {
+                String raw = "乙" + head + tail;
+                assertThat(MemberDirectory.displayName(raw)).as(raw).matches("乙[0-9]{3}[*]{4}[0-9]{4}");
+                assertThat(MemberDirectory.nodeSampleName(raw)).as(raw).matches("乙[* /-]+");
+            }
+        }
+        assertThat(MemberDirectory.displayName("千百 1234")).isEqualTo("100****1234");
+        assertThat(MemberDirectory.displayName("乙一三亿 1234")).isEqualTo("乙131****1234");
+        assertThat(MemberDirectory.displayName("13812345678 百亿明")).isEqualTo("138****0000明");
+        assertThat(MemberDirectory.nodeSampleName("13812345678 百亿明")).isEqualTo("*********** **明");
+        for (String raw : List.of("一三八12345678 270", "一三八12345678/13812345六七八",
+                "一三八12345678 001", "一三812345678 001", "一3812345678 001", "13900001111/13812345六七八")) {
+            assertThat(MemberDirectory.displayName(raw)).as(raw).matches("[0-9]{3}[*]{4}[0-9]{4}");
+            assertThat(MemberDirectory.nodeSampleName(raw)).as(raw).matches("[* /]+");
+        }
+    }
+
+    @Test
+    void independentNamesRemainSearchableForBothSources() throws Exception {
+        for (String phone : List.of("13812345678", "１３８１２３４５６７８", "138-1234-5678")) {
+            assertSearchable("赵千（" + phone + "）", "赵千（138****5678）", "赵千");
+            assertSearchable("赵千(" + phone + ")", "赵千(138****5678)", "赵千");
+        }
+        for (String name : List.of("陆一", "伍一", "万一")) {
+            assertSearchable(name + "（1381234O567）", name + "（138****0567）", name);
+            assertSearchable(name + "（13812345678）", name + "（138****5678）", name);
+            assertSearchable(name + "(+86 138-1234-5678)", name + "(138****5678)", name);
+            assertSearchable(name + " 13812345678", name + " 138****5678", name);
+        }
+        assertSearchable("赵千（+86 138-1234-5678）", "赵千（138****5678）", "赵千");
+        assertSearchable("赵千（1381234 5678）", "赵千（138****5678）", "赵千");
+        assertSearchable("王五 1381234 5678", "王五 138****5678", "王五");
+        assertSearchable("王五 138-1234-5678/13912345678", "王五 138****5678", "王五");
+        assertSearchable("王五 138-1234-5678 一鸣", "王五 138****5678 一鸣", "一鸣");
+        for (String name : List.of("万里", "万明", "万小明", "一鸣")) {
+            assertSearchable("13812345678 " + name, "138****5678 " + name, name);
+        }
+        assertSearchable("王兆（01）", "王兆（01）", "王兆");
+        assertSearchable("张一亿(O01)", "张一亿(O01)", "张一亿");
+        for (String note : List.of("（OPS）", "（OʼNeil）", "(Oliver)", " / Owen", "［ＯＰＳ］")) {
+            String label = "王兆一 O01" + note;
+            assertSearchable(label, label, "王兆一");
+        }
+        assertBothNameSources("王百万 O1234567 8901", "王100****8901", "1234567");
+        for (String raw : List.of("王兆一 01", "王兆一 2026", "王百万 123", "王百万 001", "万一 12345",
+                "张一亿 01", "张一亿 2026", "王兆 O01", "王兆 01", "张一亿 O01",
+                "王兆一 O01", "王百万 O123", "万一 Ｏ12345", "王百万 ｏ１２", "万一 o1234")) {
+            assertSearchable(raw, raw, raw.substring(0, raw.indexOf(' ')));
+        }
+    }
+
+    private void assertSearchable(String raw, String expected, String key) throws Exception {
+        for (boolean account : List.of(false, true)) {
+            if (account) useAccountName(raw);
+            else jdbc.update("UPDATE iam_account_tenant SET member_name=? WHERE id=?", raw, member);
+            assertVisibleName(expected, "1381234");
+            assertThat(ok(list().param("query", key), 1).at("/items/0/display_name").asText()).isEqualTo(expected);
+        }
+    }
+
+    @Test
+    void hanUnitsDoNotTurnShortNamesIntoNumbers() {
+        for (String name : List.of("王兆一", "赵千", "王百万", "万一", "张一亿")) {
+            assertThat(MemberDirectory.displayName(name)).isEqualTo(name);
+            assertThat(MemberDirectory.nodeSampleName(name)).isEqualTo(name);
+            assertThat(MemberDirectory.displayName(name + " 138I1234ǀ5678")).isEqualTo(name + " 138****5678");
+            assertThat(MemberDirectory.displayName(name + "一三八一二三四五六七八")).isEqualTo(name + "138****5678");
+        }
+        assertThat(MemberDirectory.displayName("1381234百8")).isEqualTo("138****1008");
+        assertThat(MemberDirectory.displayName("1381234千")).isEqualTo("138****1000");
+        assertThat(MemberDirectory.nodeSampleName("一三八一二三四千")).isEqualTo("********");
+        assertThat(MemberDirectory.displayName("一三亿")).isEqualTo("131****0000");
+        assertThat(MemberDirectory.displayName("一三亿13812345678")).isEqualTo("131****5678");
+        assertThat(MemberDirectory.nodeSampleName("一三亿")).isEqualTo("***");
+    }
+
+    @Test
+    void nameRemainsSearchableBesideHanNumbersShortIdsAndClippedGroups() throws Exception {
+        for (String phone : List.of("一三八一二三四五六七八", "一3812345678")) {
+            assertBothNameSources("王五" + phone, "王五138****5678", phone);
+            assertThat(ok(list().param("query", "王五"), 1).path("items").size()).isOne();
+        }
+        assertBothNameSources("王五 13812345678" + " ".repeat(114) + "甲", "王五 ***", "1381234");
+        assertBothNameSources("王五 2024-000123", "王五 20****0123", "2024-000123");
+        assertThat(ok(list().param("query", "王五"), 1).path("items").size()).isOne();
+        assertThat(MemberDirectory.displayName("王五 2025123456")).isEqualTo("王五 20****3456");
+        assertThat(MemberDirectory.displayName("王五 2026")).isEqualTo("王五 2026");
+    }
+
+    private void assertBothNameSources(String raw, String expected, String hidden) throws Exception {
+        jdbc.update("UPDATE iam_account_tenant SET member_name=? WHERE id=?", raw, member);
+        assertVisibleName(expected, hidden);
+        useAccountName(raw);
+        assertVisibleName(expected, hidden);
+    }
+
+    @Test
+    void mixedGroupingCannotExposeALaterNumberAfterMaskingShortensThePrefix() throws Exception {
+        String prefix = "甲".repeat(75);
+        String first = prefix + "1234567890＿1234567890乙";
+        String fullWidth = prefix + "１２３４５６７８９０１２３４５６７８９０乙";
+        for (String gap : List.of("・", "･", "∕", "⁄", "\u3164")) {
+            String grouped = "138" + gap + "1234" + gap + "5678";
+            assertBothNameSources(first + grouped, prefix + "123****7890乙138****5678", grouped);
+            assertBothNameSources(fullWidth + grouped, prefix + "123****7890乙138****5678", grouped);
+            String edge = "𠮷".repeat(90);
+            String fragment = "138" + gap + "1234";
+            assertBothNameSources(edge + fragment + gap.repeat(30) + "5678", edge + "***", fragment);
+        }
+    }
+
+    @Test
+    void punctuationAndInvisibleGapsJoinDigitsWithoutCrossingNames() {
+        for (String gap : List.of("•", "∙", "‧", "。", "∕", "⁄", "ｰ", "ー", "\u0001", "\u115f", "\u1160", "\u3164", "\uffa0", "💠")) {
+            assertThat(MemberDirectory.displayName("Ａ组138" + gap + "1234" + gap + "5678")).isEqualTo("Ａ组138****5678");
+        }
+        String ordinary = "123456・王乙･１２３４５";
+        assertThat(MemberDirectory.displayName(ordinary)).isEqualTo(ordinary);
+    }
+
+    @Test
+    void compatibleGroupingLeavesNonPhoneTextUnchanged() {
+        for (String gap : List.of("＿", "︳", "﹏", "⁻", "₋", "﹒", "·", "․", "‥", "…", "︙", "︰", "﹙", "︶", "⁽", "₎")) {
+            String label = "Ａ" + gap + "组 １２" + gap + "３ 乙";
+            assertThat(MemberDirectory.displayName(label + "138" + gap + "1234" + gap + "5678"))
+                    .isEqualTo(label + "138****5678");
+        }
+    }
+
+    @Test
+    void unicodePhoneFragmentsCannotLeakAtEitherCodePointBoundary() throws Exception {
+        String prefix = "𠮷".repeat(90);
+        String fragment = "１３８\u200b１２３４";
+        jdbc.update("UPDATE iam_account_tenant SET member_name=? WHERE id=?",
+                prefix + fragment + "５６７８", member);
+        assertVisibleName(prefix + "138****567", fragment);
+        // 窗口结束在不可见分隔符上，不能留下能与 phone_masked 拼接的前七位。
+        useAccountName(prefix + fragment + "\u200b".repeat(30) + "５６７８");
+        assertVisibleName(prefix + "***", fragment);
+        assertThat(MemberDirectory.displayName("Ａ组 １２\u200b３")).isEqualTo("Ａ组 １２\u200b３");
     }
 
     @Test

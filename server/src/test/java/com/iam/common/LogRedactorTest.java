@@ -5,10 +5,55 @@ import java.util.UUID;
 import ch.qos.logback.classic.spi.LoggingEvent;
 import ch.qos.logback.classic.spi.ThrowableProxy;
 import org.junit.jupiter.api.Test;
+import org.springframework.mock.web.MockHttpServletRequest;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
 class LogRedactorTest {
+    @Test
+    void preservesOnlyTheServerRequestIdAndFixedCommandFields() {
+        var http = new MockHttpServletRequest();
+        UUID id = UUID.fromString("28051de4-33dd-42d1-831d-a46070809469");
+        String clientId = "00000000-0000-4000-8000-a13812345678";
+        http.addHeader("X-Request-Id", clientId);
+        http.setAttribute(GlobalExceptionHandler.class.getName() + ".requestId", id);
+        var event = new LoggingEvent();
+        event.setMessage("private user text {}");
+        event.setArgumentArray(new Object[]{
+                LogSanitizer.CommandFailure.nodeAuditUnavailable(http, "org.move", "VERSION_CONFLICT")});
+        event.setThrowableProxy(new ThrowableProxy(new IllegalStateException("phone=13812345678",
+                new IllegalArgumentException("password=hidden"))));
+        var sanitizer = new LogSanitizer();
+        assertThat(sanitizer.convert(event))
+                .startsWith("Node command audit unavailable for request " + id + " action=org.move reason=VERSION_CONFLICT")
+                .contains("IllegalStateException", "IllegalArgumentException", "138****5678")
+                .doesNotContain("13812345678", "hidden", "private user text", clientId);
+
+        var spoof = new LoggingEvent();
+        spoof.setArgumentArray(new Object[]{
+                LogSanitizer.CommandFailure.nodeAuditUnavailable(http, "org.move\n" + clientId, "phone=13812345678")});
+        assertThat(sanitizer.convert(spoof))
+                .isEqualTo("Node command audit unavailable for request " + id + " action=unknown reason=UNKNOWN");
+    }
+
+    @Test
+    void plainUuidOrRequestHeaderCannotOptIntoTrustedCommandLogging() {
+        var clientId = UUID.fromString("00000000-0000-4000-8000-a13812345678");
+        var http = new MockHttpServletRequest();
+        http.addHeader("X-Request-Id", clientId.toString());
+        var event = new LoggingEvent();
+        event.setArgumentArray(new Object[]{LogSanitizer.CommandFailure.affiliationWriteFailed(http)});
+        var sanitizer = new LogSanitizer();
+        assertThat(GlobalExceptionHandler.requestId(http)).isNotEqualTo(clientId);
+        assertThat(sanitizer.convert(event))
+                .isEqualTo("Affiliation write failed for request " + GlobalExceptionHandler.requestId(http));
+
+        var ordinary = new LoggingEvent();
+        ordinary.setMessage("Node command failed for request {}");
+        ordinary.setArgumentArray(new Object[]{clientId});
+        assertThat(sanitizer.convert(ordinary)).contains("138****5678").doesNotContain(clientId.toString());
+    }
+
     @Test
     void preservesTypedAlertRequestIdWhileRedactingExceptionsAndPlainMessages() {
         UUID requestId = UUID.fromString("28051de4-33dd-42d1-831d-a46070809469");

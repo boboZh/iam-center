@@ -15,6 +15,7 @@ import com.iam.common.BusinessException;
 import com.iam.common.ErrorCode;
 import com.iam.common.GlobalExceptionHandler;
 import com.iam.common.InternalJson;
+import com.iam.common.LogSanitizer.CommandFailure;
 import com.iam.common.v2.CommandConflict;
 import com.iam.org.affiliation.AffiliationService;
 import com.iam.org.affiliation.Affiliations;
@@ -122,10 +123,10 @@ public class MemberAccessController {
             try {
                 audit.failure(new Request(requestId, actor, AffiliationService.ASSIGN, target, null), reason);
             } catch (RuntimeException unavailable) {
-                LOG.error("Affiliation audit unavailable for request {} reason={}", requestId, reason);
+                LOG.error("{}", CommandFailure.affiliationAuditUnavailable(http, reason));
             }
             if (failure instanceof BusinessException || failure instanceof CommandConflict) throw failure;
-            LOG.error("Affiliation write failed for request {}", requestId);
+            LOG.error("{}", CommandFailure.affiliationWriteFailed(http));
             return ResponseEntity.internalServerError().cacheControl(CacheControl.noStore())
                     .body(new ApiError("INTERNAL_ERROR", "操作结果未确认，请先核实状态", requestId, null, null));
         }

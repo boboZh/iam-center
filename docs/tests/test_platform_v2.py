@@ -114,7 +114,7 @@ class FirstRoundDesign(unittest.TestCase):
         self.assertEqual(len(tables), 17)
         self.assertEqual(len(set(tables)), 17)
         self.assertCountEqual(tables, documented)
-        self.assertFalse({"iam_join_code", "iam_join_application"} & set(tables))
+        self.assertFalse({"iam_join_code", "iam_join_application", "iam_delegated_permission"} & set(tables))
 
     def test_confirmed_decisions(self):
         # 按问题截取正文，防止相邻决策或后置备忘中的关键词掩盖缺失。
@@ -278,10 +278,16 @@ class StoreCompatibility(unittest.TestCase):
         permissions = list(rows(seed, r"`[a-z_]+(?:\.[a-z_]+)+`"))
         generated = re.findall(r"code: '([^']+)',[^{}]*?roles: \[([^\]]*)\]", catalog)
         self.assertEqual(len(permissions), 83)
-        self.assertCountEqual([row[0].strip("`") for row in permissions], [code for code, _ in generated])
-        # 旧矩阵的六个角色列依次是产品管理员、兼职店员、店员、店长、督导、执行总监。
-        director = [row[0].strip("`") for row in permissions if row[11] == "✓"]
-        self.assertCountEqual(director, [code for code, roles in generated if "'DIRECTOR'" in roles])
+        columns = ("PRODUCT_ADMIN", "PART_TIME", "STAFF", "MANAGER", "SUPERVISOR", "DIRECTOR")
+        expected = {row[0].strip("`"): [role for role, mark in zip(columns, row[6:12]) if mark == "✓"]
+                    for row in permissions}
+        self.assertEqual(len(expected), 83)
+        self.assertEqual(sum(map(len, expected.values())), 163)
+        self.assertCountEqual(expected.keys(), [code for code, _ in generated])
+        for code, roles in generated:
+            with self.subTest(permission=code):
+                self.assertCountEqual(re.findall(r"'(\w+)'", roles), expected[code])
+        director = [code for code, roles in expected.items() if "DIRECTOR" in roles]
         self.assertEqual(len(director), 26)
         self.assertCountEqual(director_template()["permission_codes"], director)
         create, = [row for row in permissions if row[0] == "`inspection.create`"]

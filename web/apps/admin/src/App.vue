@@ -1,10 +1,11 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
-import { explain, initialize, login, logout, roles, sessionNotice, user, type Entry } from './api'
+import { explain, initialize, login, logout, orgAvailable, roles, sessionNotice, user, type Entry } from './api'
 import Tenants from './Tenants.vue'
 import Products from './Products.vue'
 import SubscribedProducts from './SubscribedProducts.vue'
 import Accounts from './Accounts.vue'
+import Organization from './org/Organization.vue'
 import Members from './Members.vue'
 import Clients from './Clients.vue'
 import Keys from './Keys.vue'
@@ -15,6 +16,9 @@ import logo from '../../portal/src/assets/wordmark.svg'
 import guide from '../../portal/src/assets/welcome.png'
 
 const title = import.meta.env.VITE_ADMIN_TITLE || '公共管理平台'
+// 会话重建时即使路径和身份相同，也不能沿用旧表单或游标。
+const sessionEpoch = ref(0)
+watch(user, () => sessionEpoch.value++, {flush:'sync'})
 const ready = ref(false)
 const busy = ref(false)
 const error = ref('')
@@ -36,7 +40,9 @@ const membersPage = { path:'/tenant/members', title:'成员管理', icon:'users-
 const pages = computed(() => {
   const start = { path: home.value, title: '管理首页', icon: 'layout-dashboard', view: null }
   if (!user.value) return [start]
-  if (user.value.entry === 'tenant') return [start, membersPage,
+  if (user.value.entry === 'tenant') return [start,
+    ...(orgAvailable.value ? [{path:'/tenant/org', title:'组织与门店', icon:'network', view:Organization}] : []),
+    membersPage,
     { path:'/tenant/products', title:'产品管理', icon:'boxes', view:SubscribedProducts }]
   if (user.value.role === 'PLATFORM_AUDITOR') return [start, auditPage]
   return [start, ...platformPages, auditPage]
@@ -150,7 +156,7 @@ function reload() { location.reload() }
           <Icon :name="item.icon"/>{{ item.title }}<span>›</span>
         </a>
       </div>
-      <component v-else :is="page.view"/>
+      <component v-else :is="page.view" :key="sessionEpoch + page.path"/>
       <dialog ref="exit" aria-label="退出登录">
         <h2>退出登录</h2>
         <p>退出当前会话后，请在统一认证门户确认退出。退出全部设备会结束此账号的所有会话。</p>

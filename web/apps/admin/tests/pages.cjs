@@ -73,6 +73,9 @@ async function exercise(browser) {
   const label = name => page.getByLabel(name, { exact: true })
   const see = text => page.getByText(text).first().waitFor()
   await page.goto('https://admin.iam.test/tenant/members')
+  await page.getByRole('button',{name:'企业成员',exact:true}).waitFor()
+  assert.equal(await page.getByText('归属与管辖',{exact:true}).count(),0)
+  assert.equal(await page.getByText('组织与门店',{exact:true}).count(),0)
   await see('企业成员')
   assert.equal(await page.getByRole('button', { name: '添加成员' }).count(), 0)
   const oldRow = page.getByRole('row').filter({ hasText: '既往记录' })
@@ -242,5 +245,9 @@ async function exercise(browser) {
 
 ;(async () => {
   const browser = await chromium.launch({ channel: 'chrome' })
-  try { await exercise(browser); await require('./subscribed-products.cjs')(browser) } finally { await browser.close() }
+  try {
+    await exercise(browser)
+    await require('./subscribed-products.cjs')(browser)
+    await require('./org.cjs')(browser)
+  } finally { await browser.close() }
 })().catch(error => { console.error(error); process.exitCode = 1 })

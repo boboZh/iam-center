@@ -1,4 +1,4 @@
-import { shallowRef } from 'vue'
+import { computed, shallowRef, watch } from 'vue'
 
 export const roles = {
   PLATFORM_SUPER_ADMIN: '平台超级管理员', PLATFORM_ADMIN: '平台管理员',
@@ -11,6 +11,7 @@ export interface Session {
   display_name: string
   tenant_id: string | null
   tenant_name: string | null
+  context_version?: string
 }
 export const user = shallowRef<Session>()
 let csrf = ''
@@ -193,4 +194,68 @@ export interface AdminRoster {
   product_id: string
   roster_version: number
   items: ProductAdmin[]
+}
+
+// M1 只在 org.cjs 的内存构建和保留测试域中装配。M2 再接工作区会话。
+export const orgAvailable = computed(() =>
+  import.meta.env.MODE === 'org-fixture' && location.origin === 'https://org.iam.test'
+  && user.value?.entry === 'tenant' && user.value.role === 'TENANT_ADMIN'
+  && /^[1-9]\d{0,18}$/.test(user.value.context_version ?? ''))
+
+export class OrgFailure extends Failure {
+  constructor(status:number, code:string, message:string, readonly requestId?:string, readonly retryAfter?:number) {
+    super(status, code, message)
+  }
+}
+
+// 服务器要求等待期间，同一工作区的读、写和组件重建都不能绕过等待。
+export const orgWaiting = shallowRef(false)
+let resumeAt = 0
+let waitTimer:number | undefined
+function endWait() {
+  clearTimeout(waitTimer)
+  resumeAt = 0
+  orgWaiting.value = false
+}
+watch(user, endWait, {flush:'sync'})
+function defer(status:number, code:string, seconds:number, requestId?:string) {
+  resumeAt = Math.max(resumeAt, performance.now() + seconds * 1000)
+  clearTimeout(waitTimer)
+  const remaining = Math.ceil((resumeAt - performance.now()) / 1000)
+  orgWaiting.value = remaining > 0
+  waitTimer = window.setTimeout(endWait, remaining * 1000)
+  return new OrgFailure(status,code,'服务暂不可用，请在 ' + remaining + ' 秒后再试。',requestId,remaining)
+}
+
+export async function orgRequest<T>(path:string, signal:AbortSignal, method='GET', body?:unknown,
+                                    versions:Record<string,string> = {}) {
+  const actor = user.value
+  if (!orgAvailable.value || !actor?.tenant_id || !actor.context_version || !csrf) throw new Error()
+  if (resumeAt > performance.now()) throw defer(429,'RATE_LIMITED',0)
+  const headers = new Headers({ Accept:'application/json', 'X-Context-Version':actor.context_version, ...versions })
+  if (method !== 'GET') {
+    headers.set('X-CSRF-Token', csrf)
+    headers.set('Content-Type', 'application/json')
+  }
+  const response = await fetch('/api/v2/tenants/' + encodeURIComponent(actor.tenant_id) + '/' + path, {
+    method, headers, signal, body:JSON.stringify(body), cache:'no-store', credentials:'same-origin',
+    mode:'same-origin', redirect:'error', referrerPolicy:'no-referrer',
+  })
+  const data = await response.json().catch(() => null)
+  signal.throwIfAborted()
+  if (user.value !== actor) throw new Error()
+  if (!response.ok) {
+    if (response.status === 401 || data?.code === 'ROLE_CONTEXT_CHANGED') {
+      invalidate('invalidate')
+      sessionNotice.value = '登录或工作区已变化，请重新加载。'
+    }
+    const wait = Number(response.headers.get('Retry-After') ?? data?.retry_after)
+    if ((response.status === 429 || response.status === 503) && Number.isInteger(wait) && wait > 0) {
+      throw defer(response.status,data?.code,wait,data?.request_id)
+    }
+    throw new OrgFailure(response.status,data?.code,data?.message || '请求失败，请重新加载。',data?.request_id)
+  }
+  const policy = Number(response.headers.get('X-Policy-Revision'))
+  if (!data || !Number.isSafeInteger(policy) || policy < 1) throw new Error()
+  return { data:data as T, policy }
 }

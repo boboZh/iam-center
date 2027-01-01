@@ -3,6 +3,18 @@
 > [公共底座 V2 决策](docs/iam-store-rbac/07-platform-v2-decisions.md) · [重构前的进度与测试记录](docs/archive/v1/roadmap.md)
 > 文末保留租户编码、邀请及登录决策，供相关任务按章节查阅。
 
+## 2026-12-31 10:06（北京时间） · 确认个人账号原地换绑手机号与单企条件代管方案（Q26）
+
+- **变更内容**　在 [open-questions.md](docs/open-questions.md) 登记 Q26 已确认结论：维持现有全局 `account_id` + 租户 `membership_id` 底层模型不变，采用「本人自助换绑（主路径）+ 单企业独占账号由 `TENANT_ADMIN` 条件协助改号/解绑微信（补充路径）+ 平台管理员兜底」组合方案。明确仅允许换绑至未注册新号（禁自动合并）、换号后递增 `account_token_version` 强退全端会话、默认保留微信绑定、脱敏审计及不迁移既有 `PENDING` 邀请。
+- **实施边界**　本轮仅登记产品与安全口径，不阻塞 V2 第一轮（M1/M2/M4）交付，未修改现行 V1/V2 OpenAPI、DDL、业务代码或启动服务；排期落地前再确认 `TENANT_ADMIN` 代改是否必填新号短信确认及历史他企 `REMOVED` 关系的判定口径。
+- **验证状态**　完成 `git diff --check` 与文档格式、链接核对；仅更新决策记录，未运行应用测试。
+
+## 2026-12-31 09:57（北京时间） · 集成测试容器共享及跨类隔离
+
+- 每个测试 JVM 只启动一组临时 PostgreSQL 16 和 Redis 7。每个测试类重建 Spring 上下文，使用新建的独立 PostgreSQL 数据库和独享的 Redis 逻辑库。双实例测试共享本类配置，迁移备份恢复使用当前连接的库名。
+- 增加两个跨类隔离用例，在两个类中分别创建同名表、占用同名 Redis 键。测试结束后销毁整组临时容器。
+- 在 M1-02-M 的独立快照 `9ffd71b62f` 上验证，本次改动涉及的既有测试文件与主工作区基线一致。JDK 21 / Maven 3.9.9 / Docker Desktop，定向 52 项通过，完整 integration verify 共 1,059 项通过，失败、错误及跳过均为 0。64 个集成测试类共启动 PostgreSQL、Redis 各 1 次，Maven 耗时 05:55 min。该结果只用于测试基础设施验证，不代替工作流任何任务的审查或验收。
+
 ## 2026-12-30 15:42（北京时间） · V2 节点查询必填 `purpose` 与 M3 后置确认（Q25、OQ-NODE、M3-GATE）
 
 - **变更内容**　在 [open-questions.md](docs/open-questions.md) 登记 Q25（`OQ-NODE`）与 `M3-GATE` 已确认结论，并同步修订 [OpenAPI 草案](docs/platform-v2/openapi.yaml)、[接口契约](docs/platform-v2/03-contract.md)、[需求与验收](docs/platform-v2/01-requirements.md)、[开发计划](docs/platform-v2/04-delivery.md) 及 [契约校验脚本](docs/platform-v2/check-contract.py)：

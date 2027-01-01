@@ -99,7 +99,7 @@ class KeyRotationIT extends ContainerIntegrationTest {
     void secondServerPicksUpRotationImmediatelyAndRetiresOnSchedule() throws Exception {
         var properties = new HashMap<String, Object>();
         for (String name : List.of("spring.datasource.url", "spring.datasource.username", "spring.datasource.password",
-                "spring.data.redis.host", "spring.data.redis.port", "spring.data.redis.username",
+                "spring.data.redis.host", "spring.data.redis.port", "spring.data.redis.database", "spring.data.redis.username",
                 "spring.data.redis.password", "IAM_JWK_KEK", "iam.issuer")) {
             properties.put(name, environment.getRequiredProperty(name));
         }

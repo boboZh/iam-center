@@ -474,7 +474,7 @@ class AdminBffIT extends WebAuthFixture {
         var start = clock.instant();
         var properties = new HashMap<String, Object>();
         for (String key : List.of("spring.datasource.url", "spring.datasource.username", "spring.datasource.password",
-                "spring.data.redis.host", "spring.data.redis.port", "spring.data.redis.username", "spring.data.redis.password",
+                "spring.data.redis.host", "spring.data.redis.port", "spring.data.redis.database", "spring.data.redis.username", "spring.data.redis.password",
                 "IAM_JWK_KEK", "iam.issuer", "IAM_ADMIN_BFF_CLIENT_SECRET", "IAM_ADMIN_BFF_REDIRECT_URI")) {
             properties.put(key, environment.getRequiredProperty(key));
         }

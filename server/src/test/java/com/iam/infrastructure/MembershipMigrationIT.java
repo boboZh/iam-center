@@ -333,19 +333,22 @@ class MembershipMigrationIT extends ContainerIntegrationTest {
     }
 
     private void verifyBackup() throws Exception {
-        // 只在本类的 PostgreSQL 容器内演练，不访问宿主数据库或持久化备份。
+        // 只在共享测试容器内对本类的独立数据库演练，不访问宿主数据库或持久化备份。
         String user = postgres.getUsername();
-        String database = postgres.getDatabaseName();
-        run("pg_dump", "-U", user, "-Fc", "-f", "/tmp/v11.dump", database);
-        run("createdb", "-U", user, "restore_v11");
-        run("pg_restore", "-U", user, "-e", "-d", "restore_v11", "/tmp/v11.dump");
+        String database = jdbc.queryForObject("SELECT current_database()", String.class);
+        assertThat(database).matches("iam_it_[0-9]+");
+        String backup = "/tmp/" + database + ".dump";
+        String restored = database + "_restore";
+        run("pg_dump", "-U", user, "-Fc", "-f", backup, database);
+        run("createdb", "-U", user, restored);
+        run("pg_restore", "-U", user, "-e", "-d", restored, backup);
         String counts = """
                 SELECT (SELECT count(*) FROM flyway_schema_history WHERE success AND version IS NOT NULL),
                        (SELECT count(*) FROM iam_account), (SELECT count(*) FROM iam_account_tenant),
                        (SELECT count(*) FROM iam_refresh_session), (SELECT count(*) FROM iam_refresh_token),
                        (SELECT count(*) FROM iam_recent_tenant), (SELECT count(*) FROM iam_tenant_invitation)
                 """;
-        for (String db : List.of(database, "restore_v11")) {
+        for (String db : List.of(database, restored)) {
             assertThat(run("psql", "-U", user, "-d", db, "-Atc", counts)).isEqualTo("11|4|3|4|5|2|2");
         }
     }

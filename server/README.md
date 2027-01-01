@@ -11,7 +11,9 @@ mvn -Pintegration clean verify
 
 第一条命令运行应用上下文、OIDC 发现、OpenAPI、指标和架构测试，生成可执行 JAR，无需外部服务。第二条命令额外通过 Testcontainers 启动 PostgreSQL 16 和 Redis 7，需要可用的 Docker。集成测试使用临时容器的连接信息。
 
-新增容器集成测试时，在 `src/test/java` 下创建以 `IT` 结尾的测试类，继承 `com.iam.support.ContainerIntegrationTest`。基类为每个测试类启动随机端口的应用和独立的容器，同一类的方法共享数据。使用 JUnit 5 的 `@Test`，按需注入 `TestRestTemplate` 等 Spring Bean。无需启动 Compose。启用 `integration` 时，找不到集成测试或 Docker 不可用都会导致构建失败。
+新增容器集成测试时，在 `src/test/java` 下创建以 `IT` 结尾的测试类，继承 `com.iam.support.ContainerIntegrationTest`。每个测试 JVM 仅启动一组临时 PostgreSQL 和 Redis，退出时销毁。每个测试类重新创建随机端口的 Spring 应用，使用从 template0 创建的独立数据库及专属 Redis 逻辑库，同一类的方法共享数据。使用 JUnit 5 的 `@Test`，按需注入 `TestRestTemplate` 等 Spring Bean。无需启动 Compose。启用 `integration` 时，找不到集成测试或 Docker 不可用都会导致构建失败。
+
+调试时可用 `mvn -Pintegration -Dtest=ArchitectureTest -Dit.test=ContainerIsolationIT,SecondContainerIsolationIT verify` 检验跨类隔离。完整验收仍执行全量验证。新建同一测试内的第二个应用实例时，须一并传递 `spring.data.redis.database` 和数据源连接信息。数据库工具从当前连接取库名。不要清空整个 Redis 实例或修改集群全局配置。需要验证这类操作时使用独立临时容器。
 
 [GitHub Actions](../.github/workflows/ci.yml) 在推送、拉取请求或手动触发时并行执行后端完整验证和前端双站构建。`InfrastructureIT` 检查 Flyway 历史表、Redis 读写及两个健康指标，验证匿名访问 `/actuator/health` 返回 HTTP 200 且仅含 `{"status":"UP"}`，访问指标与 OpenAPI 则返回 401。
 

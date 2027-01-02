@@ -60,6 +60,12 @@ final class SasCodeProvider implements AuthenticationProvider {
         this.audit = audit;
     }
 
+    private static long sequence(OAuth2Authorization saved, String key) {
+        String raw = saved.getAttribute(key);
+        if (raw == null || !raw.matches("[1-9][0-9]{0,18}")) throw oauth("invalid_grant", ErrorCode.SESSION_REVOKED);
+        return Long.parseLong(raw);
+    }
+
     @Override public Authentication authenticate(Authentication authentication) {
         var request = (OAuth2AuthorizationCodeAuthenticationToken) authentication;
         if (!(request.getPrincipal() instanceof OAuth2ClientAuthenticationToken principal) || !principal.isAuthenticated()
@@ -86,7 +92,8 @@ final class SasCodeProvider implements AuthenticationProvider {
         try {
             var tokens = audit.execute(account, tenant, "WEB_EXCHANGE", sid.toString(), () -> sessions.createWeb(
                     new RefreshTokenStore.NewSession(sid, account, version, tenant, membership, context.audience(), client, "WEB",
-                            saved.getAuthorizedScopes(), null), saved.getAttribute("device_info"), () -> {
+                            saved.getAuthorizedScopes(), null, sequence(saved, "authn_seq"),
+                            context.product() == null ? null : sequence(saved, "authz_version")), saved.getAttribute("device_info"), () -> {
                         jdbc.query("SELECT id FROM oauth2_authorization WHERE id=? FOR UPDATE", row -> {}, saved.getId());
                         var current = authorizations.findById(saved.getId());
                         var code = current == null ? null : current.getToken(OAuth2AuthorizationCode.class);

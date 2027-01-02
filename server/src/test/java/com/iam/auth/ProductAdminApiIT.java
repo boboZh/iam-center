@@ -12,9 +12,11 @@ import java.util.UUID;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.springframework.test.context.TestPropertySource;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+@TestPropertySource(properties = "iam.legacy.product-admin-enabled=true")
 class ProductAdminApiIT extends WebAuthFixture {
     UUID tenant, first, second;
     String token, path, roster;

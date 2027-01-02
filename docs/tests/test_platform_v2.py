@@ -294,6 +294,35 @@ class StoreCompatibility(unittest.TestCase):
         self.assertEqual(create[6:12], ["—", "—", "—", "—", "✓", "—"])
         self.assertEqual(dict(generated)["inspection.create"], "'SUPERVISOR'")
 
+    def test_store_release_matches_publisher_and_template_assignments(self):
+        from jsonschema import Draft202012Validator
+        release = json.loads((STORE.parent / "server/prisma/platform-v2-catalog.json").read_bytes())
+        spec = yaml.safe_load((V2 / "openapi.yaml").read_text())
+        Draft202012Validator({"components": spec["components"], "$ref": "#/components/schemas/Release"}).validate(release)
+        permissions = {p["permission_code"]: p for p in release["permissions"]}
+        self.assertEqual(len(permissions), 60)
+        self.assertFalse(any(p["scope_kind"] == "DELEGATED" for p in permissions.values()))
+        templates = {t["template_code"]: t for t in release["templates"]}
+        self.assertEqual(len(templates), 6)
+        matrix = (STORE / "iam-store-rbac/03-permission-matrix.md").read_text()
+        seed = matrix.split("## 种子表")[1].split("## 不单列权限的入口")[0]
+        source = {row[0].strip("`"): row[6:12] for row in rows(seed, r"`[a-z_]+(?:\.[a-z_]+)+`")}
+        moved = {code for code in source if code.startswith(("region.", "role.", "grant.", "member.", "delegation."))
+                 or code.startswith("store.") and not code.startswith("store.default.")}
+        self.assertEqual(len(moved), 23)
+        self.assertEqual(permissions.keys(), source.keys() - moved)
+        for index, (code, scope, size) in enumerate([
+                ("HQ_OPERATIONS", "TENANT", 15), ("PART_TIME", "OWN_STORES", 17),
+                ("STAFF", "OWN_STORES", 17), ("MANAGER", "OWN_STORES", 24),
+                ("SUPERVISOR", "ORG_SUBTREE", 41), ("DIRECTOR", "ORG_SUBTREE", 26)]):
+            template = templates[code]
+            self.assertEqual(template["scope_type"], scope)
+            self.assertEqual(len(template["permission_codes"]), size)
+            self.assertCountEqual(template["permission_codes"],
+                                  [p for p in permissions if source[p][index] == "✓"])
+        self.assertEqual(templates["HQ_OPERATIONS"]["name"], "总部运营")
+        self.assertCountEqual(templates["DIRECTOR"]["permission_codes"], director_template()["permission_codes"])
+
     def test_current_consumer_is_exact_subset(self):
         provider = yaml.safe_load((DOCS / "openapi-v1.yaml").read_text())
         consumer = yaml.safe_load((STORE / "contracts/base-platform.yaml").read_text())

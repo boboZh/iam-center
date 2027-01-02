@@ -29,7 +29,44 @@ module.exports = async (page, input, portal, layout) => {
   await click('登录')
   await page.waitForURL(admin + '/' + entry)
   await page.locator('nav').waitFor()
-  if (scenario === 'entry' || scenario === 'tenant-entry') {
+  if (scenario === 'workspace') {
+    await page.locator('nav').getByText('角色与委派').click()
+    await click('新建角色')
+    await page.getByLabel('范围策略').selectOption('TENANT')
+    await page.getByRole('checkbox', { name:/查看组织与门店/ }).check()
+    assert.equal(await page.locator('option[value=SELF]').count(), 0)
+    await page.getByLabel('角色名称').fill('组织受托人')
+    await check('roles')
+    await click('创建角色')
+    await text('已保存角色设置')
+    await click('全企持有人')
+    await text('暂无持有人')
+    const employee = async () => {
+      await page.locator('nav').getByText('成员管理').click()
+      await click('归属与管辖')
+      await page.locator('.org-item').filter({hasText:'授权专测'}).click()
+    }
+    await employee()
+    await click('新增授权')
+    await page.getByLabel('分配角色').selectOption({label:'组织受托人'})
+    await click('预览授权影响')
+    await page.getByText(/人员抽样.*授权专测/).waitFor()
+    await click('确认提交')
+    await text('角色授权已更新')
+    await click('编辑范围')
+    await click('取消')
+    await page.locator('nav').getByText('角色与委派').click()
+    await page.getByRole('button',{name:/组织受托人/}).click()
+    await click('全企持有人')
+    await page.locator('.org-row').filter({hasText:'授权专测'}).waitFor()
+    await employee()
+    await click('撤销')
+    await text('影响预览')
+    await click('确认提交')
+    await text('角色授权已更新')
+    await text('暂无可见授权')
+    assert.equal(requests.some(r => r.url().includes('/subscribed-products')), false)
+  } else if (scenario === 'entry' || scenario === 'tenant-entry') {
     if (scenario === 'entry') {
       const start = requests.length
       const current = async (path, title) => {
@@ -96,6 +133,11 @@ module.exports = async (page, input, portal, layout) => {
   }
   for (const r of requests) {
     assert.ok(!r.url().includes('/oauth2/token') && !(await r.allHeaders()).authorization)
-    if (r.url().startsWith(admin)) assert.ok(!r.url().startsWith(admin + '/api/'))
+    const url = new URL(r.url())
+    if (url.origin === admin && url.pathname.startsWith('/api/')) {
+      assert.ok(url.pathname === '/api/v2/workspace' || url.pathname === '/api/v2/workspace/choices'
+        || /^\/api\/v2\/tenants\/[0-9a-f-]{36}\//.test(url.pathname))
+    }
+    assert.ok(!url.pathname.startsWith('/internal/'))
   }
 }

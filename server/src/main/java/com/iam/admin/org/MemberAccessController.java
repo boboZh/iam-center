@@ -29,7 +29,6 @@ import jakarta.servlet.http.HttpServletResponse;
 import org.apache.catalina.Globals;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.boot.autoconfigure.condition.ConditionalOnBean;
 import org.springframework.http.CacheControl;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
@@ -47,7 +46,6 @@ import static com.iam.org.command.NodeChange.id;
 import static com.iam.org.command.NodeChange.invalid;
 
 @RestController
-@ConditionalOnBean(MemberAccessController.Access.class)
 @RequestMapping(value = "/api/v2/tenants/{tenant_id}/members", produces = MediaType.APPLICATION_JSON_VALUE)
 public class MemberAccessController {
     // M2 管理工作区提供唯一实现。验证 Cookie、Origin、上下文、写请求 CSRF；
@@ -140,13 +138,13 @@ public class MemberAccessController {
         return session;
     }
 
-    private static Session authenticate(Access access, HttpServletRequest http, String version, boolean write) {
+    static Session authenticate(Access access, HttpServletRequest http, String version, boolean write) {
         String csrf = write ? header(http, "X-CSRF-Token") : null;
         if (!version.matches("[1-9][0-9]{0,18}") || write && csrf.length() > 512) throw invalid();
         return access.authenticate(http, version, csrf);
     }
 
-    private static void checkWorkspace(Session session, UUID tenantId, String version) {
+    static void checkWorkspace(Session session, UUID tenantId, String version) {
         var workspace = session.workspace();
         if (!tenantId.equals(workspace.actor().tenantId())) throw new BusinessException(ErrorCode.ACCESS_DENIED);
         if (!version.equals(workspace.contextVersion())) throw new CommandConflict(CommandConflict.Code.ROLE_CONTEXT_CHANGED);
@@ -165,16 +163,20 @@ public class MemberAccessController {
         }
     }
 
-    private static Long policy(HttpServletRequest http) {
+    static Long policy(HttpServletRequest http) {
         if (http.getHeader("X-Policy-Revision") == null) return null;
-        String raw = header(http, "X-Policy-Revision");
+        return revision(http, "X-Policy-Revision");
+    }
+
+    static long revision(HttpServletRequest http, String name) {
+        String raw = header(http, name);
         if (!raw.matches("[1-9][0-9]{0,15}")) throw invalid();
         long revision = Long.parseLong(raw);
         if (revision > 9_007_199_254_740_991L) throw invalid();
         return revision;
     }
 
-    private static String header(HttpServletRequest http, String key) {
+    static String header(HttpServletRequest http, String key) {
         var values = http.getHeaders(key);
         if (!values.hasMoreElements()) throw invalid();
         String value = values.nextElement();
@@ -182,11 +184,11 @@ public class MemberAccessController {
         return value;
     }
 
-    private static UUID optionalId(String value) {
+    static UUID optionalId(String value) {
         return value == null ? null : id(value);
     }
 
-    private static void parameters(HttpServletRequest http, Set<String> allowed) {
+    static void parameters(HttpServletRequest http, Set<String> allowed) {
         http.getParameterMap().forEach((name, values) -> {
             // 只检查参数名和个数。各字段分别校验内容，空游标也应走游标失效处理。
             if (!allowed.contains(name) || values.length != 1) throw invalid();

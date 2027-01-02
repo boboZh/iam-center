@@ -9,6 +9,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 
 import com.iam.client.ClientIds;
+import com.iam.infrastructure.AuthStateKey;
 import com.iam.token.AccessTokenVerifier;
 import com.iam.token.RefreshTokenStore;
 import org.junit.jupiter.api.Test;
@@ -28,6 +29,27 @@ import static org.awaitility.Awaitility.await;
 class SwitchTenantIT extends WebAuthFixture {
     @Autowired AccessTokenVerifier verifier;
     @Autowired PlatformTransactionManager manager;
+
+    @Test
+    void switchCannotMintANewAuthenticationSequenceToCrossTargetFloor() {
+        UUID source = tenant("MEMBER",0);
+        UUID target = tenant("MEMBER",1);
+        remember(source);
+        var token = businessSession(source).accessToken();
+        var claims = verifier.verify(token.getTokenValue(), token.getAudience().getFirst());
+        jdbc.update("""
+                INSERT INTO iam_authz_state(tenant_id,membership_id,product_id,reauth_floor)
+                SELECT tenant_id,id,?,nextval('iam_authn_order') FROM iam_account_tenant WHERE tenant_id=?
+                """,product,target);
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> sessions.switchTenant(claims,target))
+                .hasMessage("SESSION_REVOKED");
+        assertThat(recent()).isEqualTo(source);
+        var fresh = businessSession(source).accessToken();
+        var switched = sessions.switchTenant(verifier.verify(fresh.getTokenValue(),fresh.getAudience().getFirst()),target);
+        assertThat(switched.accessToken().getClaimAsString("tenant_id")).isEqualTo(target.toString());
+        assertThat(jdbc.queryForObject("SELECT count(DISTINCT authn_seq) FROM iam_refresh_session WHERE account_id=?",
+                Integer.class,account)).isEqualTo(2);
+    }
 
     private UUID recent() {
         return jdbc.queryForObject("SELECT tenant_id FROM iam_recent_tenant WHERE account_id=? AND product_id=?",
@@ -52,6 +74,70 @@ class SwitchTenantIT extends WebAuthFixture {
         var response = token(Map.of("grant_type", "refresh_token", "refresh_token", raw), clientSecret);
         assertThat(response.statusCode()).isEqualTo(200);
         return json.readTree(response.body()).get("access_token").asText();
+    }
+
+    @Test
+    void temporaryProtectionAllowsRetryWithTheSameSourceAndRefreshToken() throws Exception {
+        UUID source = tenant("MEMBER", 0);
+        UUID target = tenant("MEMBER", 1);
+        remember(source);
+        var original = businessSession(source);
+        String at = original.accessToken().getTokenValue();
+        String raw = original.refreshToken().getTokenValue();
+        for (String key : Set.of(AuthStateKey.org(source).value(),
+                AuthStateKey.authorization(source, current(jdbc, account, source).id(), product).value())) {
+            jdbc.update("INSERT INTO iam_auth_state_guard(state_key,operation_id) VALUES (?,gen_random_uuid())", key);
+            try {
+                var rotation = token(Map.of("grant_type", "refresh_token", "refresh_token", raw), clientSecret);
+                assertThat(rotation.statusCode()).isEqualTo(503);
+                assertThat(rotation.body()).contains("AUTH_STATE_UNAVAILABLE").doesNotContain("invalid_grant");
+                var switched = switchTenant(at, target);
+                assertThat(switched.statusCode()).isEqualTo(503);
+                assertThat(switched.body()).contains("AUTH_STATE_UNAVAILABLE").doesNotContain("SESSION_REVOKED");
+                onlySource(source);
+                assertThat(jdbc.queryForObject("SELECT last_refresh_at IS NULL FROM iam_refresh_session WHERE account_id=?",
+                        Boolean.class, account)).isTrue();
+            } finally {
+                jdbc.update("DELETE FROM iam_auth_state_guard WHERE state_key=?", key);
+            }
+        }
+        assertThat(switchTenant(at, target).statusCode()).isEqualTo(200);
+        assertThat(verifier.verifyForAudit(refresh(raw)).tenant()).isEqualTo(source);
+    }
+
+    @Test
+    void sameTenantSwitchWaitsForAuthorizationBeforeLockingTheSourceSession() throws Exception {
+        UUID tenant = tenant("MEMBER", 0);
+        jdbc.update("INSERT INTO iam_org_state(tenant_id) VALUES (?)", tenant);
+        String at = businessSession(tenant).accessToken().getTokenValue();
+        var source = verifier.verifyForAudit(at);
+        try (var worker = Executors.newSingleThreadExecutor()) {
+            var response = new TransactionTemplate(manager).execute(tx -> {
+                jdbc.query("SELECT tenant_id FROM iam_org_state WHERE tenant_id=? FOR UPDATE", row -> {}, tenant);
+                int owner = jdbc.queryForObject("SELECT pg_backend_pid()", Integer.class);
+                var result = worker.submit(() -> switchTenant(at, tenant));
+                await().atMost(Duration.ofSeconds(8)).until(() -> jdbc.queryForObject("""
+                        SELECT EXISTS (SELECT FROM pg_stat_activity WHERE ? = ANY(pg_blocking_pids(pid)))
+                        """, Boolean.class, owner));
+                // 模拟改权事务。切企等待组织行时，撤销方应能立即取得会话锁。
+                jdbc.update("""
+                        UPDATE iam_authz_state SET authz_version=authz_version+1,reauth_floor=nextval('iam_authn_order')
+                        WHERE tenant_id=? AND membership_id=? AND product_id=?
+                        """, tenant, source.membership(), product);
+                jdbc.query("SELECT session_id FROM iam_refresh_session WHERE session_id=? FOR UPDATE NOWAIT",
+                        row -> {}, source.sid());
+                jdbc.update("""
+                        UPDATE iam_refresh_session SET status='REVOKED',revoked_at=now(),revoke_reason='AUTHORIZATION_CHANGED'
+                        WHERE session_id=?
+                        """, source.sid());
+                return result;
+            });
+            var rejected = response.get(15, TimeUnit.SECONDS);
+            assertThat(rejected.statusCode()).isEqualTo(401);
+            assertThat(rejected.body()).contains("SESSION_REVOKED");
+            assertThat(jdbc.queryForObject("SELECT count(*) FROM iam_refresh_session WHERE account_id=?",
+                    Integer.class, account)).isOne();
+        }
     }
 
     @Test

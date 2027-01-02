@@ -34,7 +34,7 @@ class MemberServiceIdentityTest {
         when(leaf.getEncoded()).thenReturn(der);
         var hash = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(der));
         service = new Registration("form-api", "FORM", hash, List.of("10.0.1.0/24"));
-        identity = new MemberServiceIdentity(new Settings(List.of(service)), clock);
+        identity = new MemberServiceIdentity(new Settings(List.of(service), List.of()), clock);
         request.setSecure(true);
         request.setRemoteAddr("10.0.1.3");
         request.setAttribute("jakarta.servlet.request.X509Certificate", new X509Certificate[]{leaf});
@@ -76,14 +76,26 @@ class MemberServiceIdentityTest {
     @Test
     void workerMustMatchDirectSourceAndRevocationRemovesItsCertificate() {
         var worker = new Registration("store-worker", "FORM", service.certificateSha256(), service.sources());
-        identity = new MemberServiceIdentity(new Settings(List.of(worker)), clock);
+        identity = new MemberServiceIdentity(new Settings(List.of(worker), List.of()), clock);
         var caller = identity.authenticate(request);
         caller.requireWechatWorker();
         request.setRemoteAddr("10.0.2.1");
         assertThatThrownBy(() -> caller.checkSource(request)).hasMessage("ACCESS_DENIED");
         request.setRemoteAddr("10.0.1.3");
-        identity = new MemberServiceIdentity(new Settings(List.of()), clock);
+        identity = new MemberServiceIdentity(new Settings(List.of(), List.of()), clock);
         denied();
+    }
+
+    @Test
+    void publishersMustUseSeparateCertificatesAndApprovedSources() {
+        assertThatIllegalArgumentException().isThrownBy(() ->
+                new MemberServiceIdentity(new Settings(List.of(service), List.of(service)), clock));
+        assertThatThrownBy(() -> identity.publisher(request)).hasMessage("ACCESS_DENIED");
+        identity = new MemberServiceIdentity(new Settings(List.of(), List.of(service)), clock);
+        denied();
+        identity.publisher(request).checkSource(request);
+        request.setRemoteAddr("192.0.2.5");
+        assertThatThrownBy(() -> identity.publisher(request).checkSource(request)).hasMessage("ACCESS_DENIED");
     }
 
     private void denied() {
@@ -98,7 +110,7 @@ class MemberServiceIdentityTest {
                 new Registration("admin", "IAM_ADMIN", "0".repeat(64), service.sources()),
                 new Registration("form2", "FORM", "0".repeat(64), List.of()))) {
             assertThatIllegalArgumentException().isThrownBy(() ->
-                    new MemberServiceIdentity(new Settings(List.of(service, invalid)), clock));
+                    new MemberServiceIdentity(new Settings(List.of(service, invalid), List.of()), clock));
         }
     }
 }

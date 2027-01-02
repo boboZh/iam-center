@@ -464,6 +464,7 @@ class GuardOperationsIT extends ContainerIntegrationTest {
             payload.put("membership_id", UUID.randomUUID().toString());
             payload.put("client_id", com.iam.client.ClientIds.newBusinessClientId());
             payload.put("entitlement_version", 1);
+            payload.put("authz_version", 1);
         } else {
             payload.put("aud", List.of("IAM_ADMIN"));
         }

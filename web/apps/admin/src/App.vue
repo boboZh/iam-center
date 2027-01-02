@@ -3,7 +3,7 @@ import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { explain, initialize, login, logout, orgAvailable, roles, sessionNotice, user, type Entry } from './api'
 import Tenants from './Tenants.vue'
 import Products from './Products.vue'
-import SubscribedProducts from './SubscribedProducts.vue'
+import Roles from './org/Roles.vue'
 import Accounts from './Accounts.vue'
 import Organization from './org/Organization.vue'
 import Members from './Members.vue'
@@ -43,7 +43,7 @@ const pages = computed(() => {
   if (user.value.entry === 'tenant') return [start,
     ...(orgAvailable.value ? [{path:'/tenant/org', title:'组织与门店', icon:'network', view:Organization}] : []),
     membersPage,
-    { path:'/tenant/products', title:'产品管理', icon:'boxes', view:SubscribedProducts }]
+    ...(orgAvailable.value ? [{ path:'/tenant/roles', title:'角色与委派', icon:'shield-check', view:Roles }] : [])]
   if (user.value.role === 'PLATFORM_AUDITOR') return [start, auditPage]
   return [start, ...platformPages, auditPage]
 })

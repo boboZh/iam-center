@@ -222,6 +222,29 @@ async function exercise(browser) {
   assert.equal(await page.getByRole('link').count(), 0)
   await see('企业成员关系已保留')
   console.log('PASS 预览、匿名加入、切换身份、失效、产品不可用及定向跳转')
+
+  const initial = writes.length
+  const tenant_id = crypto.randomUUID()
+  await page.route(origin+'/api/v2/workspace', route=>route.fulfill({
+    json:{entry:'DELEGATE',tenant_id,tenant_name:'青禾商贸',role_id:crypto.randomUUID(),
+      role_name:'门店受托人',available_actions:['member.read'],context_version:'2'},
+    headers:{'X-CSRF-Token':csrf}
+  }))
+  await page.route(origin+'/api/v2/tenants/'+tenant_id+'/members**', route=>route.fulfill({
+    status:401,json:{code:'REAUTH_REQUIRED'}
+  }))
+  await page.goto(origin+'/workspace')
+  await see('您的门店或角色权限已变更，请重新登录。')
+  assert.equal(await page.getByText('个人任职').count(),0)
+  assert.equal(writes.length,initial)
+  reply={status:200,json:{next:'LOGIN'},headers:{'X-CSRF-Token':csrf}}
+  await button('重新登录').click()
+  await see('验证本人身份')
+  assert.deepEqual(writes.slice(initial).map(([name,body])=>[name,body]),[
+    ['/api/auth/workspace/start',{reauthenticate:true}]
+  ])
+  await fits()
+  console.log('PASS 受托工作区改权清理、禁止静默续接、主动重登')
   assert.deepEqual(errors, [])
 }
 

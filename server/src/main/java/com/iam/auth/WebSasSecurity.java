@@ -186,6 +186,18 @@ public class WebSasSecurity {
                                 }
                                 var selection = flow.select(identity.account(), identity.version(), client, selected);
                                 tenant = selection.tenant();
+                                if (client.entry() == TenantAuthorizationFlow.Entry.BUSINESS
+                                        && com.iam.infrastructure.AuthorizationBaseline.needsLogin(jdbc, identity.hash(),
+                                                tenant, selection.membership().id(), client.product())) {
+                                    // 选定首选企业后才核验门槛，不能借其他可用企业绕过重登。
+                                    if (invitation != null) throw new BusinessException(ErrorCode.SESSION_REVOKED);
+                                    var fresh = pending.start(parameters);
+                                    portal.retire(identity);
+                                    response.addHeader("Set-Cookie", fresh.setCookie());
+                                    response.setHeader("X-CSRF-Token", fresh.csrfToken());
+                                    redirect(response, issuer, "login");
+                                    return;
+                                }
                                 boolean change = client.entry() != TenantAuthorizationFlow.Entry.BUSINESS && Boolean.TRUE.equals(
                                         jdbc.queryForObject("SELECT must_change_password FROM iam_account WHERE account_id=?", Boolean.class, identity.account()));
                                 if (change) {
@@ -209,7 +221,10 @@ public class WebSasSecurity {
                             oauthError(request, response, rejected.getError(), json);
                         } catch (BusinessException rejected) {
                             auditFailure(request, actor, tenant, rejected.code());
-                            errors.resolveException(request, response, null, rejected);
+                            // 入口和签码事务都可能发现会话已失效。授权页统一拒绝，审计保留原原因。
+                            var failure = rejected.code() == ErrorCode.SESSION_REVOKED && !tokenEndpoint.matches(request)
+                                    ? new BusinessException(ErrorCode.ACCESS_DENIED) : rejected;
+                            errors.resolveException(request, response, null, failure);
                         } catch (DataAccessException | TransactionException unavailable) {
                             auditFailure(request, actor, tenant, ErrorCode.AUTH_STATE_UNAVAILABLE);
                             errors.resolveException(request, response, null, new BusinessException(ErrorCode.AUTH_STATE_UNAVAILABLE));

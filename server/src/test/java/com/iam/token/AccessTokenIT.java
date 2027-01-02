@@ -90,11 +90,14 @@ class AccessTokenIT extends ContainerIntegrationTest {
                 INSERT INTO iam_client_metadata(registered_client_id,client_type,product_id)
                 VALUES (?,'WEB',?)
                 """, registered.getId(), product);
+        jdbc.update("INSERT INTO iam_permission_domain VALUES (?,?,1)", product, product);
+        jdbc.update("INSERT INTO iam_authz_state(tenant_id,membership_id,product_id) VALUES (?,?,?)",
+                tenant, current(jdbc, account, tenant).id(), product);
         jdbc.update("""
                 INSERT INTO iam_refresh_session(session_id,account_id,tenant_id,membership_id,client_id,client_type,audience,
                     account_token_version,tenant_version,membership_version,entitlement_version,
-                    idle_expires_at,absolute_expires_at)
-                VALUES (?,?,?,?,?,'WEB','FORM',2,3,4,5,?,?)
+                    idle_expires_at,absolute_expires_at,authn_seq,authz_version)
+                VALUES (?,?,?,?,?,'WEB','FORM',2,3,4,5,?,?,1,1)
                 """, sid, account, tenant, current(jdbc, account, tenant).id(), client, Timestamp.from(now.plusSeconds(3600)),
                 Timestamp.from(now.plusSeconds(7200)));
     }
@@ -120,7 +123,7 @@ class AccessTokenIT extends ContainerIntegrationTest {
         assertThat(signed.getHeader().getAlgorithm()).isEqualTo(JWSAlgorithm.RS256);
         assertThat(signed.getHeader().getKeyID()).isEqualTo(keys.current().active().getKeyID());
         var json = signed.getPayload().toJSONObject();
-        assertThat(json).hasSize(15).containsEntry("iss", "https://iam.test")
+        assertThat(json).hasSize(16).containsEntry("authz_version", 1L).containsEntry("iss", "https://iam.test")
                 .containsEntry("sub", account.toString()).containsEntry("aud", List.of("FORM"))
                 .containsEntry("client_id", client).containsEntry("client_type", "WEB")
                 .containsEntry("sid", sid.toString()).containsEntry("tenant_id", tenant.toString())
@@ -128,6 +131,7 @@ class AccessTokenIT extends ContainerIntegrationTest {
                 .containsEntry("exp", token.getIssuedAt().getEpochSecond() + 1800);
         var claims = verifier.verify(token.getTokenValue(), "FORM");
         assertThat(claims.version()).isEqualTo(2);
+        assertThat(claims.authzVersion()).isOne();
         assertThat(claims.tenantVersion()).isEqualTo(3);
         assertThat(claims.membership()).isEqualTo(current(jdbc, account, tenant).id());
         assertThat(claims.membershipVersion()).isEqualTo(4);
@@ -245,6 +249,7 @@ class AccessTokenIT extends ContainerIntegrationTest {
         }
         for (Object invalid : List.of(0, -1, 1.5, "1", 9_007_199_254_740_992L)) {
             reject(token, claims -> claims.put("tenant_version", invalid));
+            reject(token, claims -> claims.put("authz_version", invalid));
         }
         reject(token, claims -> claims.put("iss", "https://other.test"));
         reject(token, claims -> claims.put("sub", "invalid-uuid"));

@@ -24,7 +24,7 @@ public record Affiliations(@JsonProperty("belong_node_ids") Set<UUID> belong,
         return new Affiliations(ids(body.path("belong_node_ids")), ids(body.path("manage_node_ids")));
     }
 
-    private static Set<UUID> ids(JsonNode values) {
+    public static Set<UUID> ids(JsonNode values) {
         if (!values.isArray() || values.size() > 200) throw invalid();
         var ids = new TreeSet<UUID>();
         for (var value : values) {

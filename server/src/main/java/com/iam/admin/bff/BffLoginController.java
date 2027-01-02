@@ -85,7 +85,12 @@ final class BffLoginController {
             var response = ResponseEntity.ok().cacheControl(CacheControl.noStore());
             String saved = cookie == null ? null : redis.opsForValue().get(BffBrowser.key(cookie));
             if (BffSessions.authenticatedOrRefreshing(saved)) {
-                return response.header(BffBrowser.CSRF, BffBrowser.csrf(cookie)).body(authorized.view(cookie, servletResponse));
+                var view = authorized.view(cookie, servletResponse);
+                if ("TENANT_ADMIN".equals(view.role())) {
+                    response.header(HttpHeaders.SET_COOKIE, AdminWorkspace.cookie(cookie));
+                    response.header("X-IAM-Workspace", "TENANT_ADMIN");
+                }
+                return response.header(BffBrowser.CSRF, BffBrowser.csrf(cookie)).body(view);
             }
             if (saved == null) {
                 cookie = BffBrowser.random();

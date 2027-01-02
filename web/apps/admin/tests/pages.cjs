@@ -81,7 +81,7 @@ async function exercise(browser) {
   const oldRow = page.getByRole('row').filter({ hasText: '既往记录' })
   await oldRow.getByText('已移除').waitFor()
   assert.equal(await oldRow.getByRole('button').count(), 0)
-  const warning = '移除后不可恢复，将立即下线其在本企业的所有会话并撤销产品管理员身份，建议业务交接完成后操作；如需暂停访问可先使用「禁用」'
+  const warning = '移除后不可恢复，将立即下线其在本企业的所有会话并撤销本次任职的角色授权，建议业务交接完成后操作；如需暂停访问可先使用「禁用」'
   const dialog = page.getByRole('dialog')
   const rowFor = employee => page.getByRole('row').filter({ hasText: employee.display_name })
   const remove = employee => rowFor(employee).getByRole('button', { name: '移除' }).click()
@@ -247,7 +247,7 @@ async function exercise(browser) {
   const browser = await chromium.launch({ channel: 'chrome' })
   try {
     await exercise(browser)
-    await require('./subscribed-products.cjs')(browser)
+    await require('./workspace.cjs')(browser)
     await require('./org.cjs')(browser)
   } finally { await browser.close() }
 })().catch(error => { console.error(error); process.exitCode = 1 })

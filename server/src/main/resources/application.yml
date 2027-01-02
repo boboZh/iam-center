@@ -20,6 +20,11 @@ spring:
       repositories:
         enabled: false
 
+iam:
+  legacy:
+    # 仅供 M4 切换前的旧名单回归测试，切换后随旧接口移除。
+    product-admin-enabled: ${IAM_LEGACY_PRODUCT_ADMIN_ENABLED:false}
+
 mybatis:
   configuration:
     map-underscore-to-camel-case: true

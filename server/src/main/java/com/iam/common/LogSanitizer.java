@@ -45,6 +45,10 @@ public final class LogSanitizer extends ClassicConverter {
             return new CommandFailure(http, "Affiliation audit unavailable", " reason=" + safeReason(reason));
         }
 
+        public static CommandFailure policyAuditUnavailable(HttpServletRequest http, String reason) {
+            return new CommandFailure(http, "Policy audit unavailable", " reason=" + safeReason(reason));
+        }
+
         public static CommandFailure nodeWriteFailed(HttpServletRequest http) {
             return new CommandFailure(http, "Node command failed", "");
         }

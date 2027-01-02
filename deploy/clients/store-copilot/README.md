@@ -10,6 +10,8 @@
 
 此单产品示例按一个指定发送小程序核对。分别填写 STORE_API_CERT_SHA256、STORE_WORKER_CERT_SHA256，配套 STORE_API_SOURCE_CIDR、STORE_WORKER_SOURCE_CIDR 取直连来源。每个环境单独核实 AppID 和 IAM_MINI_CLIENT_ID。两个进程分别挂载证书与私钥，轮换时追加同服务、同产品的新指纹，复验后删除旧指纹。禁止共用证书或将后台私钥挂载到 API。
 
+V2 的 `iam.internal.runtime` 按服务 ID 登记接口与后台作业用途。仅将产品已批准的大写用途填入 `job-purposes`，空列表拒绝后台请求。交互请求只接受已核实的本人会话。目录同步另配 STORE_DIRECTORY_CERT_SHA256 和 STORE_DIRECTORY_SOURCE_CIDR，未部署时删除 directories 块。该证书只允许本产品的 `/directory`，与发布、API、后台证书分开。公网两个域名继续由 `static.inc` 拦截所有内网地址。
+
 只在拟开通 C07 的内网实例上合并 wechat 块。按操作指定允许的 clients，登记摘录核对单客户端、双操作已开通场景。STORE_WECHAT_TOKEN_PER_MINUTE 与 STORE_WECHAT_RECIPIENT_PER_MINUTE 独立配置，超时样例接受正整数 ms 或 s。示例 60、450 和并发 2 均为合成值。逐条解析按 5 次/秒已达 300 次/分钟，另计意愿、跳过、重试与突发。按[实际环境](../../../docs/store-copilot-integration.md#工单-26-微信后台服务)复测线程、请求延迟与连接池后再分配。凭据权限覆盖整个 Worker 进程，撤权无法召回已签发的微信凭据。
 
 ## 本机巡店 Web 联调

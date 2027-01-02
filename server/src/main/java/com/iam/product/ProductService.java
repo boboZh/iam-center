@@ -14,6 +14,7 @@ import com.iam.common.ErrorCode;
 import com.iam.identity.AccountAccessService;
 import com.iam.infrastructure.AuthStateKey;
 import com.iam.infrastructure.AuthStateTransactions;
+import com.iam.rbac.catalog.BuiltinRoles;
 import com.iam.token.AuthStateService;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
@@ -193,6 +194,7 @@ public class ProductService {
                 UPDATE iam_product SET product_name=coalesce(?,product_name), status=coalesce(?,status)
                 WHERE id=?
                 """, name, status == null ? null : status.name(), id);
+        if (status == Status.ACTIVE) BuiltinRoles.install(jdbc, id, null);
     }
 
     private static void validateName(String name) {

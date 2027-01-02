@@ -139,6 +139,27 @@ SELECT redirect_uris FROM oauth2_registered_client WHERE client_id = 'iam-admin-
 
 `Rs256JwtEncoder` 使用 ACTIVE 行共享锁协调轮换，按原始 JSON 签署单元素受众数组。ID Token 保留客户端受众及 nonce。使用 `AccessTokenVerifier.verify(token, expectedAudience)` 时，受众须来自可信配置。验签检查签名、签发方、受众、声明类型及时间，接口继续核验当前授权和会话状态。
 
+V22 起业务 AT 必含整数 `authz_version`，与签发时的刷新会话一致。授权码保留签发时的任职、授权版本和认证序号。刷新和切企沿用原认证序号。首选企业命中重登门槛时，浏览器回到 Portal 登录页，不更改最近企业。原 OAuth 端点沿用 `invalid_grant` 错误结构。
+
+### 个人工作区认证（Q29）
+
+在 Portal 同源调用下表的 POST 接口，使用 JSON 和同源 Origin。响应禁止缓存。短信和密码验证复用现有登录限流。此流程无需产品订阅，不签发业务或专用管理员令牌。
+
+| 接口 | 请求及结果 |
+| --- | --- |
+| `/api/auth/workspace/start` | 提交 `{}` 复用有效个人密码或短信 SSO。需要主动重登时提交 `{"reauthenticate":true}`。返回 `next=LOGIN` 和 5 分钟预会话，或 `next=WORKSPACE` 和独立工作区会话。两者均从响应头读取 `X-CSRF-Token`。 |
+| `/api/auth/workspace/sms` | 带预会话 CSRF，提交 `phone`。发码成功返回 204。 |
+| `/api/auth/workspace/login` | 带预会话 CSRF，提交 `phone` 及 `password` 或 `code` 之一。成功后消费预会话，轮换本人 SSO，返回 `next=WORKSPACE` 和工作区 CSRF。 |
+
+`__Host-iam-workspace-pre` 与 `__Host-iam-workspace` 相互隔离。个人工作区必须与本人 SSO 同时有效，选择管理角色后每次校验任职、管理授权、认证序号与当前版本。收到 `REAUTH_REQUIRED` 时须本人重新认证。
+
+### 专用管理和个人工作区（M2-05）
+
+专用管理员通过 `/bff/admin/session` 取得与管理会话绑定的同名工作区 Cookie，服务端逐次核验两个 Cookie 及当前租户。两个站点均通过同源 `/api/v2/workspace/choices`、`/api/v2/workspace` 与 `/api/v2/tenants/{tenant_id}/` 访问，公网不转发内网接口。切换携带上下文版本、CSRF 和幂等键。租户接口核对路径与上下文版本，写请求另核对来源和 CSRF。
+
+管理域的 `SELF` 不可新配，历史授权不能进入受委派工作区，专用管理员仍可撤销授权和停用角色。业务产品 `SELF` 沿用原范围规则。见 [Q30](../docs/open-questions.md#L18)。
+
+
 ## 管理端 BFF（3.6）
 
 管理域使用 `/bff/admin/` 前缀。下面列出当前实现供管理前端联调。浏览器只保留管理域独立的 `__Host-iam-admin` Cookie，所有写操作要求同源 Origin 和当前会话的 `X-CSRF-Token`，不接受浏览器提供的 Authorization。接口响应禁止缓存。
@@ -167,7 +188,7 @@ Redis 以 Cookie 摘要定位会话，AT 和 RT 加密保存，存活时间受 R
 
 `/api/admin/**` 需要设置 `IAM_ISSUER`，请求携带 `iam-admin-web` 的 Bearer AT。过滤器验证 RS256 签名与单元素数组 `aud=["IAM_ADMIN"]`，再从 PostgreSQL 核对会话归属、有效期、账号版本、保护记录与实时角色。租户管理会话还核对租户与成员状态、版本和路径租户。轮换集成测试用隔离数据库的真实签名密钥和测试会话签发管理令牌。
 
-- 租户管理会话仅可访问当前租户的成员、邀请、有效订阅产品及产品管理员名单接口。成员列表包含已移除的关系，手机号仅返回脱敏值。重入只新建普通关系，不返回密码。
+- 原管理 BFF 的租户接口限当前租户。新版页面通过角色授权管理，旧版产品管理员接口默认关闭。成员列表包含已移除的关系，手机号仅返回脱敏值。重入只新建普通关系，不返回密码。
 - 平台管理员与超级管理员可管理租户、账号、产品、订阅和客户端，查询审计与签名密钥元数据，执行 Guard 和 Outbox 运维操作。应用不提供平台角色授撤，成员编辑仅允许称呼和启停，审计员仅可查询审计。
 - 平台管理员和超级管理员通过 `POST /api/admin/keys/rotate` 在线轮换，返回新 ACTIVE 元数据，独立审计动作是 `KEY_ROTATE`。基于同一旧钥的并发切换只有一次成功，冲突返回 409。旧钥在切换后 30 分钟内只验签，到期立即排除，下次定时刷新写入 RETIRED 和退役时间。可用 `GET /api/admin/keys` 核对状态。接口字段见 [OpenAPI](../docs/openapi-v1.yaml)。
 
@@ -342,7 +363,9 @@ mvn -Pintegration -Dtest=AliyunSmsGatewayTest,MockSmsGatewayTest \
 
 update 用 Patch.namePresent 区分省略称呼和显式清除。单改称呼不撤权，启停或移除只在状态变化时递增当前关系版本，禁用与移除同事务撤销该关系下的活动会话及 RT。恢复后需重新登录。每个租户只有建租时创建的一名专用管理员。成员接口不能提升个人账号，个人账号的历史角色也不生效。成员和全局账号操作在租户锁内保护唯一管理员，禁止停用或移除。
 
-[ProductAdminService](src/main/java/com/iam/tenant/ProductAdminService.java) 按有效订阅列出产品。只有租户专用管理员可写完整名单，提交 roster_version 和去重的 membership_ids。过时版本返回 409，结果不明先回读。临时停用保留记录，移除在同一事务撤销该关系下含停订产品的全部管理员授权。名单和个人授权分别计数，均不改变 entitlement_version。管理员身份以实时核验为准。
+**仅限 M4 切换前的 V1 旧测试环境。** 新环境默认关闭 `iam.legacy.product-admin-enabled`，成员移除不锁定或更新旧名单，原成员核验响应保留 `product_admin=false` 和 `admin_version=1`，实际授权按 V2 处理。只有旧测试环境需要设置 `IAM_LEGACY_PRODUCT_ADMIN_ENABLED=true`。巡店切完 V2 后按 Q31 直接清理旧名单、相关路径和开关。
+
+在旧测试环境，[ProductAdminService](src/main/java/com/iam/tenant/ProductAdminService.java) 按有效订阅列出产品。只有租户专用管理员可写完整名单，提交 roster_version 和去重的 membership_ids。过时版本返回 409，结果不明先回读。临时停用保留记录，移除在同一事务撤销该关系下含停订产品的全部管理员授权。名单和个人授权分别计数，均不改变 entitlement_version。管理员身份以实时核验为准。
 
 ## 刷新会话归档
 
@@ -351,6 +374,8 @@ V4 新增 `iam_refresh_session_archive`。每个实例默认每分钟归档最�
 归档和删除会话及其全部 RT 哈希在同一事务内完成。单个 RT 到期不会触发清理。归档表仅保留会话标识、账号、租户、客户端、状态和时间信息，目前不自动删除归档摘要。
 
 ## 授权保护残留告警与恢复
+
+V22 的 `iam:org:authz:T` 及 `iam:authz:T:M:P` 沿用下方保护与恢复流程。正常值是正整数，保护期为带操作号的 BLOCKED 对象。超过 500 个任职时，全部相关键先进入保护，在策略锁内复核权限、影响集、版本与幂等回执，再按任职排序分批更新，最后提交策略和保护键补偿记录。批量更新使用独立事务，连接池需留出批次连接。中断时先核查请求审计与 Outbox。若新策略未提交，已完成批次的会话仍保持撤销，禁止手工降版本或恢复原令牌。目录提示 `iam:org:dir:T` 在提交后异步合并发布，重启时分段读取已提交的目录版本补发，禁止对其设置保护。
 
 V5 给 `iam_auth_state_guard` 增加 `recovering`。V6 增加可空的 `existed_before`，记录写入保护时权威行是否存在。旧记录保持 NULL，不推断历史状态。所有实例升级完成后再开放恢复操作。调用 `AuthStateService.change` 时，参数、权限、约束与影响集合检查都放在 `validate`，首次检查失败不会创建保护记录。业务事务重新检查归属和前置条件。`validate` 只读，可加行锁，所有业务写入放到 `mutate`。
 
@@ -397,6 +422,10 @@ iam:
 登记客户端叶证书 DER 的 64 位小写十六进制 SHA-256 指纹。每张证书只能登记一次，每个服务只对应一个产品。轮换期间允许同一服务同时登记新旧证书，切换后撤下旧登记。来源填写直连地址或 CIDR。未登记任何服务时，内部成员接口默认拒绝所有调用。
 
 Store 使用 [POST memberships/verify](../docs/store-copilot-integration.md#工单-20-有效成员核验) 实时核验任期，GET memberships/{membership_id}/invitation-grant 读取本次邀请依据。按服务证书确定产品，读主库。旧 members/active-batch 和账号邀请依据保留给原调用方。历史 members/batch 仅用于展示。
+
+V2 权限目录由产品发布流水线调用 `PUT /internal/publisher/v2/products/{product_id}/catalog`。仅在内网实例设置 `iam.internal.publishers`，登记格式与 `iam.internal.services` 相同，包含独立的 `service-id`、对应的 `product-code`、发布证书的 `certificate-sha256` 和直连来源 `sources`。列表留空时拒绝发布。发布与业务运行证书指纹重复会阻止启动。
+
+巡店在其 server 目录执行 `node prisma/generate-platform-v2.mjs --check` 校验清单，按[发布契约](../docs/platform-v2/03-contract.md)用独立证书提交 `prisma/platform-v2-catalog.json` 全文。一次发布使用一个 UUID 作为 `Idempotency-Key`，同一请求重试沿用原键。首次开启有效订阅及首次发布会补齐内置角色。预约订阅生效后每分钟检查并补齐，已有角色及成员授权保持原样。
 
 `iam.internal.verify.per-minute.<服务 ID>` 单独配置每分钟正整数额度，缺少服务额度时 verify 返回 503。参见[部署登记](../deploy/clients/store-copilot/README.md)。回源默认每实例每服务 120 次/分钟。
 
@@ -518,7 +547,7 @@ V17 在产品表新增 default_web_client_id、entry_url。升级前记录各环
 
 **V13** 验证原偏好三列映射，先建立并验证会话、偏好的三列外键，再移除两处旧外键及账号企业唯一约束。部分唯一索引只允许一条未移除关系。**V14** 验证平台会话不带关系，租户会话缺关系时只能已撤销。禁止旧进程继续写入、重用旧授权码或接续上下文。
 
-**V15** 升级后、开放写入前确认 `SELECT count(*) FROM iam_tenant_subscription WHERE roster_version <> 1` 与 `SELECT count(*) FROM iam_product_admin` 均为零。核对订阅与关系复合外键、撤销人和时间约束、product_admin_member 局部索引。首次授权后核对人员与名单版本均为 2，撤销后核对下一次按关系核验为 false。不得用旧库覆盖已提交的授权或任期变更。
+**仅 V1 旧测试环境** 在 V15 升级后、开放写入前确认 `SELECT count(*) FROM iam_tenant_subscription WHERE roster_version <> 1` 与 `SELECT count(*) FROM iam_product_admin` 均为零。核对订阅与关系复合外键、撤销人和时间约束、product_admin_member 局部索引。首次授权后核对人员与名单版本均为 2，撤销后核对下一次按关系核验为 false。不得用旧库覆盖已提交的授权或任期变更。
 
 **调用方切换**　管理端 GET /members 获取关系、版本及候选标志。PATCH 和 DELETE 使用 /api/admin/tenants/{tenant_id}/memberships/{membership_id}?expected_version=版本。清理旧静态资源，旧页面须刷新后人工重试。业务 AT 在原 membership_version 基础上增加 membership_id，业务响应必含二者，管理响应保持原形状，租户管理 AT 保留原版本。更新 ACL，业务成员键为 `iam:membership:{A}:{T}:{M}`，回源增加 membershipId，见[固定样例](../deploy/clients/store-copilot/identity.example.json)。放行前须确认全部业务消费者同步，M2 联撤、按关系核验和接续依据齐备，并通过隔离联验。
 

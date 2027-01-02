@@ -32,6 +32,7 @@ import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.web.accept.ContentNegotiationManager;
 
+import static com.iam.org.affiliation.GrantScope.IAM;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch;
@@ -104,6 +105,11 @@ class NodeWriteIT extends ContainerIntegrationTest {
         UUID id = UUID.fromString(response.get("resource_id").asText());
         assertThat(response.path("revision").asLong()).isOne();
         assertThat(read(id).store().storeCode()).isEqualTo("HZ01");
+        assertThat(jdbc.queryForObject("""
+                SELECT affected_summary @> '{"affected_members":0,"affected_stores":1,"affected_domains":0,
+                       "requires_relogin":false}'::jsonb AND affected_summary->'affected_targets'='[]'::jsonb
+                FROM iam_audit_log WHERE target=? AND action='org.create' AND result='SUCCESS'
+                """, Boolean.class, id.toString())).isTrue();
         success(edit(id, 1, "{\"name\":\"new\"}"), 4);
         String reordered = """
                 {"parent_id":"%s","store_code":"HZ01","lifecycle_stage":"PREPARING","name":"Shop","kind":"STORE"}
@@ -124,6 +130,49 @@ class NodeWriteIT extends ContainerIntegrationTest {
         error(createRequest(body, key).header(POLICY, "3"), 404, "NOT_FOUND");
         permissions = Set.of("org.read");
         error(createRequest(body, key).header(POLICY, "3"), 403, "ACCESS_DENIED");
+    }
+
+    @Test
+    void inheritedGrantsAreAuditedInBoundedPagesOncePerRequest() throws Exception {
+        UUID role = jdbc.queryForObject("""
+                INSERT INTO iam_access_role(tenant_id,name,kind) VALUES (?,'Regional','CUSTOM') RETURNING id
+                """, UUID.class, tenant);
+        jdbc.update("INSERT INTO iam_role_domain(tenant_id,role_id,product_id,scope_type) VALUES (?,?,?,'ORG_SUBTREE')",
+                tenant, role, IAM);
+        List<UUID> members = jdbc.queryForList("""
+                WITH people AS (
+                    INSERT INTO iam_account(phone,display_name,account_type)
+                    SELECT '185'||lpad(i::text,8,'0'),'Manager','PERSONAL' FROM generate_series(1,201) i
+                    RETURNING account_id
+                ), members AS (
+                    INSERT INTO iam_account_tenant(tenant_id,account_id) SELECT ?,account_id FROM people
+                    RETURNING tenant_id,id
+                ), links AS (
+                    INSERT INTO iam_member_node SELECT tenant_id,id,?,'MANAGE' FROM members
+                )
+                INSERT INTO iam_member_grant(tenant_id,membership_id,role_id,product_id)
+                SELECT tenant_id,id,?,? FROM members RETURNING membership_id
+                """, UUID.class, tenant, east, role, IAM);
+        UUID key = UUID.randomUUID();
+        String body = store("inherited", east);
+        var response = success(createRequest(body, key), 4);
+        String shop = response.get("resource_id").asText();
+        assertThat(success(createRequest(body, key), 4)).isEqualTo(response);
+        String requestId = jdbc.queryForObject("""
+                SELECT request_id FROM iam_audit_log WHERE target=? AND action='org.create' AND result='SUCCESS'
+                  AND affected_summary->>'request_key'=? AND affected_summary @>
+                      '{"affected_members":201,"affected_domains":201,"requires_relogin":true}'::jsonb
+                """, String.class, shop, key.toString());
+        assertThat(jdbc.queryForList("""
+                SELECT jsonb_array_length(affected_summary->'affected_targets') FROM iam_audit_log
+                WHERE target=? AND affected_summary->>'request_key'=? AND affected_summary->'affected_targets' IS NOT NULL
+                ORDER BY (affected_summary->>'target_offset')::int
+                """, Integer.class, shop, key.toString())).containsExactly(200, 1);
+        assertThat(jdbc.queryForList("""
+                SELECT (entry->>'membership_id')::uuid FROM iam_audit_log a,
+                    jsonb_array_elements(a.affected_summary->'affected_targets') entry
+                WHERE a.request_id=? AND a.target=? AND entry->>'product_id'=?
+                """, UUID.class, requestId, shop, IAM.toString())).containsExactlyInAnyOrderElementsOf(members);
     }
 
     @Test
@@ -259,7 +308,7 @@ class NodeWriteIT extends ContainerIntegrationTest {
         assertThat(preview.policyRevision()).isEqualTo(4);
         assertThat(preview.affectedStores()).isOne();
         assertThat(preview.affectedMembers()).isOne();
-        assertThat(preview.requiresRelogin()).isTrue();
+        assertThat(preview.requiresRelogin()).isFalse();
         assertThat(preview.affectedSamples()).extracting(sample -> sample.membershipId()).containsExactly(one);
         assertThat(rowCount("iam_audit_log")).isEqualTo(count);
         assertThat(versions()).containsExactly(4L, 4L, 4L);
@@ -368,9 +417,9 @@ class NodeWriteIT extends ContainerIntegrationTest {
     }
 
     @Test
-    void disconnectedByDefaultAndRejectsBadHeadersAndStaleIdentities() throws Exception {
-        assertThat(context.getBeansOfType(NodeWriteController.class)).isEmpty();
-        assertThat(context.getBeansOfType(NodeWriteController.Access.class)).isEmpty();
+    void registeredAndRejectsBadHeadersAndStaleIdentities() throws Exception {
+        assertThat(context.getBeansOfType(NodeWriteController.class)).hasSize(1);
+        assertThat(context.getBeansOfType(NodeWriteController.Access.class)).hasSize(1);
         String body = region("bad", hq);
         error(auth(post(url)).content(body), 400, "INVALID_REQUEST");
         error(auth(patch(url + "/" + east)).content(statusBody("DISABLED")), 400, "INVALID_REQUEST");
@@ -455,7 +504,7 @@ class NodeWriteIT extends ContainerIntegrationTest {
         var impact = commands.preview(workspace(), shop, NodeChange.edit(JSON.readTree(move(west))));
         assertThat(impact.affectedMembers()).isEqualTo(3);
         assertThat(impact.affectedStores()).isOne();
-        assertThat(impact.requiresRelogin()).isTrue();
+        assertThat(impact.requiresRelogin()).isFalse();
         assertThat(impact.affectedSamples()).extracting(sample -> sample.membershipId())
                 .containsExactlyInAnyOrder(direct, owner, both);
         success(edit(shop, 1, move(west)).header(POLICY, "5"), 6);

@@ -27,6 +27,20 @@ public class MembershipAudit {
     public void append(UUID actor, UUID tenant, UUID membership, UUID account, Change change,
                        Long beforeVersion, long afterVersion, UUID invitation) {
         String summary = invitation == null ? null : "invitation_id=" + invitation;
+        if (change == Change.REMOVE) {
+            requireInserted(jdbc.update("""
+                    INSERT INTO iam_audit_log(request_id,actor_id,tenant_id,action,target,result,membership_id,
+                            subject_account_id,before_version,after_version,before_state,after_state,affected_summary)
+                    SELECT ?,?,?,'MEMBERSHIP_REMOVE',?,'SUCCESS',?,?,?,?,
+                           jsonb_build_object('membership_version',?::bigint),
+                           jsonb_build_object('membership_version',?::bigint,'status','REMOVED'),
+                           jsonb_build_object('affected_members',1,'affected_domains',count(*),
+                               'product_ids',coalesce(jsonb_agg(product_id ORDER BY product_id),'[]'::jsonb))
+                    FROM iam_authz_state WHERE tenant_id=? AND membership_id=?
+                    """,requestId().toString(),actor,tenant,membership.toString(),membership,account,beforeVersion,afterVersion,
+                    beforeVersion,afterVersion,tenant,membership));
+            return;
+        }
         int rows = jdbc.update(INSERT, requestId().toString(), actor, tenant, "MEMBERSHIP_" + change.name(),
                 membership.toString(), summary, membership, account, null, beforeVersion, afterVersion);
         requireInserted(rows);

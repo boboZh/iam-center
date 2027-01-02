@@ -2,7 +2,7 @@ import { computed, shallowRef, watch } from 'vue'
 
 export const roles = {
   PLATFORM_SUPER_ADMIN: '平台超级管理员', PLATFORM_ADMIN: '平台管理员',
-  PLATFORM_AUDITOR: '平台审计员', TENANT_ADMIN: '租户管理员',
+  PLATFORM_AUDITOR: '平台审计员', TENANT_ADMIN: '租户管理员', DELEGATE: '受委派个人',
 }
 export type Entry = 'platform' | 'tenant'
 export interface Session {
@@ -12,6 +12,8 @@ export interface Session {
   tenant_id: string | null
   tenant_name: string | null
   context_version?: string
+  available_actions?: string[]
+  role_id?: string
 }
 export const user = shallowRef<Session>()
 let csrf = ''
@@ -96,6 +98,12 @@ export async function initialize() {
     if (!valid) throw new Failure(403, 'SCOPE', '无法确认管理权限，请重新加载。')
   }
   csrf = token
+  if (data.authenticated && response.headers.get('X-IAM-Workspace') === 'TENANT_ADMIN') {
+    const state = await workspaceRequest<WorkspaceState>('workspace')
+    if (state.entry !== 'TENANT_ADMIN' || state.tenant_id !== data.tenant_id || sessionNotice.value) throw new Error()
+    data.context_version = state.context_version
+    data.available_actions = state.available_actions
+  }
   user.value = data.authenticated ? data : undefined
 }
 
@@ -175,31 +183,63 @@ export interface AdminMembership {
   joined_at: number
 }
 
-export interface SubscribedProduct extends Omit<Product, 'status'> {
-  starts_at: number
-  expires_at: number | null
-  admin_count: number
+
+export interface WorkspaceOption {
+  tenant_id:string; tenant_name:string; entry:'TENANT_ADMIN'|'DELEGATE'; role_id?:string; role_name?:string
+}
+export interface WorkspaceState extends WorkspaceOption { context_version:string; available_actions:string[] }
+
+// 重试仅限本页、原会话和原工作区。首次选择前尚无 user，此时由会话对应的 CSRF 令牌区分身份。
+export function writeIdentity(context:string) {
+  const actor=user.value, token=csrf
+  return {
+    context, key:crypto.randomUUID(), expires:Date.now()+24*60*60*1000,
+    current:()=>user.value===actor && csrf===token && !sessionNotice.value
+  }
+}
+export function retryNotice(e:unknown,retrying:boolean) {
+  // 限流只说明本次重试未执行，无法判定原操作是否成功。
+  if (e instanceof Failure && e.status<500 && !(retrying && e.status===429)) return
+  const id=e instanceof OrgFailure && e.requestId ? ' 请求编号 '+e.requestId : ''
+  return '操作结果未确认，请先核对最新状态及审计记录。'+id+(orgWaiting.value ? ' '+explain(e) : '')
 }
 
-export interface ProductAdmin {
-  membership_id: string
-  account_id: string
-  display_name: string
-  account_status: Status
-  membership_status: Status
-  admin_version: number
+export async function workspaceRequest<T>(path:string, body?:object, selection?:ReturnType<typeof writeIdentity>) {
+  const headers = new Headers({Accept:'application/json'})
+  if (body) {
+    headers.set('Content-Type','application/json')
+    if (csrf) headers.set('X-CSRF-Token',csrf)
+    if (selection) {
+      headers.set('X-Context-Version',selection.context)
+      headers.set('Idempotency-Key',selection.key)
+    }
+  }
+  const auth = path.startsWith('auth/')
+  const response = await fetch((auth?'/api/':'/api/v2/')+path,{
+    method:body ? (auth?'POST':'PUT') : 'GET', headers, body:JSON.stringify(body),cache:'no-store',
+    credentials:'same-origin', mode:'same-origin',redirect:'error',referrerPolicy:'no-referrer'
+  })
+  const data = await response.json().catch(()=>null)
+  if (sessionNotice.value) throw new Failure(401,'SESSION_CHANGED',sessionNotice.value)
+  if (!response.ok) {
+    const wait = Number(response.headers.get('Retry-After') ?? data?.retry_after)
+    if (selection && [429,503].includes(response.status) && Number.isInteger(wait) && wait>0) {
+      throw defer(response.status,data?.code,wait,data?.request_id)
+    }
+    throw new OrgFailure(response.status,data?.code,data?.message || '工作区暂不可用，请稍后重试。',data?.request_id)
+  }
+  csrf = response.headers.get('X-CSRF-Token') || csrf
+  return data as T
 }
 
-export interface AdminRoster {
-  product_id: string
-  roster_version: number
-  items: ProductAdmin[]
+export function can(action:string) {
+  return user.value?.role==='TENANT_ADMIN' || !!user.value?.available_actions?.includes(action)
 }
+export const liveWorkspace = computed(()=>!!user.value?.available_actions)
 
-// M1 只在 org.cjs 的内存构建和保留测试域中装配。M2 再接工作区会话。
 export const orgAvailable = computed(() =>
-  import.meta.env.MODE === 'org-fixture' && location.origin === 'https://org.iam.test'
-  && user.value?.entry === 'tenant' && user.value.role === 'TENANT_ADMIN'
+  (liveWorkspace.value || (import.meta.env.MODE === 'org-fixture' && location.origin === 'https://org.iam.test'))
+  && user.value?.entry === 'tenant' && ['TENANT_ADMIN','DELEGATE'].includes(user.value.role)
   && /^[1-9]\d{0,18}$/.test(user.value.context_version ?? ''))
 
 export class OrgFailure extends Failure {
@@ -247,7 +287,7 @@ export async function orgRequest<T>(path:string, signal:AbortSignal, method='GET
   if (!response.ok) {
     if (response.status === 401 || data?.code === 'ROLE_CONTEXT_CHANGED') {
       invalidate('invalidate')
-      sessionNotice.value = '登录或工作区已变化，请重新加载。'
+      sessionNotice.value = data?.code==='REAUTH_REQUIRED' ? '您的门店或角色权限已变更，请重新登录。' : '登录或工作区已变化，请重新加载。'
     }
     const wait = Number(response.headers.get('Retry-After') ?? data?.retry_after)
     if ((response.status === 429 || response.status === 503) && Number.isInteger(wait) && wait > 0) {

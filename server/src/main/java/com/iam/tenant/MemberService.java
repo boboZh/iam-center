@@ -45,13 +45,13 @@ public class MemberService {
     private final RefreshTokenStore sessions;
     private final MembershipAudit audit;
     private final TenantAdminAccess access;
-    private final ProductAdminService admins;
+    private final Optional<ProductAdminService> legacyAdmins;
 
     public MemberService(JdbcTemplate jdbc, TransactionTemplate transaction,
                          AuthStateService states, Clock clock, RefreshTokenStore sessions, MembershipAudit audit,
-                         TenantAdminAccess access, ProductAdminService admins) {
+                         TenantAdminAccess access, Optional<ProductAdminService> legacyAdmins) {
         this.access = access;
-        this.admins = admins;
+        this.legacyAdmins = legacyAdmins;
         this.sessions = sessions;
         this.audit = audit;
         this.jdbc = jdbc;
@@ -113,8 +113,13 @@ public class MemberService {
         UUID tenant = target.tenant();
         var revoked = new ArrayList<UUID>();
         var key = AuthStateKey.membership(account, tenant, target.membership());
-        var result = states.change(List.of(key), () -> {
+        var keys = new ArrayList<AuthStateKey>();
+        keys.add(key);
+        if (remove) keys.addAll(authorizationKeys(target));
+        var result = states.change(keys, () -> {
             var current = lockForWrite(actor, target, true, remove);
+            if (remove && !keys.subList(1, keys.size()).equals(authorizationKeys(target)))
+                throw new BusinessException(ErrorCode.RESOURCE_CONFLICT);
             boolean changesAccess = !status.equals(current.status());
             if ((remove && current.dedicated()) || (changesAccess && target.expected() == MAX_VERSION)) {
                 throw new BusinessException(ErrorCode.RESOURCE_CONFLICT);
@@ -134,7 +139,22 @@ public class MemberService {
                     target.membership(), account, tenant, target.expected());
             if (after == target.expected()) return;
             if (remove) {
-                admins.revokeAll(actor, target.membership(), account);
+                long floor = com.iam.infrastructure.AuthorizationBaseline.interactive(jdbc);
+                jdbc.update("""
+                        INSERT INTO iam_authz_state(tenant_id,membership_id,product_id)
+                        SELECT DISTINCT tenant_id,membership_id,product_id FROM iam_member_grant
+                        WHERE tenant_id=? AND membership_id=? AND revoked_at IS NULL ON CONFLICT DO NOTHING
+                        """, tenant, target.membership());
+                int withdrawn = jdbc.update("""
+                        UPDATE iam_member_grant SET revoked_at=clock_timestamp(),revision=revision+1
+                        WHERE tenant_id=? AND membership_id=? AND revoked_at IS NULL
+                        """, tenant, target.membership());
+                jdbc.update("""
+                        UPDATE iam_authz_state SET authz_version=authz_version+1,reauth_floor=?
+                        WHERE tenant_id=? AND membership_id=?
+                        """, floor, tenant, target.membership());
+                if (withdrawn>0) jdbc.update("UPDATE iam_org_state SET policy_revision=policy_revision+1 WHERE tenant_id=?", tenant);
+                legacyAdmins.ifPresent(admins -> admins.revokeAll(actor, target.membership(), account));
                 closePendingInvitation(tenant, account);
             }
             if (remove || patch.status() == Status.DISABLED) {
@@ -161,12 +181,24 @@ public class MemberService {
                 """, now, now, now, now, accountId, tenantId);
     }
 
+    private List<AuthStateKey> authorizationKeys(Target target) {
+        return jdbc.query("""
+                SELECT product_id FROM iam_authz_state WHERE tenant_id=? AND membership_id=?
+                UNION SELECT product_id FROM iam_member_grant WHERE tenant_id=? AND membership_id=?
+                      AND revoked_at IS NULL ORDER BY product_id
+                """, (rs,i) -> AuthStateKey.authorization(target.tenant(),target.membership(),rs.getObject(1,UUID.class)),
+                target.tenant(),target.membership(),target.tenant(),target.membership());
+    }
+
     private Locked lockForWrite(Actor actor, Target target, boolean guardedChange, boolean remove) {
         lockAndAuthorize(actor, target.tenant(), target.account(), guardedChange);
         return AuthorizationReadFailure.read(() -> {
-            if (remove) admins.lockSubscriptions(target.tenant(), target.membership());
+            if (remove) {
+                legacyAdmins.ifPresent(admins -> admins.lockSubscriptions(target.tenant(), target.membership()));
+                jdbc.query("SELECT tenant_id FROM iam_org_state WHERE tenant_id=? FOR UPDATE", row -> {}, target.tenant());
+            }
             var current = lockMemberAndVerifySession(actor, target);
-            if (remove) admins.lockForRemoval(target.tenant(), target.membership());
+            if (remove) legacyAdmins.ifPresent(admins -> admins.lockForRemoval(target.tenant(), target.membership()));
             return current;
         });
     }

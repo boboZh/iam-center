@@ -15,6 +15,7 @@ import com.iam.common.ErrorCode;
 import com.iam.identity.AccountAccessService;
 import com.iam.infrastructure.AuthStateKey;
 import com.iam.infrastructure.AuthStateTransactions;
+import com.iam.rbac.catalog.BuiltinRoles;
 import com.iam.token.AuthStateService;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
@@ -151,7 +152,9 @@ public class SubscriptionService {
                     """, Long.class, input.status().name(), input.startsAt(), input.expiresAt(),
                     tenant, product, input.expectedVersion());
         }
-        return versions.stream().findFirst().orElseThrow(() -> new BusinessException(ErrorCode.RESOURCE_CONFLICT));
+        long version = versions.stream().findFirst().orElseThrow(() -> new BusinessException(ErrorCode.RESOURCE_CONFLICT));
+        if (input.status() == Status.ACTIVE) BuiltinRoles.install(jdbc, product, tenant);
+        return version;
     }
 
     private String lockProduct(UUID id) {

@@ -12,16 +12,24 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.support.SqlArrayValue;
 import org.springframework.util.Assert;
 
-/** 仅四类受 guard 保护的状态。会话撤销不写 BLOCKED。 */
+/** 受 guard 保护的状态。会话撤销不写 BLOCKED。 */
 public record AuthStateKey(String value) {
     private static final String ID = "[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}";
 
     public AuthStateKey {
         Assert.isTrue(value != null && (value.matches("iam:account:ver:" + ID)
                 || value.matches("iam:tenant:" + ID)
+                || value.matches("iam:org:authz:" + ID)
+                || value.matches("iam:authz:" + ID + ":" + ID + ":" + ID)
                 || value.matches("iam:membership:" + ID + ":" + ID + ":" + ID)
                 || value.matches("iam:entitlement:" + ID + ":[A-Z][A-Z0-9_]{0,31}")
                     && !value.endsWith(":IAM_ADMIN")), "Invalid guarded state key");
+    }
+
+    public static AuthStateKey org(UUID tenant) { return new AuthStateKey("iam:org:authz:" + tenant); }
+
+    public static AuthStateKey authorization(UUID tenant, UUID member, UUID product) {
+        return new AuthStateKey("iam:authz:" + tenant + ":" + member + ":" + product);
     }
 
     public static AuthStateKey membership(UUID account, UUID tenant, UUID membership) {
@@ -64,6 +72,15 @@ public record AuthStateKey(String value) {
                     SELECT k.name, json_build_object('status', status, 'version', account_token_version)::text
                     FROM unnest(?::text[]) AS k(name)
                     JOIN iam_account ON account_id = split_part(k.name, ':', 4)::uuid
+                    """;
+            case "org" -> """
+                    SELECT k.name,org_authz_version::text FROM unnest(?::text[]) AS k(name)
+                    JOIN iam_org_state ON tenant_id=split_part(k.name,':',4)::uuid
+                    """;
+            case "authz" -> """
+                    SELECT k.name,authz_version::text FROM unnest(?::text[]) AS k(name)
+                    JOIN iam_authz_state ON tenant_id=split_part(k.name,':',3)::uuid
+                        AND membership_id=split_part(k.name,':',4)::uuid AND product_id=split_part(k.name,':',5)::uuid
                     """;
             case "tenant" -> """
                     SELECT k.name, json_build_object('status', status, 'version', tenant_version)::text

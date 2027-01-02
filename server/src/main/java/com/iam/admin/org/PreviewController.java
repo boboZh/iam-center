@@ -8,9 +8,10 @@ import com.iam.org.command.NodeChange;
 import com.iam.org.command.NodeCommandService;
 import com.iam.org.command.NodeImpact;
 import com.iam.org.query.NodeQueryService.Result;
+import com.iam.rbac.management.Changes;
+import com.iam.rbac.management.PolicyCommands;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
-import org.springframework.boot.autoconfigure.condition.ConditionalOnBean;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.accept.ContentNegotiationManager;
@@ -22,15 +23,17 @@ import org.springframework.web.bind.annotation.RestController;
 import static com.iam.org.command.NodeChange.invalid;
 
 @RestController
-@ConditionalOnBean(MemberAccessController.Access.class)
 public class PreviewController {
     private final MemberAccessController.Access access;
     private final AffiliationService affiliations;
     private final NodeCommandService nodes;
+    private final PolicyCommands policies;
     private final ContentNegotiationManager negotiation;
 
     public PreviewController(MemberAccessController.Access access, AffiliationService affiliations,
-                             NodeCommandService nodes, ContentNegotiationManager negotiation) {
+                             NodeCommandService nodes, PolicyCommands policies,
+                             ContentNegotiationManager negotiation) {
+        this.policies = policies;
         this.access = access;
         this.affiliations = affiliations;
         this.nodes = nodes;
@@ -49,7 +52,7 @@ public class PreviewController {
         var impact = switch (input.get("kind").textValue()) {
             case "NODE" -> nodes.preview(session.workspace(), id, NodeChange.edit(change));
             case "AFFILIATIONS" -> affiliations.preview(session, id, Affiliations.parse(change));
-            default -> throw invalid();
+            default -> policies.preview(session, id, Changes.preview(input.get("kind").textValue(), change));
         };
         return MemberAccessController.success(new Result<>(impact, impact.policyRevision()));
     }

@@ -112,6 +112,7 @@ async function submit() {
     <h1>无法继续登录</h1>
     <p role="alert">{{ error }}</p>
     <button @click="initialize">重新检查</button>
+    <p><a href="/workspace">进入受委派工作区</a></p>
   </template>
   <p v-else role="status">正在确认登录请求…</p>
 </template>

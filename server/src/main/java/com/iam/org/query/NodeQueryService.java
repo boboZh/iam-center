@@ -78,7 +78,7 @@ public class NodeQueryService {
         var binding = new NodeCursor.Binding(scope, filter, versions);
         UUID after = cursor == null ? null : cursors.read(cursor, binding);
         if (filter.parentId() != null) requireNode(scope, filter.parentId());
-        List<UUID> ids = pageIds(scope, filter, after);
+        List<UUID> ids = pageIds(scope.tenantId(), scope.roots(), filter, after, "HISTORY");
         String next = null;
         if (ids.size() > filter.limit()) {
             ids = ids.subList(0, filter.limit());
@@ -108,23 +108,23 @@ public class NodeQueryService {
     }
 
     private Result<Page> page(Scope scope, Versions versions, List<UUID> ids, String next) {
-        Map<UUID, Node> found = details(scope, ids);
+        Map<UUID, Node> found = details(scope.tenantId(), scope.roots(), ids);
         List<Node> items = ids.stream().map(found::get).filter(Objects::nonNull).toList();
         return new Result<>(new Page(items, next, versions.authz(), versions.directory()), versions.policy());
     }
 
     private Node requireNode(Scope scope, UUID id) {
-        Node node = details(scope, List.of(id)).get(id);
+        Node node = details(scope.tenantId(), scope.roots(), List.of(id)).get(id);
         if (node == null) throw new BusinessException(ErrorCode.NOT_FOUND);
         return node;
     }
 
     // 展开只走已核验父节点的直接子级。条件搜索先对授权子树取并集，再过滤、排序、截页。
-    private List<UUID> pageIds(Scope scope, Filter filter, UUID after) {
-        if (scope.roots().isEmpty()) return List.of();
+    public List<UUID> pageIds(UUID tenant, Set<UUID> roots, Filter filter, UUID after, String purpose) {
+        if (roots.isEmpty()) return List.of();
         var args = new HashMap<String, Object>();
-        args.put("tenant", scope.tenantId());
-        args.put("roots", scope.roots());
+        args.put("tenant", tenant);
+        args.put("roots", roots);
         args.put("size", filter.limit() + 1);
         String prefix = "";
         String condition;
@@ -144,7 +144,7 @@ public class NodeQueryService {
         } else {
             // 重叠授权只显示最上层的根，无须展开整棵树。
             prefix = CHAIN;
-            args.put("ids", scope.roots());
+            args.put("ids", roots);
             condition = """
                     n.id IN (:roots) AND NOT EXISTS (
                         SELECT FROM chain WHERE target = n.id AND depth > 0 AND id IN (:roots))
@@ -164,6 +164,19 @@ public class NodeQueryService {
                      AND (strpos(lower(n.name), lower(:query)) > 0 OR EXISTS (
                          SELECT FROM iam_store s WHERE s.tenant_id = n.tenant_id AND s.store_id = n.id
                          AND strpos(lower(s.store_code), lower(:query)) > 0))
+                    """;
+        }
+        // 在 LIMIT 之前计算祖先停用、归档影响。管理目录沿用全状态查询。
+        if (!"HISTORY".equals(purpose)) {
+            args.put("newOnly", "NEW".equals(purpose));
+            condition += """
+                     AND NOT EXISTS (
+                       WITH RECURSIVE lineage(parent_id,status) AS (
+                         SELECT n.parent_id,n.status
+                         UNION ALL
+                         SELECT a.parent_id,a.status FROM lineage l
+                         JOIN iam_org_node a ON a.tenant_id=:tenant AND a.id=l.parent_id
+                       ) SELECT FROM lineage WHERE status='ARCHIVED' OR (:newOnly AND status='DISABLED'))
                     """;
         }
         if (after != null) {
@@ -187,15 +200,15 @@ public class NodeQueryService {
             )
             """;
 
-    private Map<UUID, Node> details(Scope scope, List<UUID> ids) {
-        if (ids.isEmpty() || scope.roots().isEmpty()) return Map.of();
+    public Map<UUID, Node> details(UUID tenant, Set<UUID> roots, List<UUID> ids) {
+        if (ids.isEmpty() || roots.isEmpty()) return Map.of();
         return jdbc.query(CHAIN + """
                 SELECT c.*, n.revision, n.directory_version, s.store_code, s.address,
                        s.lifecycle_stage, s.planned_opening_date, s.actual_opening_date
                 FROM chain c JOIN iam_org_node n ON n.tenant_id = :tenant AND n.id = c.target
                 LEFT JOIN iam_store s ON s.tenant_id = n.tenant_id AND s.store_id = n.id
                 ORDER BY c.target, c.depth DESC
-                """, Map.of("tenant", scope.tenantId(), "ids", ids), rs -> { return readNodes(rs, scope.roots()); });
+                """, Map.of("tenant", tenant, "ids", ids), rs -> { return readNodes(rs, roots); });
     }
 
     // 每个目标从总部读到自身。不可见祖先仅影响有效状态，不进入回显路径。

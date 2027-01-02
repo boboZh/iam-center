@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { ref } from 'vue'
+import { can } from '../api'
 import NodeBrowser from './NodeBrowser.vue'
 import NodeDetails from './NodeDetails.vue'
 import type { OrgNode } from './model'
@@ -38,7 +39,8 @@ function refresh(id='', notice='') {
       <NodeDetails v-if="selected" :key="generation+':'+selected+':'+archived" :id="selected" @saved="refresh($event,'已保存')"
         @page="reconcile" @close="refresh('',$event)" />
       <section v-else class="panel empty"><h2>选择组织节点</h2>
-        <p>还没有门店？选择总部，点击「新建门店」。</p>
+        <p v-if="can('org.create')">还没有门店？选择总部，点击「新建门店」。</p>
+        <p v-else>选择左侧或上方的节点，查看组织信息。</p>
       </section>
     </div>
   </div>

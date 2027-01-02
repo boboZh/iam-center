@@ -55,13 +55,28 @@ final class WebLoginService {
 
     Result loginByPassword(PortalFlowStore.Snapshot snapshot, String identifier, String password, String ip, AuditIdentity identity) {
         var client = pending.loginClient(snapshot);
-        Account account = verifyPassword(client, identifier, password, ip, identity);
+        Account account = verifyPassword(client.entry() == TenantAuthorizationFlow.Entry.BUSINESS, identifier, password, ip, identity);
         return authorize(snapshot, client, account, PortalFlowStore.Source.PASSWORD);
     }
 
     Result loginBySms(PortalFlowStore.Snapshot snapshot, String phone, String code, String ip, AuditIdentity identity) {
         var client = pending.businessLoginClient(snapshot);
         var context = new SmsContext(SmsPurpose.LOGIN, phone, SessionDigest.hash(snapshot.cookie()), null);
+        return authorize(snapshot, client, verifySms(context, code, ip, identity), PortalFlowStore.Source.SMS_CODE);
+    }
+
+    PortalSession.Created workspace(String phone, String credential, boolean smsLogin, String hash, String ip,
+                                    AuditIdentity identity, java.time.Instant deadline) {
+        Account account = smsLogin
+                ? verifySms(new SmsContext(SmsPurpose.LOGIN, phone, hash, null), credential, ip, identity)
+                : verifyPassword(true, phone, credential, ip, identity);
+        if (!jdbc.queryForObject("SELECT account_type='PERSONAL' FROM iam_account WHERE account_id=?",
+                Boolean.class, account.id())) throw new BusinessException(ErrorCode.ACCESS_DENIED);
+        return portal.create(account.id(), account.version(), deadline,
+                smsLogin ? PortalFlowStore.Source.SMS_CODE : PortalFlowStore.Source.PASSWORD);
+    }
+
+    private Account verifySms(SmsContext context, String code, String ip, AuditIdentity identity) {
         // 先按标准化手机号和来源限流，验码成功前不查账号。
         var keys = failures.keys("sms:" + context.phone(), ip);
         failures.check(keys);
@@ -77,12 +92,11 @@ final class WebLoginService {
         if (!active(account)) throw new BusinessException(ErrorCode.INVALID_CREDENTIALS);
         identity.actor = account.id();
         failures.check(keys);
-        return authorize(snapshot, client, account, PortalFlowStore.Source.SMS_CODE);
+        return account;
     }
 
-    private Account verifyPassword(TenantAuthorizationFlow.Client client, String identifier, String password,
+    private Account verifyPassword(boolean phone, String identifier, String password,
                                    String ip, AuditIdentity identity) {
-        boolean phone = client.entry() == TenantAuthorizationFlow.Entry.BUSINESS;
         String normalized;
         try {
             normalized = phone ? InputNormalizer.phone(identifier) : InputNormalizer.username(identifier);

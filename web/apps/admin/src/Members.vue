@@ -87,7 +87,7 @@ async function save() {
       </template>
       <template v-else-if="mode === '移除成员'">
         <small>所属企业 · {{ user?.tenant_name }}</small>
-        <p>移除后不可恢复，将立即下线其在本企业的所有会话并撤销产品管理员身份，建议业务交接完成后操作；如需暂停访问可先使用「禁用」</p>
+        <p>移除后不可恢复，将立即下线其在本企业的所有会话并撤销本次任职的角色授权，建议业务交接完成后操作；如需暂停访问可先使用「禁用」</p>
       </template>
       <p v-else>确认在「{{ user?.tenant_name }}」执行“{{ mode }}”？变更仅影响本租户。</p>
     </Editor>

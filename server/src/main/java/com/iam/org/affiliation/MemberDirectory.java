@@ -29,9 +29,9 @@ import org.springframework.transaction.annotation.Transactional;
 public class MemberDirectory {
     public record Session(Workspace workspace, UUID sessionId, UUID roleId, long authzVersion) {}
     public record Filter(String query, UUID nodeId, UUID roleId, String status, int limit) {}
-    record View(Scope scope, boolean admin, long policy, long directory, long structure) {}
+    public record View(Scope scope, boolean admin, long policy, long directory, long structure) {}
     record Binding(View view, Filter filter) {}
-    record Target(String name, String status, Affiliations affiliations) {}
+    public record Target(String name, String status, Affiliations affiliations) {}
 
     @JsonNaming(PropertyNamingStrategies.SnakeCaseStrategy.class)
     public record Member(UUID membershipId, String displayName, String status, String phoneMasked) {}
@@ -40,16 +40,19 @@ public class MemberDirectory {
     public record Page(List<Member> items, String nextCursor) {}
     @JsonNaming(PropertyNamingStrategies.SnakeCaseStrategy.class)
     public record Detail(UUID membershipId, String displayName, String status, Affiliations affiliations,
-                         List<?> grants, long policyRevision) {}
+                         List<GrantScope.Grant> grants, long policyRevision) {}
 
     private final JdbcTemplate jdbc;
     private final NamedParameterJdbcTemplate named;
-    private final MemberCursor cursors;
+    private final MemberCursor<Binding> cursors;
 
-    public MemberDirectory(JdbcTemplate jdbc, Clock clock) {
+    private final GrantScope grants;
+
+    public MemberDirectory(JdbcTemplate jdbc, Clock clock, GrantScope grants) {
+        this.grants = grants;
         this.jdbc = jdbc;
         this.named = new NamedParameterJdbcTemplate(jdbc);
-        this.cursors = new MemberCursor(clock);
+        this.cursors = new MemberCursor<>(clock, "iam:member.read:v2");
     }
 
     // 从同一租户总部逐层带下可见性和有效状态。受托人即使选总部也不自动取得全企身份。
@@ -86,10 +89,6 @@ public class MemberDirectory {
             params.addValue("status", filter.status());
         }
         if (filter.roleId() != null) {
-            // V19 尚无授权。空匹配不能退化为返回全部成员，也不读取旧产品名单。
-            if (!jdbc.queryForObject("SELECT to_regclass('iam_member_grant') IS NOT NULL", Boolean.class)) {
-                return new Result<>(new Page(List.of(), null), view.policy());
-            }
             sql += """
                      AND EXISTS (SELECT FROM iam_member_grant g WHERE g.tenant_id=:tenant
                          AND g.membership_id=m.id AND g.role_id=:role AND g.revoked_at IS NULL)
@@ -135,13 +134,16 @@ public class MemberDirectory {
     public Result<Detail> detail(Session session, UUID id) {
         View view = authorize(session, "member.read", null);
         Target target = target(view, id, false);
-        // M2-02-G 在接通工作区之前补充按授权裁剪的 grants 投影。
         return new Result<>(new Detail(id, target.name(), target.status(), target.affiliations(),
-                List.of(), view.policy()), view.policy());
+                grants.visible(view, id), view.policy()), view.policy());
     }
 
     // 写入时仅预读账号标识用于排序，锁定状态和任职后再判断目标及实际授权。
-    View authorize(Session session, String action, UUID writeTarget) {
+    public View authorize(Session session, String action, UUID writeTarget) {
+        return authorize(session, action, writeTarget, Set.of());
+    }
+
+    public View authorize(Session session, String action, UUID writeTarget, Set<UUID> products) {
         var workspace = session.workspace();
         var actor = workspace.actor();
         UUID tenant = actor.tenantId();
@@ -153,6 +155,14 @@ public class MemberDirectory {
                     ORDER BY account_id FOR SHARE
                     """, row -> {}, actor.accountId(), tenant, writeTarget);
             jdbc.query("SELECT tenant_id FROM iam_tenant WHERE tenant_id=? FOR SHARE", row -> {}, tenant);
+            if (!products.isEmpty()) {
+                jdbc.query("SELECT id FROM iam_product WHERE id=ANY(?) ORDER BY id FOR SHARE",
+                        row -> {}, new SqlArrayValue("uuid", products.toArray()));
+                jdbc.query("""
+                        SELECT product_id FROM iam_tenant_subscription WHERE tenant_id=? AND product_id=ANY(?)
+                        ORDER BY product_id FOR SHARE
+                        """, row -> {}, tenant, new SqlArrayValue("uuid", products.toArray()));
+            }
         }
         var versions = jdbc.query("""
                 SELECT org_authz_version, org_directory_version, policy_revision
@@ -187,7 +197,7 @@ public class MemberDirectory {
         return new View(scope, admin, versions[2], versions[1], versions[0]);
     }
 
-    Target target(View view, UUID id, boolean assign) {
+    public Target target(View view, UUID id, boolean assign) {
         if (assign && id.equals(view.scope().membershipId())) throw denied();
         var params = parameters(view).addValue("id", id);
         return named.query(TREE + "SELECT " + MemberDisplayName.SQL + " AS label,m.status,a.status AS account_status,r.relation,"

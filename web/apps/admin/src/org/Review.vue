@@ -15,6 +15,7 @@ defineEmits<{ clear:[]; back:[]; confirm:[] }>()
     <p>影响 {{ impact.affected_members }} 人 · {{ impact.affected_stores }} 家门店</p>
     <p>{{ impact.requires_relogin ? '受影响的成员需重新登录' : '无需重新登录' }}</p>
     <small v-if="impact.affected_samples.length">人员抽样 · {{ impact.affected_samples.map(s => s.display_name).join('、') }}</small>
+      <small v-for="s in impact.affected_samples.filter(item=>item.role_ids?.length)" :key="s.membership_id">{{s.display_name}} · 涉及 {{s.role_ids.length}} 个角色</small>
     <footer>
       <button @click="$emit('back')">返回修改</button>
       <button class="primary" :disabled="orgWaiting" @click="$emit('confirm')">确认提交</button>

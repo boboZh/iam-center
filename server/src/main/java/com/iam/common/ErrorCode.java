@@ -12,6 +12,7 @@ public enum ErrorCode {
     INVALID_CREDENTIALS(401, "登录凭证无效"),
     INVALID_TOKEN(401, "令牌无效"),
     TOKEN_EXPIRED(401, "令牌已过期"),
+    REAUTH_REQUIRED(401, "您的门店或角色权限已变更，请重新登录"),
     SESSION_REVOKED(401, "会话已失效，请重新登录"),
     ACCOUNT_DISABLED(401, "账号已停用"),
     ACCOUNT_VERSION_MISMATCH(401, "账号信息已变更，请重新登录"),

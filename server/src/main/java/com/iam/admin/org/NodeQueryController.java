@@ -21,7 +21,6 @@ import com.iam.org.query.NodeQueryService.Page;
 import com.iam.org.query.NodeQueryService.Result;
 import com.iam.org.query.NodeQueryService.Scope;
 import jakarta.servlet.http.HttpServletRequest;
-import org.springframework.boot.autoconfigure.condition.ConditionalOnBean;
 import org.springframework.http.CacheControl;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
@@ -33,7 +32,6 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
 @RestController
-@ConditionalOnBean(OrgReadAccess.class)
 @RequestMapping("/api/v2/tenants/{tenant_id}/nodes")
 public class NodeQueryController {
     private static final JsonFactory JSON = new JsonFactory();

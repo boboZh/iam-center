@@ -48,7 +48,7 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
 
 @AutoConfigureMockMvc(printOnlyOnFailure = false, print = org.springframework.boot.test.autoconfigure.web.servlet.MockMvcPrint.NONE)
-@TestPropertySource(properties = "iam.issuer=https://iam.test")
+@TestPropertySource(properties = {"iam.issuer=https://iam.test", "iam.legacy.product-admin-enabled=true"})
 class AdminApiIT extends ContainerIntegrationTest {
     @Autowired MockMvc mvc;
     @Autowired StringRedisTemplate redis;

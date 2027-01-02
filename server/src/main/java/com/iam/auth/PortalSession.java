@@ -82,8 +82,8 @@ final class PortalSession {
                 }
                 jdbc.update("""
                         INSERT INTO iam_sso_session(session_hash,account_id,account_token_version,
-                            created_at,last_seen_at,idle_expires_at,absolute_expires_at,authentication_method)
-                        VALUES (?,?,?,?,?,?,?,?)
+                            created_at,last_seen_at,idle_expires_at,absolute_expires_at,authentication_method,authn_seq)
+                        VALUES (?,?,?,?,?,?,?,?,nextval('iam_authn_order'))
                         """, hash, account, version, Timestamp.from(now), Timestamp.from(now),
                         Timestamp.from(now.plus(IDLE_TTL)), Timestamp.from(now.plus(ABSOLUTE_TTL)), source.name());
                 return new Created(cookie, new Identity(account, version, hash));
@@ -91,6 +91,17 @@ final class PortalSession {
         } catch (DataAccessException | TransactionException unavailable) {
             throw new BusinessException(ErrorCode.AUTH_STATE_UNAVAILABLE);
         }
+    }
+
+    long sequence(Identity identity) {
+        return jdbc.queryForObject("SELECT authn_seq FROM iam_sso_session WHERE session_hash=? AND account_id=?",
+                Long.class, identity.hash(), identity.account());
+    }
+
+    void retire(Identity identity) {
+        jdbc.update("""
+                UPDATE iam_sso_session SET revoked_at=? WHERE session_hash=? AND account_id=? AND revoked_at IS NULL
+                """, Timestamp.from(clock.instant()), identity.hash(), identity.account());
     }
 
     record Created(String cookie, Identity identity) {
@@ -193,6 +204,13 @@ final class PortalSession {
             throw new BusinessException(ErrorCode.SESSION_REVOKED);
         }
         return sessions.getFirst();
+    }
+
+    void requireOrigin(HttpServletRequest request) {
+        var origins = Collections.list(request.getHeaders(HttpHeaders.ORIGIN));
+        if (origin == null || origins.size() != 1 || !origin.equals(origins.getFirst())
+                || request.getHeader("Authorization") != null || request.getQueryString() != null)
+            throw new BusinessException(ErrorCode.ACCESS_DENIED);
     }
 
     void requireCsrf(HttpServletRequest request, String value) {

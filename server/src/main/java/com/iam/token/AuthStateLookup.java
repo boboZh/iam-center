@@ -94,6 +94,14 @@ public final class AuthStateLookup {
                 marker = null;
             }
             var states = snapshot.execute(tx -> load(context, keys));
+            return publishLookup(context, keys, states, marker);
+        } catch (DataAccessException | TransactionException unavailable) {
+            throw new BusinessException(ErrorCode.AUTH_STATE_UNAVAILABLE);
+        }
+    }
+
+    private Map<String,String> publishLookup(Context context, Map<String,String> keys, Snapshot states, String marker) {
+        try {
             var result = new LinkedHashMap<String, String>();
             var pending = new ArrayList<String>();
             for (var entry : keys.entrySet()) {
@@ -121,6 +129,100 @@ public final class AuthStateLookup {
         } catch (DataAccessException | TransactionException unavailable) {
             throw new BusinessException(ErrorCode.AUTH_STATE_UNAVAILABLE);
         }
+    }
+
+    @com.fasterxml.jackson.databind.annotation.JsonNaming(com.fasterxml.jackson.databind.PropertyNamingStrategies.SnakeCaseStrategy.class)
+    public record Authority(long accountTokenVersion, long tenantVersion, long membershipVersion,
+                            long entitlementVersion, long subscriptionStartsAt, Long subscriptionExpiresAt,
+                            long sessionExpiresAt, long orgAuthzVersion, long orgDirectoryVersion,
+                            long authzVersion, long sessionAuthzVersion) {}
+
+    private record Verified(Snapshot states, Authority result) {}
+
+    /** 证书给出产品，业务请求不提供版本。七个状态、保护和会话归属只取一次可重复读快照。 */
+    public Authority authoritative(UUID tenant, UUID product, String audience, UUID account, UUID member,
+                                   String client, UUID sid) {
+        AuthStateTransactions.requireOutsideTransaction();
+        var owner = new Context(account, tenant, member, audience, sid);
+        var keys = owner.keys();
+        keys.put("structure", AuthStateKey.org(tenant).value());
+        keys.put("authorization", AuthStateKey.authorization(tenant, member, product).value());
+        try {
+            String marker;
+            try {
+                marker = cache.beginLookup(List.copyOf(keys.values()));
+            } catch (DataAccessException unavailable) {
+                marker = null;
+            }
+            Verified verified = snapshot.execute(tx -> {
+                var states = load(owner, keys);
+                if (!states.guards().isEmpty()) throw new BusinessException(ErrorCode.AUTH_STATE_UNAVAILABLE);
+                var result = session(tenant,product,account,member,client,sid);
+                return new Verified(states, result);
+            });
+            publishLookup(owner, keys, verified.states(), marker);
+            checkTime(verified.result());
+            return verified.result();
+        } catch (BusinessException rejected) {
+            if (rejected.code()==ErrorCode.AUTH_CONTEXT_NOT_FOUND) throw new BusinessException(ErrorCode.SESSION_REVOKED);
+            throw rejected;
+        } catch (DataAccessException | TransactionException unavailable) {
+            throw new BusinessException(ErrorCode.AUTH_STATE_UNAVAILABLE);
+        }
+    }
+
+    /** 运行期接口在已有可重复读事务中复核主体，不产生回填或切换快照。 */
+    public Authority verifySession(UUID tenant, UUID product, String audience, UUID account, UUID member,
+                                   String client, UUID sid) {
+        var keys = new ArrayList<>(new Context(account,tenant,member,audience,sid).keys().values());
+        keys.add(AuthStateKey.org(tenant).value());
+        keys.add(AuthStateKey.authorization(tenant,member,product).value());
+        if (jdbc.queryForObject("SELECT EXISTS(SELECT FROM iam_auth_state_guard WHERE state_key=ANY(?))",
+                Boolean.class,new SqlArrayValue("text",keys.toArray())))
+            throw new BusinessException(ErrorCode.AUTH_STATE_UNAVAILABLE);
+        return session(tenant,product,account,member,client,sid);
+    }
+
+    private Authority session(UUID tenant, UUID product, UUID account, UUID member, String client, UUID sid) {
+        var result = jdbc.query("""
+                SELECT a.account_token_version,t.tenant_version,m.membership_version,e.entitlement_version,
+                  e.starts_at,e.expires_at,least(s.idle_expires_at,s.absolute_expires_at) AS deadline,
+                  o.org_authz_version,o.org_directory_version,z.authz_version,s.authz_version,
+                  s.authn_seq>z.reauth_floor AND s.authz_version=z.authz_version AS fresh,
+                  s.status='ACTIVE' AND a.status='ACTIVE' AND t.status='ACTIVE' AND m.status='ACTIVE'
+                    AND a.account_type='PERSONAL' AND s.account_token_version=a.account_token_version
+                    AND s.tenant_version=t.tenant_version AND s.membership_version=m.membership_version
+                    AND s.entitlement_version=e.entitlement_version AS valid,
+                  p.status='ACTIVE' AND e.status='ACTIVE' AS subscribed
+                FROM iam_refresh_session s JOIN iam_account a USING(account_id)
+                JOIN iam_tenant t USING(tenant_id) JOIN iam_org_state o USING(tenant_id)
+                JOIN iam_account_tenant m ON m.id=s.membership_id AND m.tenant_id=s.tenant_id AND m.account_id=s.account_id
+                JOIN oauth2_registered_client c ON c.client_id=s.client_id
+                JOIN iam_client_metadata cm ON cm.registered_client_id=c.id AND cm.client_type=s.client_type
+                JOIN iam_product p ON p.id=cm.product_id AND p.product_code=s.audience
+                JOIN iam_tenant_subscription e ON e.tenant_id=s.tenant_id AND e.product_id=p.id
+                JOIN iam_authz_state z ON z.tenant_id=s.tenant_id AND z.membership_id=m.id AND z.product_id=p.id
+                WHERE s.session_id=? AND s.client_id=? AND p.id=? AND s.tenant_id=? AND s.account_id=? AND s.membership_id=?
+                """, rs -> {
+            if (!rs.next()) throw new BusinessException(ErrorCode.SESSION_REVOKED);
+            if (!rs.getBoolean("fresh")) throw new BusinessException(ErrorCode.REAUTH_REQUIRED);
+            if (!rs.getBoolean("valid")) throw new BusinessException(ErrorCode.SESSION_REVOKED);
+            if (!rs.getBoolean("subscribed")) throw new BusinessException(ErrorCode.PRODUCT_NOT_SUBSCRIBED);
+            return new Authority(rs.getLong(1),rs.getLong(2),rs.getLong(3),rs.getLong(4),
+                    rs.getTimestamp(5).toInstant().getEpochSecond(),
+                    rs.getTimestamp(6)==null ? null : rs.getTimestamp(6).toInstant().getEpochSecond(),
+                    rs.getTimestamp(7).toInstant().getEpochSecond(),rs.getLong(8),rs.getLong(9),
+                    rs.getLong(10),rs.getLong(11));
+        }, sid,client,product,tenant,account,member);
+        checkTime(result);
+        return result;
+    }
+
+    private void checkTime(Authority state) {
+        long now = clock.instant().getEpochSecond();
+        if (now >= state.sessionExpiresAt()) throw new BusinessException(ErrorCode.SESSION_REVOKED);
+        if (now < state.subscriptionStartsAt() || state.subscriptionExpiresAt()!=null && now >= state.subscriptionExpiresAt())
+            throw new BusinessException(ErrorCode.PRODUCT_NOT_SUBSCRIBED);
     }
 
     private void enqueuePending(UUID sid, String sessionKey, List<String> pending) {

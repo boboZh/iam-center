@@ -98,9 +98,9 @@ class NodeQueryIT extends ContainerIntegrationTest {
     }
 
     @Test
-    void noDefaultRoutesAndWorkspaceIsRequiredOnEveryRead() throws Exception {
-        assertThat(context.getBeansOfType(OrgReadAccess.class)).isEmpty();
-        assertThat(context.getBeansOfType(NodeQueryController.class)).isEmpty();
+    void registeredRoutesAndWorkspaceIsRequiredOnEveryRead() throws Exception {
+        assertThat(context.getBeansOfType(OrgReadAccess.class)).hasSize(1);
+        assertThat(context.getBeansOfType(NodeQueryController.class)).hasSize(1);
         error(get(url).header(CONTEXT, "1"), 401, "SESSION_REVOKED");
         error(get(url + "/" + east).header(CONTEXT, "1"), 401, "SESSION_REVOKED");
         error(post(url + "/batch").contentType("application/json").content(body(first))

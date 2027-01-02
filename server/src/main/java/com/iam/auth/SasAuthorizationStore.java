@@ -103,6 +103,13 @@ final class SasAuthorizationStore implements OAuth2AuthorizationService {
                 .attribute("sid", context.sid().toString()).attribute("account_id", context.identity().account().toString())
                 .attribute("account_version", Long.toString(context.identity().version())).attribute("sso_hash", context.identity().hash())
                 .attribute("device_info", device).attribute("tenant_fallback", context.selection().fallback());
+        long sequence = portal.sequence(context.identity());
+        builder.attribute("authn_seq", Long.toString(sequence));
+        if (current.entry() == TenantAuthorizationFlow.Entry.BUSINESS) {
+            var baseline = com.iam.infrastructure.AuthorizationBaseline.bind(jdbc, selection.tenant(),
+                    selection.membership().id(), current.audience(), sequence, null);
+            builder.attribute("authz_version", Long.toString(baseline.version()));
+        }
         if (context.invitation() != null) {
             flow.requireInvitedMembership(context.identity().account(), current.product(), context.invitation(),
                     selection.tenant(), selection.membership().id());

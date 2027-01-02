@@ -24,6 +24,9 @@ public class WebLoginSecurity {
         var actions = Map.ofEntries(
                 Map.entry("/api/invitations/accept", "INVITATION_ACCEPT"),
                 Map.entry("/api/invitations/preview", "INVITATION_PREVIEW"),
+                Map.entry("/api/auth/workspace/start", "WORKSPACE_START"),
+                Map.entry("/api/auth/workspace/login", "LOGIN"),
+                Map.entry("/api/auth/workspace/sms", "SMS_SEND"),
                 Map.entry("/api/auth/login", "LOGIN"),
                 Map.entry("/api/auth/confirm-tenant", "CONFIRM_TENANT"),
                 Map.entry("/api/auth/change-password", "CHANGE_PASSWORD"),

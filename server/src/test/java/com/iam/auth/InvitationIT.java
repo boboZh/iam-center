@@ -701,6 +701,67 @@ class InvitationIT extends WebAuthFixture {
                 .doesNotContain(recent);
     }
 
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void invitedProductRequiresNewAuthenticationAfterPermissionChange(boolean duringIssuance) throws Exception {
+        configureEntry("https://app.test/start");
+        UUID recent = tenant("MEMBER", 0);
+        insertPreference(product, recent);
+        UUID invited = subscribedTenant();
+        String session = portal.create(account, 1).cookie();
+        var joined = post(ACCEPT, session, Map.of("invitation_token", invite(invited, phone, product), "confirm", true));
+        assertThat(joined.statusCode()).isEqualTo(200);
+        String handle = json.readTree(joined.body()).at("/products/0/invitation_context").asText();
+        assertThat(handle).isNotBlank();
+        UUID member = current(jdbc, account, invited).id();
+        jdbc.update("""
+                INSERT INTO iam_permission_domain(product_id,business_product_id,catalog_version)
+                VALUES (?,?,1) ON CONFLICT DO NOTHING
+                """, product, product);
+        Runnable change = () -> jdbc.update("""
+                INSERT INTO iam_authz_state(tenant_id,membership_id,product_id,authz_version,reauth_floor)
+                VALUES (?,?,?,2,nextval('iam_authn_order'))
+                """, invited, member, product);
+        var params = parameters("business");
+        params.put("invitation_context", handle);
+        String url = "/oauth2/authorize?" + params.entrySet().stream()
+                .map(e -> encode(e.getKey()) + "=" + encode(e.getValue())).collect(java.util.stream.Collectors.joining("&"));
+        HttpResponse<String> denied;
+        if (duringIssuance) {
+            // 等授权请求通过入口检查并等待签码事务锁，再提交改权。
+            try (var worker = java.util.concurrent.Executors.newSingleThreadExecutor()) {
+                var pending = transactions.execute(tx -> {
+                    jdbc.query("SELECT pg_advisory_xact_lock(hashtextextended(?, 0))", row -> {}, "iam:tenant:" + invited);
+                    int owner = jdbc.queryForObject("SELECT pg_backend_pid()", Integer.class);
+                    var response = worker.submit(() -> get(url, null, session));
+                    org.awaitility.Awaitility.await().atMost(java.time.Duration.ofSeconds(8)).until(() -> jdbc.queryForObject("""
+                            SELECT EXISTS (SELECT FROM pg_stat_activity WHERE ? = ANY(pg_blocking_pids(pid)))
+                            """, Boolean.class, owner));
+                    change.run();
+                    return response;
+                });
+                denied = pending.get(15, java.util.concurrent.TimeUnit.SECONDS);
+            }
+        } else {
+            change.run();
+            denied = get(url, null, session);
+        }
+        assertThat(denied.statusCode()).isEqualTo(403);
+        assertThat(json.readTree(denied.body()).path("code").asText()).isEqualTo("ACCESS_DENIED");
+        assertThat(denied.headers().firstValue("Location")).isEmpty();
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM oauth2_authorization WHERE registered_client_id=?",
+                Integer.class, web.getId())).isZero();
+        assertThat(jdbc.queryForObject("""
+                SELECT summary FROM iam_audit_log WHERE request_id=? AND action='WEB_AUTHORIZE' AND result='FAILURE'
+                """, String.class, json.readTree(denied.body()).path("request_id").asText())).isEqualTo("SESSION_REVOKED");
+        // 即使解除测试门槛，已消费的接续号也不能再用。
+        assertThat(jdbc.update("UPDATE iam_authz_state SET reauth_floor=0 WHERE membership_id=? AND product_id=?",
+                member, product)).isOne();
+        assertThat(get(url, null, session).statusCode()).isEqualTo(403);
+        assertThat(jdbc.queryForObject("SELECT tenant_id FROM iam_recent_tenant WHERE account_id=?", UUID.class, account))
+                .isEqualTo(recent);
+    }
+
     @Test
     void smsHandoffOverridesRecentOnceAndOnlyExchangeUpdatesIt() throws Exception {
         configureEntry("https://app.test/start");

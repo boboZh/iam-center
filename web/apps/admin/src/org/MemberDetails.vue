@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { computed, ref, shallowRef } from 'vue'
-import { OrgFailure, orgRequest, orgWaiting } from '../api'
+import Grants from './Grants.vue'
+import type { Grant } from './policy'
+import { can, liveWorkspace, OrgFailure, orgRequest, orgWaiting } from '../api'
 import { active, label, trail, states, type OrgNode, type Page } from './model'
 import { useChange } from './change'
 import Review from './Review.vue'
@@ -10,6 +12,7 @@ type Group = 'belong_node_ids'|'manage_node_ids'
 const groups = { belong_node_ids:'所属节点', manage_node_ids:'管辖节点' }
 interface Access {
   membership_id:string; display_name:string; status:'ACTIVE'|'DISABLED'
+  grants?:Grant[]
   affiliations:Record<Group,string[]>; policy_revision:number
 }
 const props = defineProps<{id:string}>()
@@ -18,6 +21,7 @@ const path = 'members/'+props.id
 const adding = ref<Group>()
 const selected = ref<Record<Group,string[]>>({belong_node_ids:[],manage_node_ids:[]})
 const nodes = shallowRef(new Map<string,OrgNode>())
+const grantReference = ref<string[]>([])
 
 async function read(signal:AbortSignal) {
   const {data,policy} = await orgRequest<Access>(path+'/access',signal)
@@ -26,7 +30,8 @@ async function read(signal:AbortSignal) {
   for (const group of [belong_node_ids,manage_node_ids]) {
     if (!Array.isArray(group) || group.length > 200 || new Set(group).size !== group.length) throw new Error()
   }
-  const ids = [...new Set([...belong_node_ids,...manage_node_ids])]
+  const links = [...belong_node_ids,...manage_node_ids]
+  const ids = can('org.read') ? [...new Set([...links,...(data.grants||[]).flatMap(g=>[...g.use_node_ids,...(g.assign_node_ids||[])])])] : []
   let waitMessage = ''
   const found = new Map<string,OrgNode>()
   for (let i=0; i<ids.length; i+=200) {
@@ -42,18 +47,23 @@ async function read(signal:AbortSignal) {
       break
     }
   }
-  return {data:{...data,found,waitMessage,missing:ids.length-found.size},policy}
+  return {data:{...data,found,waitMessage,missing:links.filter(id=>!found.has(id)).length},policy}
 }
 const { current:member,editable,busy,error,reference,preview,reload,submit,confirm } = useChange(props.id,read,data => {
   nodes.value = data.found
   selected.value = structuredClone(data.affiliations)
   adding.value = undefined
-  if (data.status!=='ACTIVE') return 'readonly'
+  if (data.status!=='ACTIVE' || !can('member.assign') || !can('org.read')) return 'readonly'
   return data.missing ? 'incomplete' : 'editable'
 }, msg=>emit('close',msg),()=>emit('close','归属与管辖已保存'))
 
 // reload 在每次读取开始时清空 member，含手动重载和冲突回读。
 defineExpose({ status: computed(() => member.value?.status) })
+
+function reloadGrants(lines:string[]=[], notice='角色授权已更新') {
+  grantReference.value=lines
+  reload(undefined,notice)
+}
 
 function blocked(n:OrgNode) {
   if (!adding.value || !editable.value || busy.value || preview.value || !active(n)) return true
@@ -85,7 +95,7 @@ function visible(group:Group) {
     <p v-if="busy" role="status">正在处理…</p>
     <button v-if="!member && !busy" :disabled="orgWaiting" @click="reload()">重新加载</button>
     <template v-if="member">
-      <p v-if="member.status==='DISABLED'" class="org-note">成员已禁用，仅可查看现有关系。</p>
+      <p v-if="member.status==='DISABLED'" class="org-note">{{liveWorkspace && can('grant.revoke')?'成员已禁用，仍可撤销存量授权。':'成员已禁用，仅可查看现有关系。'}}</p>
       <div v-if="member.missing" role="alert">
         {{ member.missing }} 项关联节点未能完整回显，已暂停编辑。请重新加载或联系具备完整范围的管理员。
         {{ member.waitMessage }}
@@ -111,6 +121,11 @@ function visible(group:Group) {
         </section>
         <footer v-if="editable && !preview"><button class="primary" @click="check">预览影响</button></footer>
       </fieldset>
+      <template v-if="liveWorkspace && member.grants && !preview">
+        <Review :reference="grantReference" @clear="grantReference=[]"/>
+        <Grants :grants="member.grants" :nodes="member.found" :member="id"
+          :disabled="member.status!=='ACTIVE'" @saved="reloadGrants()" @conflict="reloadGrants"/>
+      </template>
     </template>
   </section>
 </template>

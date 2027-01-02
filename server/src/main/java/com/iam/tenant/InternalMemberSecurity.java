@@ -9,6 +9,8 @@ import com.iam.common.ApiError;
 import com.iam.common.InternalJson;
 import com.iam.common.BusinessException;
 import com.iam.common.ErrorCode;
+import com.iam.common.v2.CommandConflict;
+import com.iam.org.query.NodeQueryService.StaleCursor;
 import com.iam.tenant.WechatServiceAccess.Operation;
 import com.iam.token.AuthStateLookup;
 import jakarta.servlet.FilterChain;
@@ -48,6 +50,8 @@ public class InternalMemberSecurity {
             AuthStateLookup lookup, WechatServiceAccess wechat, SecurityAudit audit,
             @Qualifier("mvcHandlerMappingIntrospector") HandlerMappingIntrospector mappings,
             @Qualifier("handlerExceptionResolver") HandlerExceptionResolver errors) throws Exception {
+        var runtime = new MvcRequestMatcher(mappings, RuntimeController.ROOT + "/**");
+        var catalog = new MvcRequestMatcher(mappings, CatalogPublishController.PATH);
         var search = new MvcRequestMatcher(mappings, PATH);
         var batch = new MvcRequestMatcher(mappings, PATH + "/batch");
         var activeBatch = new MvcRequestMatcher(mappings, PATH + "/active-batch");
@@ -57,7 +61,7 @@ public class InternalMemberSecurity {
         var state = new MvcRequestMatcher(mappings, AuthStateLookup.PATH);
         var token = new MvcRequestMatcher(mappings, WechatServiceAccess.TOKEN);
         var recipient = new MvcRequestMatcher(mappings, WechatServiceAccess.RECIPIENT);
-        return http.securityMatcher(new OrRequestMatcher(search, batch, activeBatch, grant, verify, invitation, state,
+        return http.securityMatcher(new OrRequestMatcher(runtime, catalog, search, batch, activeBatch, grant, verify, invitation, state,
                         token, recipient))
                 .sessionManagement(session -> session.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
                 .csrf(csrf -> csrf.disable())
@@ -68,11 +72,22 @@ public class InternalMemberSecurity {
                                                     FilterChain chain) throws IOException, ServletException {
                         request.setAttribute(ApiError.class.getName(), MediaType.APPLICATION_JSON);
                         long start = System.nanoTime();
+                        boolean business = runtime.matches(request);
+                        String endpoint = business ? RuntimeController.operation(request) : "";
+                        boolean publication = catalog.matches(request);
                         boolean recovery = state.matches(request);
                         Operation operation = null;
                         MvcRequestMatcher route;
                         String action;
-                        if (recovery) {
+                        if (business) {
+                            route = runtime;
+                            action = RuntimeController.OPERATIONS.contains(endpoint)
+                                    ? "V2_" + endpoint.toUpperCase(java.util.Locale.ROOT).replace('/','_').replace('-','_')
+                                    : "V2_UNKNOWN";
+                        } else if (publication) {
+                            route = catalog;
+                            action = "CATALOG_PUBLISH";
+                        } else if (recovery) {
                             route = state;
                             action = "AUTH_STATE";
                         } else if (token.matches(request)) {
@@ -102,17 +117,33 @@ public class InternalMemberSecurity {
                             route = search;
                             action = "MEMBER_SEARCH";
                         }
-                        UUID tenant = recovery || route == token ? null
+                        UUID tenant = publication || recovery || route == token ? null
                                 : InternalJson.parseId(route.matcher(request).getVariables().get("tenant"));
                         Object scope;
                         MemberServiceIdentity.Caller caller = null;
-                        ErrorCode error = null;
+                        Enum<?> error = null;
                         boolean completed = false;
                         try {
                             try {
-                                caller = identities.authenticate(request);
+                                caller = business ? identities.runtime(request,endpoint)
+                                        : publication ? identities.publisher(request) : identities.authenticate(request);
                                 caller.checkSource(request);
-                                if (recovery) {
+                                if (business) {
+                                    if (!RuntimeController.OPERATIONS.contains(endpoint) || tenant == null
+                                            || !request.getRequestURI().equals(request.getContextPath()
+                                                + "/internal/iam/v2/tenants/" + tenant + "/" + endpoint)
+                                            || request.getHeader("Authorization") != null || request.getQueryString() != null
+                                            || !"POST".equals(request.getMethod())) throw new BusinessException(ErrorCode.INVALID_REQUEST);
+                                    scope = identities.authorize(caller,endpoint,tenant);
+                                    if ("auth-state".equals(endpoint)) lookup.limit(caller.serviceId());
+                                    else access.limit(caller.serviceId(),action);
+                                } else if (publication) {
+                                    if (request.getHeader("Authorization") != null || request.getQueryString() != null
+                                            || !"PUT".equals(request.getMethod())) {
+                                        throw new BusinessException(ErrorCode.INVALID_REQUEST);
+                                    }
+                                    scope = caller;
+                                } else if (recovery) {
                                     lookup.limit(caller.serviceId());
                                     scope = caller.productCode();
                                 } else if (operation != null) {
@@ -130,7 +161,7 @@ public class InternalMemberSecurity {
                                 }
                             } catch (BusinessException ex) {
                                 error = ex.code();
-                                response.setStatus(error.status().value());
+                                response.setStatus(ex.code().status().value());
                                 errors.resolveException(request, response, null, ex);
                                 return;
                             }
@@ -139,9 +170,13 @@ public class InternalMemberSecurity {
                             chain.doFilter(request, response);
                             completed = true;
                         } finally {
-                            if (request.getAttribute(DispatcherServlet.EXCEPTION_ATTRIBUTE) instanceof BusinessException ex) {
-                                error = ex.code();
-                            }
+                            // MVC 已处理的异常不会再抛出。审计只传固定错误码，保留过滤器提前拒绝的原因。
+                            error = switch (request.getAttribute(DispatcherServlet.EXCEPTION_ATTRIBUTE)) {
+                                case BusinessException ex -> ex.code();
+                                case CommandConflict ex -> ex.code();
+                                case StaleCursor ignored -> RuntimeController.CursorCode.CURSOR_STALE;
+                                case null, default -> error;
+                            };
                             if (operation != null) {
                                 String result = completed && response.getStatus() < 300 ? "SUCCESS"
                                         : error == null ? "FAILURE" : error.name();

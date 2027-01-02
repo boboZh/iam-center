@@ -76,7 +76,7 @@ public class SecurityAudit {
     }
 
     public void recordService(HttpServletRequest request, String service, UUID tenant, String action,
-                              String product, boolean success, ErrorCode error) {
+                              String product, boolean success, Enum<?> error) {
         insert(request, null, service, tenant, action, product == null ? "iam_account_tenant" : product,
                 success, error == null ? null : error.name());
     }

@@ -140,6 +140,28 @@ async function exercise(browser) {
   const errors = []
   context.on('weberror', e => errors.push(e.error().name))
   context.setDefaultTimeout(6500)
+  if (scenario === 'delegate-workspace') {
+    await page.goto(origin + '/workspace')
+    await page.getByLabel('手机号').fill(input.identifier)
+    await page.getByLabel('密码', {exact:true}).fill(input.password)
+    const button = name => page.getByRole('button', { name })
+    await button('登录').first().click()
+    await button(/TENANT1/).waitFor()
+    assert.equal(await button(/SELF0/).count(),0)
+    await button(/TENANT1/).click()
+    await page.locator('.org-tree .org-item').filter({hasText:'总部'}).waitFor()
+    await checkLayout(page,'delegate')
+    await page.setViewportSize({width:1280,height:800})
+    await button('成员与授权').click()
+    const response = page.waitForResponse(r=>r.url().includes('/members?') && r.url().includes('role_id='))
+    await page.getByLabel('按角色筛选').selectOption({label:'TENANT1'})
+    assert.equal((await response).status(),200)
+    assert.equal(await page.getByText(/全企持有人|角色与委派/).count(),0)
+    await page.reload()
+    await button('切换工作区').waitFor()
+    assert.deepEqual(errors, [])
+    return
+  }
   if (scenario.startsWith('admin-')) {
     if (pipe) input.readSms = async () => (await pipe.next()).value
     await require('../../admin/tests/browser.cjs')(page, input, origin, checkLayout)

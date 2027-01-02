@@ -86,7 +86,7 @@ public class AuthStateCache {
             local current = redis.call('GET', KEYS[1])
             if current then
                 local state = cjson.decode(current)
-                if state.status == 'BLOCKED' and state.operationId ~= ARGV[1] then return 0 end
+                if type(state)=='table' and state.status == 'BLOCKED' and state.operationId ~= ARGV[1] then return 0 end
             end
             redis.call('DEL', KEYS[2], KEYS[3])
             redis.call('SET', KEYS[1], cjson.encode({status='BLOCKED', operationId=ARGV[1]}))
@@ -97,7 +97,7 @@ public class AuthStateCache {
             local current = redis.call('GET', KEYS[1])
             if not current then return 0 end
             local state = cjson.decode(current)
-            if state.status ~= 'BLOCKED' or state.operationId ~= ARGV[1] then return 0 end
+            if type(state)~='table' or state.status ~= 'BLOCKED' or state.operationId ~= ARGV[1] then return 0 end
             redis.call('SET', KEYS[1], ARGV[2], 'EX', ARGV[3])
             redis.call('DEL', KEYS[2], KEYS[3])
             return 1
@@ -125,7 +125,10 @@ public class AuthStateCache {
             local current = redis.call('GET', KEYS[1])
             if current then
                 local ok, state = pcall(cjson.decode, current)
-                if not ok or type(state) ~= 'table' then
+                if ok and type(state)=='number' and (string.find(KEYS[1],'^iam:org:authz:') or
+                        string.find(KEYS[1],'^iam:authz:')) then
+                    if ARGV[5]=='absent' or state>tonumber(ARGV[3]) then return 0 end
+                elseif not ok or type(state) ~= 'table' then
                     if ARGV[5] ~= 'lookup' then return redis.error_reply('Invalid authorization state') end
                 elseif state.status == 'BLOCKED' then
                     if ARGV[2] == '' or state.operationId ~= ARGV[2] then return 0 end
@@ -227,6 +230,18 @@ public class AuthStateCache {
     }
 
     // 先登记再查库。恢复时原子撤销整个操作的写入许可，阻止暂停中的旧请求重新保护。
+    private static final DefaultRedisScript<Long> DIRECTORY = new DefaultRedisScript<>("""
+            local previous=tonumber(redis.call('GET',KEYS[1]) or '0')
+            if previous and previous>=tonumber(ARGV[1]) then return 0 end
+            redis.call('SET',KEYS[1],ARGV[1],'EX',ARGV[2])
+            return 1
+            """, Long.class);
+
+    public void directory(UUID tenant, long version) {
+        AuthStateTransactions.requireOutsideTransaction();
+        redis.execute(DIRECTORY, List.of("iam:org:dir:" + tenant), Long.toString(version), Long.toString(STATE_TTL.toSeconds()));
+    }
+
     public void prepareBlock(UUID operation) {
         AuthStateTransactions.requireOutsideTransaction();
         redis.opsForValue().set("iam:pending-block:" + operation, operation.toString(), Duration.ofMinutes(5));

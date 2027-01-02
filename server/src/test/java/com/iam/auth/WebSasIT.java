@@ -695,16 +695,41 @@ class WebSasIT extends WebAuthFixture {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"membership_version=2", "id=gen_random_uuid()"})
+    @ValueSource(strings = {"VERSION", "REJOIN"})
     void activeButChangedMembershipCannotRedeemPriorCode(String change) throws Exception {
         var tenant = tenant("MEMBER", 0);
         String code = code(params(), portal.create(account, 1).cookie());
-        jdbc.update("UPDATE iam_account_tenant SET " + change + " WHERE account_id=? AND tenant_id=?", account, tenant);
+        if ("REJOIN".equals(change)) {
+            // 授权码签发时已有引用本次任职的授权基线，离企必须保留旧行。
+            jdbc.update("UPDATE iam_account_tenant SET status='REMOVED',removed_at=now() WHERE account_id=? AND tenant_id=?",
+                    account,tenant);
+            jdbc.update("INSERT INTO iam_account_tenant(account_id,tenant_id,iam_role) VALUES (?,?,'MEMBER')",account,tenant);
+        } else {
+            jdbc.update("UPDATE iam_account_tenant SET membership_version=2 WHERE account_id=? AND tenant_id=?", account, tenant);
+        }
         var rejected = token(grant(code, verifier), clientSecret);
         assertThat(rejected.statusCode()).isEqualTo(400);
         assertThat(rejected.body()).contains("invalid_grant");
         assertThat(jdbc.queryForList("SELECT session_id FROM iam_refresh_session WHERE account_id=?", account)).isEmpty();
         assertThat(jdbc.queryForList("SELECT tenant_id FROM iam_recent_tenant WHERE account_id=?", account)).isEmpty();
+    }
+
+    @Test
+    void permissionChangeAfterCodeIssuanceRequiresNewAuthentication() throws Exception {
+        var tenant = tenant("MEMBER",0);
+        String code = code(params(),portal.create(account,1).cookie());
+        assertThat(jdbc.update("""
+                UPDATE iam_authz_state SET authz_version=authz_version+1,reauth_floor=nextval('iam_authn_order')
+                WHERE tenant_id=? AND product_id=?
+                """,tenant,product)).isOne();
+        var rejected = token(grant(code,verifier),clientSecret);
+        assertThat(rejected.statusCode()).as(rejected.body()).isEqualTo(400);
+        assertThat(rejected.body()).contains("invalid_grant","SESSION_REVOKED");
+        assertThat(jdbc.queryForList("SELECT session_id FROM iam_refresh_session WHERE account_id=?",account)).isEmpty();
+        String fresh = code(params(),portal.create(account,1).cookie());
+        assertThat(token(grant(fresh,verifier),clientSecret).statusCode()).isEqualTo(200);
+        assertThat(jdbc.queryForObject("SELECT authz_version FROM iam_refresh_session WHERE account_id=?",Long.class,account))
+                .isEqualTo(2);
     }
 
     @Test

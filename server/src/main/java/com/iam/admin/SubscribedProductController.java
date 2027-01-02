@@ -12,6 +12,7 @@ import com.iam.tenant.ProductAdminService;
 import com.iam.tenant.ProductAdminService.Product;
 import com.iam.tenant.ProductAdminService.Roster;
 import jakarta.servlet.http.HttpServletRequest;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.http.CacheControl;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
@@ -23,6 +24,7 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
 @RestController
+@ConditionalOnProperty(name = ProductAdminService.ENABLED, havingValue = "true")
 @RequestMapping("/api/admin/tenants/{tenant}/subscribed-products")
 class SubscribedProductController {
     record Products(List<Product> items) {}

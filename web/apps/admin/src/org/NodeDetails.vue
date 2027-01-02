@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { ref, computed } from 'vue'
-import { orgRequest, orgWaiting } from '../api'
+import { orgRequest, orgWaiting, can } from '../api'
 import { active, kinds, stages, states, label, trail, type OrgNode } from './model'
 import { useChange } from './change'
 import NodeBrowser from './NodeBrowser.vue'
@@ -126,14 +126,14 @@ function save() {
             <dt>地址</dt><dd>{{ node.address || '未填写' }}</dd>
           </dl>
           <div v-if="editable" class="inline">
-            <template v-if="canParent(node)">
+            <template v-if="canParent(node) && can('org.create')">
               <button class="primary" @click="start('create','STORE')">新建门店</button>
               <button @click="start('create','REGION')">新建下级组织</button>
             </template>
-            <button @click="start('edit')">编辑资料</button>
+            <button v-if="can('org.update')" @click="start('edit')">编辑资料</button>
             <template v-if="node.kind!=='HQ'">
-              <button @click="start('move')">调区</button>
-              <button @click="start('status')">启停与归档</button>
+              <button v-if="can('org.move')" @click="start('move')">调区</button>
+              <button v-if="can('org.status')" @click="start('status')">启停与归档</button>
             </template>
           </div>
           <small v-else>已归档，仅可查看</small>

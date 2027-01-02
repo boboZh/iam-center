@@ -42,6 +42,7 @@ class InternalMembersIT extends ContainerIntegrationTest {
     @DynamicPropertySource
     static void internal(DynamicPropertyRegistry registry) {
         tls.configure(registry);
+        registry.add("iam.legacy.product-admin-enabled", () -> true);
         registry.add("iam.issuer", () -> "https://iam.test");
         registry.add("iam.internal.verify.per-minute.form-api", () -> 37);
         registry.add("iam.internal.verify.per-minute.other-api", () -> 11);

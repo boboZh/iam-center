@@ -16,7 +16,7 @@ class PreviewIT extends MemberFixture {
         assertThat(result.get("affected_members").asInt()).isOne();
         assertThat(result.get("affected_stores").asInt()).isZero();
         assertThat(result.get("policy_revision").asLong()).isOne();
-        assertThat(result.get("requires_relogin").asBoolean()).isTrue();
+        assertThat(result.get("requires_relogin").asBoolean()).isFalse();
         assertThat(result.at("/affected_samples/0/display_name").asText()).isEqualTo("Alice");
         assertThat(result.at("/affected_samples/0/membership_id").asText()).isEqualTo(member.toString());
         assertThat(result.at("/affected_samples/0/role_ids").isEmpty()).isTrue();
@@ -59,7 +59,7 @@ class PreviewIT extends MemberFixture {
         var result = ok(preview("NODE", a, "{\"parent_id\":\"" + west + "\"}"), 1);
         assertThat(result.get("affected_members").asInt()).isEqualTo(21);
         assertThat(result.get("affected_stores").asInt()).isOne();
-        assertThat(result.get("requires_relogin").asBoolean()).isTrue();
+        assertThat(result.get("requires_relogin").asBoolean()).isFalse();
         assertThat(result.get("affected_samples").size()).isEqualTo(20);
         assertThat(result.toString()).doesNotContain(removed.toString(), both.toString());
         assertThat(jdbc.queryForObject("SELECT parent_id FROM iam_org_node WHERE id=?", UUID.class, a)).isEqualTo(dept);

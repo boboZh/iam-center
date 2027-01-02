@@ -21,6 +21,7 @@ import com.iam.infrastructure.AuthStateKey;
 import com.iam.common.SessionDigest;
 import com.iam.identity.AccountAccessService;
 import com.iam.infrastructure.AuthStateTransactions;
+import com.iam.infrastructure.AuthorizationBaseline;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.dao.DataAccessException;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -80,7 +81,13 @@ public final class RefreshTokenStore {
     }
 
     public record NewSession(UUID sid, UUID account, long accountVersion, UUID tenant, Membership membership, String audience,
-                             RegisteredClient client, String clientType, Set<String> scopes, String userAgent) {
+                             RegisteredClient client, String clientType, Set<String> scopes, String userAgent,
+                             Long authenticationSequence, Long authorizationVersion) {
+        public NewSession(UUID sid, UUID account, long accountVersion, UUID tenant, Membership membership, String audience,
+                          RegisteredClient client, String clientType, Set<String> scopes, String userAgent) {
+            this(sid, account, accountVersion, tenant, membership, audience, client, clientType, scopes, userAgent, null, null);
+        }
+
         public NewSession {
             Assert.isTrue((tenant == null) == (membership == null), "Tenant and membership must be paired");
             scopes = Set.copyOf(scopes);
@@ -144,7 +151,7 @@ public final class RefreshTokenStore {
             // 回调白名单必须按已锁定的最新登记复核，锁持有到兑换提交。
             UUID bindingId = verifyAuthorization.get();
             Instant now = clock.instant().truncatedTo(ChronoUnit.SECONDS);
-            Tokens issued = issueLocked(input, device, grant, now, now.plus(absoluteTtl), bindingId);
+            Tokens issued = issueLocked(input, bind(input), device, grant, now, now.plus(absoluteTtl), bindingId);
             persistAuthorization.accept(issued.accessToken());
             enqueue(sid);
             // 保存授权、最近租户及补偿记录都可能等待。截止后不能提交已消费的授权码。
@@ -176,7 +183,7 @@ public final class RefreshTokenStore {
         var locks = keys(source.sid(), source.actor(), source.tenant(), source.membership(), source.audience());
         locks.addAll(keys(sid, source.actor(), target, selected.id(), source.audience()));
         Tokens result = transactions.executeWithResult(locks, ordered -> {
-            authority.require(source, clock.instant(), false);
+            var current = authority.require(source, clock.instant(), false);
             var client = new JdbcRegisteredClientRepository(jdbc).findByClientId(source.clientId());
             if (client == null) throw new BusinessException(ErrorCode.SESSION_REVOKED);
             try {
@@ -184,27 +191,29 @@ public final class RefreshTokenStore {
             } catch (OAuth2AuthenticationException inactive) {
                 throw new BusinessException(ErrorCode.SESSION_REVOKED);
             }
-            var original = jdbc.queryForObject("""
-                    SELECT absolute_expires_at,authorized_scopes,device_info,wechat_binding_id FROM iam_refresh_session
-                    WHERE session_id=? FOR SHARE
-                    """, (row, i) -> new SourceSession(row.getTimestamp(1).toInstant(), row.getString(2),
-                    row.getString(3), row.getObject(4, UUID.class)), source.sid());
             boolean web = "WEB".equals(source.clientType());
             var grant = initialGrant(web);
             Set<String> scopes = web ? Set.of("openid") : Set.of();
+            var input = new NewSession(sid, source.actor(), source.version(), target, selected, source.audience(), client,
+                    source.clientType(), scopes, null, current.authenticationSequence(), null);
+            // 与改权一致，先锁目标组织、任职及授权版本，再锁来源会话。同租户切换也须遵守此顺序。
+            var baseline = bind(input);
+            var original = jdbc.queryForObject("""
+                    SELECT absolute_expires_at,authorized_scopes,device_info,wechat_binding_id,authn_seq FROM iam_refresh_session
+                    WHERE session_id=? FOR SHARE
+                    """, (row, i) -> new SourceSession(row.getTimestamp(1).toInstant(), row.getString(2),
+                    row.getString(3), row.getObject(4, UUID.class), row.getLong(5)), source.sid());
             boolean validScopes = web ? "openid".equals(original.scopes())
                     : original.scopes() == null || original.scopes().isBlank();
-            if (!validScopes || !client.getAuthorizationGrantTypes().contains(grant)
+            if (original.sequence() != baseline.sequence() || !validScopes || !client.getAuthorizationGrantTypes().contains(grant)
                     || !client.getScopes().containsAll(scopes)) {
                 throw new BusinessException(ErrorCode.SESSION_REVOKED);
             }
             // 共享锁等待可能跨过 AT 或来源订阅截止时间。
             authority.require(source, clock.instant(), false);
-            var input = new NewSession(sid, source.actor(), source.version(), target, selected, source.audience(), client,
-                    source.clientType(), scopes, null);
             try {
                 Instant now = clock.instant().truncatedTo(ChronoUnit.SECONDS);
-                Tokens issued = issueLocked(input, original.device(), grant, now, original.absolute(), original.bindingId());
+                Tokens issued = issueLocked(input, baseline, original.device(), grant, now, original.absolute(), original.bindingId());
                 rememberTenant(input);
                 enqueue(sid);
                 // 写入偏好也可能等待。来源或目标在等待期间失效时，整个事务回滚。
@@ -227,7 +236,7 @@ public final class RefreshTokenStore {
         return web ? AuthorizationGrantType.AUTHORIZATION_CODE : new AuthorizationGrantType("urn:iam:wechat-mini");
     }
 
-    private record SourceSession(Instant absolute, String scopes, String device, UUID bindingId) {}
+    private record SourceSession(Instant absolute, String scopes, String device, UUID bindingId, long sequence) {}
 
     private void rememberTenant(NewSession input) {
         int saved = jdbc.update("""
@@ -239,8 +248,15 @@ public final class RefreshTokenStore {
         if (saved != 1) throw new BusinessException(ErrorCode.ACCESS_DENIED);
     }
 
-    private Tokens issueLocked(NewSession input, String device, AuthorizationGrantType grant, Instant now,
-                               Instant absolute, UUID bindingId) {
+    private AuthorizationBaseline bind(NewSession input) {
+        long sequence = input.authenticationSequence() == null
+                ? AuthorizationBaseline.interactive(jdbc) : input.authenticationSequence();
+        return AuthorizationBaseline.bind(jdbc, input.tenant(), input.membership() == null ? null : input.membership().id(),
+                input.audience(), sequence, input.authorizationVersion());
+    }
+
+    private Tokens issueLocked(NewSession input, AuthorizationBaseline baseline, String device,
+                               AuthorizationGrantType grant, Instant now, Instant absolute, UUID bindingId) {
         UUID sid = input.sid();
         var client = input.client();
         Instant idle = idleDeadline(now, absolute);
@@ -248,9 +264,9 @@ public final class RefreshTokenStore {
         var principals = jdbc.queryForList("""
                 INSERT INTO iam_refresh_session(session_id, account_id, tenant_id, membership_id, client_id, client_type,
                     audience, account_token_version, tenant_version, membership_version, entitlement_version,
-                    created_at, idle_expires_at, absolute_expires_at, authorized_scopes, device_info, wechat_binding_id)
+                    created_at, idle_expires_at, absolute_expires_at, authorized_scopes, device_info, wechat_binding_id, authn_seq, authz_version)
                 SELECT ?, a.account_id, t.tenant_id, m.id, c.client_id, cm.client_type, coalesce(p.product_code,'IAM_ADMIN'),
-                       a.account_token_version,t.tenant_version,m.membership_version,e.entitlement_version,?,?,?,?,?,?
+                       a.account_token_version,t.tenant_version,m.membership_version,e.entitlement_version,?,?,?,?,?,?,?,?
                 FROM iam_account a CROSS JOIN oauth2_registered_client c
                 JOIN iam_client_metadata cm ON cm.registered_client_id=c.id
                 LEFT JOIN iam_product p ON p.id=cm.product_id
@@ -263,8 +279,8 @@ public final class RefreshTokenStore {
                   AND (?::uuid IS NULL OR m.id IS NOT NULL) AND (p.id IS NULL OR e.id IS NOT NULL)
                 RETURNING (SELECT coalesce(username,phone) FROM iam_account WHERE account_id=?)
                 """, String.class, sid, Timestamp.from(now), Timestamp.from(idle), Timestamp.from(absolute),
-                String.join(" ", input.scopes().stream().sorted().toList()), device, bindingId,
-                input.tenant(), input.membership() == null ? null : input.membership().id(),
+                String.join(" ", input.scopes().stream().sorted().toList()), device, bindingId, baseline.sequence(),
+                baseline.version() == 0 ? null : baseline.version(), input.tenant(), input.membership() == null ? null : input.membership().id(),
                 input.membership() == null ? null : input.membership().version(),
                 input.account(), input.accountVersion(), client.getId(), input.audience(),
                 input.tenant(), input.account());
@@ -482,12 +498,13 @@ public final class RefreshTokenStore {
                 WHERE membership_id=? AND account_id=? AND tenant_id=? AND status='ACTIVE'
                 ORDER BY session_id FOR UPDATE
                 """, UUID.class, membership, account, tenant);
-        if (sessions.isEmpty()) {
-            return sessions;
-        }
+        return revokeLocked(sessions, removed ? "MEMBERSHIP_REMOVED" : "MEMBERSHIP_DISABLED");
+    }
+
+    List<UUID> revokeLocked(List<UUID> sessions, String reason) {
+        if (sessions.isEmpty()) return sessions;
         Object[] locked = sessions.toArray();
         Timestamp now = Timestamp.from(clock.instant());
-        String reason = removed ? "MEMBERSHIP_REMOVED" : "MEMBERSHIP_DISABLED";
         jdbc.update("""
                 UPDATE iam_refresh_session SET status='REVOKED',revoked_at=?,revoke_reason=?
                 WHERE session_id=ANY(?::uuid[]) AND status='ACTIVE'

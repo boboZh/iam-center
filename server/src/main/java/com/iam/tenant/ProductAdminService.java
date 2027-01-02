@@ -19,6 +19,7 @@ import com.iam.common.AuthorizationReadFailure;
 import com.iam.common.BusinessException;
 import com.iam.common.ErrorCode;
 import com.iam.tenant.MemberService.Actor;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.support.SqlArrayValue;
 import org.springframework.stereotype.Service;
@@ -27,7 +28,9 @@ import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionTemplate;
 
 @Service
+@ConditionalOnProperty(name = ProductAdminService.ENABLED, havingValue = "true")
 public class ProductAdminService {
+    public static final String ENABLED = "iam.legacy.product-admin-enabled";
     private static final long MAX_VERSION = 9_007_199_254_740_991L;
 
     @JsonNaming(PropertyNamingStrategies.SnakeCaseStrategy.class)

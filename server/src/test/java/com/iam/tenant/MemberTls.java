@@ -19,10 +19,10 @@ public final class MemberTls {
     private final String password = UUID.randomUUID().toString();
     public final HttpClient service;
     public final HttpClient anonymous;
-    final HttpClient other;
-    final HttpClient denied;
-    final String otherFingerprint;
-    final String deniedFingerprint;
+    public final HttpClient other;
+    public final HttpClient denied;
+    public final String otherFingerprint;
+    public final String deniedFingerprint;
     final String fingerprint;
     final Path server;
     final Path trust;

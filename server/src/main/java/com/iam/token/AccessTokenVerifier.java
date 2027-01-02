@@ -35,7 +35,7 @@ public class AccessTokenVerifier {
     }
 
     public record Claims(UUID actor, UUID tenant, UUID membership, UUID sid, long version, String audience, String clientId,
-                         String clientType, long tenantVersion, long membershipVersion, Long entitlementVersion, long expiresAt) {}
+                         String clientType, long tenantVersion, long membershipVersion, Long entitlementVersion, Long authzVersion, long expiresAt) {}
 
     public Claims verify(String compact, String expectedAudience) {
         Claims claims = verifyForAudit(compact);
@@ -128,7 +128,7 @@ public class AccessTokenVerifier {
         boolean management = "IAM_ADMIN".equals(audience);
         if (management) {
             if (!ClientIds.ADMIN_WEB.equals(client) || !"WEB".equals(type)
-                    || claims.containsKey("entitlement_version") || claims.containsKey("membership_id")) {
+                    || claims.containsKey("authz_version") || claims.containsKey("entitlement_version") || claims.containsKey("membership_id")) {
                 throw invalid();
             }
         } else if (!audience.matches("[A-Z][A-Z0-9_]{0,31}")
@@ -150,7 +150,7 @@ public class AccessTokenVerifier {
             throw new BusinessException(ErrorCode.TOKEN_EXPIRED);
         }
         return new Claims(actor, tenant, management ? null : uuid(claims.get("membership_id")), sid, version, audience, client, type,
-                tenantVersion, membershipVersion, entitlement, expires);
+                tenantVersion, membershipVersion, entitlement, management ? null : version(claims.get("authz_version")), expires);
     }
 
     private static long version(Object value) {

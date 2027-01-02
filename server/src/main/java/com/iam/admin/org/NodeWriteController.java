@@ -19,7 +19,6 @@ import com.iam.org.command.NodeCommandService.Workspace;
 import jakarta.servlet.http.HttpServletRequest;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.boot.autoconfigure.condition.ConditionalOnBean;
 import org.springframework.http.CacheControl;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
@@ -34,13 +33,12 @@ import org.springframework.web.context.request.ServletWebRequest;
 import static com.iam.org.command.NodeChange.invalid;
 
 @RestController
-@ConditionalOnBean(NodeWriteController.Access.class)
 @RequestMapping(value = "/api/v2/tenants/{tenant_id}/nodes", produces = MediaType.APPLICATION_JSON_VALUE,
         consumes = MediaType.APPLICATION_JSON_VALUE)
 public class NodeWriteController {
     private static final Logger LOG = LoggerFactory.getLogger(NodeWriteController.class);
 
-    // 真实工作区和结构保护机制贯通前不提供实现。必须验证工作区 Cookie、Origin 和 CSRF。
+    // 必须验证工作区 Cookie、Origin 和 CSRF。
     @FunctionalInterface
     public interface Access {
         Workspace authenticate(HttpServletRequest request, String contextVersion, String csrf);

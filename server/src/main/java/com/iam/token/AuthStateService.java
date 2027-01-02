@@ -90,11 +90,45 @@ public class AuthStateService {
         List<String> names = orderedKeys.stream().map(AuthStateKey::value).toList();
         UUID operation = UUID.randomUUID();
 
+        protect(names, operation, validate);
+
+        Publication publication = transactions.executeWithResult(names, ordered -> {
+            // 归属异常即使也是 RESOURCE_CONFLICT，也绝不能进入业务拒绝补偿。
+            checkOwnership(ordered, operation);
+            BusinessException rejection = revalidate(validate);
+            List<AuthStateKey> publishable = orderedKeys;
+            if (rejection == null) {
+                mutate.run();
+            } else {
+                // 首次创建被拒时可能尚无权威行。不能用 Outbox 阻断缺键的受控恢复。
+                var snapshots = AuthStateKey.readSnapshots(jdbc, orderedKeys);
+                publishable = orderedKeys.stream().filter(key -> snapshots.containsKey(key.value())).toList();
+            }
+            if (!publishable.isEmpty()) {
+                enqueue(publishable, operation);
+            }
+            return new Publication(publishable, rejection);
+        });
+
+        Result result = publish(publication.keys(), operation);
+        if (publication.rejection() != null) {
+            // 补偿已提交，发布失败由 Outbox 重试。调用方仍须收到原来的拒绝原因。
+            throw publication.rejection();
+        }
+        return result;
+    }
+
+    void protect(List<String> names, UUID operation, Runnable validate) {
         transactions.execute(names, ordered -> {
             validate.run();
             int inserted = jdbc.update("""
                     INSERT INTO iam_auth_state_guard(state_key, operation_id, existed_before)
                     SELECT k.name, ?, CASE split_part(k.name, ':', 2)
+                        WHEN 'org' THEN EXISTS (
+                            SELECT FROM iam_org_state WHERE tenant_id=split_part(k.name, ':', 4)::uuid)
+                        WHEN 'authz' THEN EXISTS (
+                            SELECT FROM iam_authz_state WHERE tenant_id=split_part(k.name, ':', 3)::uuid
+                              AND membership_id=split_part(k.name, ':', 4)::uuid AND product_id=split_part(k.name, ':', 5)::uuid)
                         WHEN 'account' THEN EXISTS (
                             SELECT FROM iam_account WHERE account_id=split_part(k.name, ':', 4)::uuid)
                         WHEN 'tenant' THEN EXISTS (
@@ -132,30 +166,6 @@ public class AuthStateService {
             throw new BusinessException(ErrorCode.AUTH_STATE_UNAVAILABLE);
         }
 
-        Publication publication = transactions.executeWithResult(names, ordered -> {
-            // 归属异常即使也是 RESOURCE_CONFLICT，也绝不能进入业务拒绝补偿。
-            checkOwnership(ordered, operation);
-            BusinessException rejection = revalidate(validate);
-            List<AuthStateKey> publishable = orderedKeys;
-            if (rejection == null) {
-                mutate.run();
-            } else {
-                // 首次创建被拒时可能尚无权威行。不能用 Outbox 阻断缺键的受控恢复。
-                var snapshots = AuthStateKey.readSnapshots(jdbc, orderedKeys);
-                publishable = orderedKeys.stream().filter(key -> snapshots.containsKey(key.value())).toList();
-            }
-            if (!publishable.isEmpty()) {
-                enqueue(publishable, operation);
-            }
-            return new Publication(publishable, rejection);
-        });
-
-        Result result = publish(publication.keys(), operation);
-        if (publication.rejection() != null) {
-            // 补偿已提交，发布失败由 Outbox 重试。调用方仍须收到原来的拒绝原因。
-            throw publication.rejection();
-        }
-        return result;
     }
 
     private record Publication(List<AuthStateKey> keys, BusinessException rejection) {}
@@ -181,7 +191,7 @@ public class AuthStateService {
         });
     }
 
-    private void enqueue(List<AuthStateKey> keys, UUID operation) {
+    void enqueue(List<AuthStateKey> keys, UUID operation) {
         String[] names = keys.stream().map(AuthStateKey::value).toArray(String[]::new);
         jdbc.update("""
                 INSERT INTO iam_auth_state_outbox(state_key, guard_id, next_retry_at)
@@ -192,7 +202,7 @@ public class AuthStateService {
                 """, operation, new SqlArrayValue("text", names));
     }
 
-    private Result publish(List<AuthStateKey> orderedKeys, UUID operation) {
+    Result publish(List<AuthStateKey> orderedKeys, UUID operation) {
         boolean published = true;
         for (int start = 0; start < orderedKeys.size(); start += PUBLICATION_BATCH_SIZE) {
             int end = Math.min(start + PUBLICATION_BATCH_SIZE, orderedKeys.size());
@@ -209,7 +219,7 @@ public class AuthStateService {
         return published ? Result.PUBLISHED : Result.COMMITTED_PENDING_PUBLICATION;
     }
 
-    private void checkOwnership(List<String> ordered, UUID operation) {
+    void checkOwnership(List<String> ordered, UUID operation) {
         // ordered 已去重，guard 以 state_key 为主键，计数相等即全部归属本操作。
         Long owned = jdbc.queryForObject("""
                 SELECT count(*) FROM iam_auth_state_guard

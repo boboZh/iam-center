@@ -1,10 +1,21 @@
 <script setup lang="ts">
-import { ref } from 'vue'
+import { ref, onMounted } from 'vue'
+import { can, liveWorkspace, explain } from '../api'
+import { all, type Role } from './policy'
+import { useRequest } from './model'
 import { label, usePage, type OrgNode } from './model'
 import NodeBrowser from './NodeBrowser.vue'
 import MemberDetails from './MemberDetails.vue'
 
 interface Member {membership_id:string; display_name:string; status:'ACTIVE'|'DISABLED'; phone_masked?:string}
+const roleId=ref(''), roleError=ref('')
+const roles=ref<Role[]>([])
+const {run}=useRequest()
+onMounted(()=>{
+  if (liveWorkspace.value && can('role.read')) run(async signal=>{
+    roles.value=await all<Role>('roles',signal)
+  }, e=>{roleError.value=explain(e)})
+})
 const query = ref('')
 const status = ref('')
 const node = ref<OrgNode>()
@@ -17,6 +28,7 @@ const {rows,next,busy,error,load} = usePage<Member>(() => {
   const params = new URLSearchParams()
   if (query.value.trim()) params.set('query',query.value.trim())
   if (status.value) params.set('status',status.value)
+  if (roleId.value) params.set('role_id',roleId.value)
   if (node.value) params.set('node_id',node.value.id)
   return 'members?' + params
 }, (page,allRows) => {
@@ -30,7 +42,7 @@ const {rows,next,busy,error,load} = usePage<Member>(() => {
     if ((current.status === 'DISABLED') !== wasDisabled) generation.value++
     return
   }
-  if (page.next_cursor || query.value.trim() || status.value || node.value) return
+  if (page.next_cursor || query.value.trim() || status.value || node.value || roleId.value) return
   if (!allRows.some(row => row.membership_id === selected.value)) {
     selected.value = ''
     notice.value = '该成员已不在当前名单中，原输入已清除。'
@@ -48,11 +60,15 @@ function close(message:string) {
       <div class="bar"><h2>个人任职</h2><button @click="load()">刷新名单</button></div>
       <div class="org-browser">
         <input type="search" v-model="query" aria-label="搜索成员" placeholder="搜索成员">
+        <select v-if="roles.length" v-model="roleId" aria-label="按角色筛选"><option value="">全部角色</option>
+          <option v-for="r in roles" :key="r.id" :value="r.id">{{r.name}}</option>
+        </select>
+        <p v-if="roleError" role="alert">{{roleError}}</p>
         <div class="inline">
           <select v-model="status" aria-label="成员状态"><option value="">全部状态</option>
             <option value="ACTIVE">正常</option><option value="DISABLED">已禁用</option>
           </select>
-          <button class="org-code" :aria-expanded="picking" @click="picking=!picking">{{ node ? label(node) : '按节点筛选' }}</button>
+          <button v-if="can('org.read')" class="org-code" :aria-expanded="picking" @click="picking=!picking">{{ node ? label(node) : '按节点筛选' }}</button>
           <button v-if="node" @click="node=undefined">清除筛选</button>
         </div>
         <NodeBrowser v-if="picking" @pick="node=$event; picking=false"/>

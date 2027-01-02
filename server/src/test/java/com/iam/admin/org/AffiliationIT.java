@@ -78,12 +78,11 @@ class AffiliationIT extends MemberFixture {
     @Test
     @org.springframework.transaction.annotation.Transactional
     void roleFilterUsesOnlyCurrentGrantsWithinVisibleMembers() throws Exception {
-        // 当前迁移到 V19，使用仅本事务可见的投影验证筛选，不引入角色或授权写入口。
-        jdbc.execute("""
-                CREATE TEMP TABLE iam_member_grant(tenant_id uuid, membership_id uuid,
-                    role_id uuid, revoked_at timestamptz) ON COMMIT DROP
-                """);
-        UUID selected = UUID.randomUUID();
+        UUID selected = jdbc.queryForObject("""
+                INSERT INTO iam_access_role(tenant_id,name,kind) VALUES (?,'Test','CUSTOM') RETURNING id
+                """, UUID.class, tenant);
+        jdbc.update("INSERT INTO iam_role_domain(tenant_id,role_id,product_id,scope_type) VALUES (?,?,?,'TENANT')",
+                tenant, selected, com.iam.org.affiliation.GrantScope.IAM);
         UUID revoked = personal("Revoked");
         UUID hidden = personal("Outside");
         UUID delegate = personal("Delegate");
@@ -92,9 +91,9 @@ class AffiliationIT extends MemberFixture {
         link(revoked, "BELONG", a);
         link(hidden, "BELONG", b);
         jdbc.update("""
-                INSERT INTO iam_member_grant VALUES (?,?,?,NULL),(?,?,?,now()),(?,?,?,NULL),(?,?,?,NULL)
-                """, tenant, member, selected, tenant, revoked, selected, tenant, hidden, selected,
-                tenant, delegate, UUID.randomUUID());
+                INSERT INTO iam_member_grant(tenant_id,membership_id,role_id,product_id,revoked_at)
+                SELECT ?,id,?,?,CASE WHEN id=? THEN now() END FROM iam_account_tenant WHERE id IN (?,?,?)
+                """, tenant, selected, com.iam.org.affiliation.GrantScope.IAM, revoked, member, revoked, hidden);
         actor = new Actor(jdbc.queryForObject("SELECT account_id FROM iam_account_tenant WHERE id=?",
                 UUID.class, delegate), delegate, tenant);
         role = UUID.randomUUID();
@@ -377,10 +376,10 @@ class AffiliationIT extends MemberFixture {
     }
 
     @Test
-    void strictRequestsAndDisconnectedAccess() throws Exception {
-        assertThat(context.getBeansOfType(MemberAccessController.class)).isEmpty();
-        assertThat(context.getBeansOfType(PreviewController.class)).isEmpty();
-        assertThat(context.getBeansOfType(MemberAccessController.Access.class)).isEmpty();
+    void strictRequestsAndWorkspaceAccess() throws Exception {
+        assertThat(context.getBeansOfType(MemberAccessController.class)).hasSize(1);
+        assertThat(context.getBeansOfType(PreviewController.class)).hasSize(1);
+        assertThat(context.getBeansOfType(MemberAccessController.Access.class)).hasSize(1);
         for (var request : List.of(list().param("limit", "101"), list().param("status", "REMOVED"),
                 list().param("query", " "), list().param("node_id", "bad"), list().param("role_id", "bad"),
                 list().param("limit", "1", "2"), list().param("other", "1"), list().header(CONTEXT, "1"),
@@ -412,6 +411,8 @@ abstract class MemberFixture extends ContainerIntegrationTest {
     @Autowired AffiliationService affiliations;
     @Autowired CommandAudit audit;
     @Autowired NodeCommandService commands;
+    @Autowired com.iam.rbac.management.PolicyCommands policies;
+    @Autowired com.iam.rbac.management.RoleDirectory roles;
     MockMvc mvc;
     UUID tenant, hq, east, west, dept, a, b, member, sid = UUID.randomUUID(), role;
     String base;
@@ -457,7 +458,8 @@ abstract class MemberFixture extends ContainerIntegrationTest {
         };
         var negotiation = new ContentNegotiationManager();
         mvc = MockMvcBuilders.standaloneSetup(new MemberAccessController(access, directory, affiliations, audit, negotiation),
-                new PreviewController(access, affiliations, commands, negotiation))
+                new PreviewController(access, affiliations, commands, policies, negotiation),
+                new RoleController(access, policies, roles, negotiation, audit))
                 .setControllerAdvice(new GlobalExceptionHandler()).build();
     }
 

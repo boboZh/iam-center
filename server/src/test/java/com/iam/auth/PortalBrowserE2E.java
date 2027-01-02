@@ -8,6 +8,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
+import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
@@ -20,6 +21,7 @@ import org.springframework.test.context.TestPropertySource;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 
+import static com.iam.org.affiliation.GrantScope.IAM;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.awaitility.Awaitility.await;
 
@@ -464,5 +466,52 @@ class PortalBrowserE2E extends WebAuthFixture {
     void deniedLogin() throws Exception {
         browser("denied", "business");
         assertThat(jdbc.queryForObject("SELECT count(*) FROM iam_sso_session WHERE account_id=?", Integer.class, account)).isZero();
+    }
+
+    @Test
+    void adminWorkspace() throws Exception {
+        var tenant = tenantAdmin();
+        jdbc.update("INSERT INTO iam_org_state(tenant_id) VALUES (?)",tenant);
+        jdbc.update("INSERT INTO iam_org_node(tenant_id,kind,name) VALUES (?,'HQ','总部')",tenant);
+        var employee = jdbc.queryForObject("""
+                INSERT INTO iam_account(display_name,phone,password_hash,account_type)
+                VALUES ('授权专测',?,'test','PERSONAL') RETURNING account_id
+                """, UUID.class,phone);
+        var member = jdbc.queryForObject("""
+                INSERT INTO iam_account_tenant(account_id,tenant_id,iam_role,joined_at)
+                VALUES (?,?,'MEMBER',now()) RETURNING id
+                """,UUID.class,employee,tenant);
+        browser("admin-workspace","tenant");
+        assertThat(jdbc.queryForObject("""
+                SELECT count(*) FROM iam_member_grant
+                WHERE tenant_id=? AND membership_id=? AND product_id=? AND revoked_at IS NOT NULL
+                """,Integer.class,tenant,member,IAM)).isOne();
+        assertThat(jdbc.queryForObject("""
+                SELECT count(*) FROM iam_access_role r JOIN iam_role_permission p
+                  ON p.tenant_id=r.tenant_id AND p.role_id=r.id
+                WHERE r.tenant_id=? AND r.name='组织受托人' AND p.product_id=? AND p.permission_code='org.read'
+                """, Integer.class,tenant,IAM)).isOne();
+    }
+
+    @Test
+    void delegateWorkspace() throws Exception {
+        var tenant = tenant("MEMBER",0);
+        jdbc.update("INSERT INTO iam_org_state(tenant_id) VALUES (?)",tenant);
+        jdbc.update("INSERT INTO iam_org_node(tenant_id,kind,name) VALUES (?,'HQ','总部')",tenant);
+        UUID member = jdbc.queryForObject("SELECT id FROM iam_account_tenant WHERE tenant_id=?",UUID.class,tenant);
+        jdbc.update("INSERT INTO iam_authz_state(tenant_id,membership_id,product_id) VALUES (?,?,?)",tenant,member,IAM);
+        var roles = new java.util.ArrayList<UUID>();
+        for (String type : java.util.List.of("SELF","TENANT")) {
+            var role = jdbc.queryForObject("INSERT INTO iam_access_role(tenant_id,name,kind) VALUES (?,?,'CUSTOM') RETURNING id",
+                    UUID.class,tenant,type+roles.size());
+            roles.add(role);
+            jdbc.update("INSERT INTO iam_role_domain(tenant_id,role_id,product_id,scope_type) VALUES (?,?,?,?::iam_range_kind)",
+                    tenant,role,IAM,type);
+            for (String code : java.util.List.of("org.read","role.read","member.read"))
+                jdbc.update("INSERT INTO iam_role_permission VALUES (?,?,?,?)",tenant,role,IAM,code);
+            jdbc.update("INSERT INTO iam_member_grant(tenant_id,membership_id,role_id,product_id) VALUES (?,?,?,?)",
+                    tenant,member,role,IAM);
+        }
+        browser("delegate-workspace","business");
     }
 }

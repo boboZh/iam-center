@@ -1,7 +1,10 @@
 package com.iam.tenant;
 
+import java.io.ByteArrayInputStream;
+import java.nio.charset.StandardCharsets;
 import java.sql.Timestamp;
 import java.time.Duration;
+import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Executors;
@@ -24,7 +27,9 @@ import com.iam.token.AuthStateService;
 import com.iam.token.RefreshTokenStore;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.context.ApplicationContext;
 import org.springframework.data.redis.core.StringRedisTemplate;
+import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.transaction.support.TransactionTemplate;
 
@@ -89,6 +94,83 @@ class MemberServiceIT extends ContainerIntegrationTest {
         assertThat(jdbc.queryForList("SELECT account_id FROM iam_account WHERE phone=?", phone)).isEmpty();
         assertThat(jdbc.queryForObject("SELECT count(*) FROM iam_account_tenant WHERE tenant_id=?",
                 Integer.class, actor.tenantId())).isOne();
+    }
+
+    @Test
+    void verificationAndRemovalDoNotRequireLegacyRoster(@Autowired ApplicationContext context,
+                                                        @Autowired InternalMembershipController verification) {
+        assertThat(context.getBeansOfType(ProductAdminService.class)).isEmpty();
+        assertThat(context.containsBean("subscribedProductController")).isFalse();
+        Actor actor = admin("noroster");
+        UUID tenant = actor.tenantId();
+        UUID member = relation(join(tenant, "13901911009"), tenant);
+        UUID product = jdbc.queryForObject("""
+                INSERT INTO iam_product(product_code,product_name) VALUES ('NOROSTER','核验') RETURNING id
+                """, UUID.class);
+        jdbc.update("INSERT INTO iam_tenant_subscription(tenant_id,product_id,starts_at) VALUES (?,?,to_timestamp(0))",
+                tenant, product);
+        transaction.executeWithoutResult(tx -> {
+            jdbc.execute("ALTER TABLE iam_product_admin RENAME TO unavailable_product_admin");
+            jdbc.execute("ALTER TABLE iam_tenant_subscription RENAME COLUMN roster_version TO unavailable_roster_version");
+        });
+        try {
+            var scope = new MemberReadAccess.Scope(tenant, "NOROSTER");
+            var body = "{\"membership_ids\":[\"" + member + "\"]}";
+            var result = verification.verify(scope, MediaType.APPLICATION_JSON,
+                    new ByteArrayInputStream(body.getBytes(StandardCharsets.UTF_8)));
+            var known = (InternalMembershipController.Known) result.items().getFirst();
+            assertThat(known.membership_id()).isEqualTo(member);
+            assertThat(known.product_admin()).isFalse();
+            assertThat(known.admin_version()).isOne();
+
+            members.remove(actor, tenant, member, 1);
+            assertThat(jdbc.queryForObject("SELECT status FROM iam_account_tenant WHERE id=?", String.class, member))
+                    .isEqualTo("REMOVED");
+            assertThat(jdbc.queryForObject("""
+                    SELECT affected_summary->'product_ids' = '[]'::jsonb FROM iam_audit_log
+                    WHERE action='MEMBERSHIP_REMOVE' AND tenant_id=? AND membership_id=?
+                    """, Boolean.class, tenant, member)).isTrue();
+        } finally {
+            transaction.executeWithoutResult(tx -> {
+                jdbc.execute("ALTER TABLE unavailable_product_admin RENAME TO iam_product_admin");
+                jdbc.execute("ALTER TABLE iam_tenant_subscription RENAME COLUMN unavailable_roster_version TO roster_version");
+            });
+        }
+    }
+
+    @Test
+    void removalRevokesManagementGrantAndReentryStartsWithoutAuthority() {
+        Actor actor = admin("m203remove");
+        UUID tenant = actor.tenantId();
+        UUID account = join(tenant,"13901911008");
+        UUID member = relation(account,tenant);
+        UUID iam = com.iam.org.affiliation.GrantScope.IAM;
+        UUID role = jdbc.queryForObject("INSERT INTO iam_access_role(tenant_id,name,kind) VALUES (?,'管理','CUSTOM') RETURNING id",
+                UUID.class,tenant);
+        jdbc.update("INSERT INTO iam_role_domain(tenant_id,role_id,product_id,scope_type) VALUES (?,?,?,'TENANT')",tenant,role,iam);
+        jdbc.update("INSERT INTO iam_member_grant(tenant_id,membership_id,role_id,product_id) VALUES (?,?,?,?)",tenant,member,role,iam);
+        UUID product = jdbc.queryForObject("""
+                INSERT INTO iam_product(product_code,product_name) VALUES ('REMOVAL','离企审计') RETURNING id
+                """, UUID.class);
+        jdbc.update("INSERT INTO iam_permission_domain(product_id,business_product_id,catalog_version) VALUES (?,?,1)",
+                product, product);
+        jdbc.update("INSERT INTO iam_authz_state(tenant_id,membership_id,product_id) VALUES (?,?,?)", tenant, member, product);
+        members.remove(actor,tenant,member,1);
+        assertThat(jdbc.queryForObject("SELECT revoked_at IS NOT NULL AND revision=2 FROM iam_member_grant WHERE membership_id=?",
+                Boolean.class,member)).isTrue();
+        assertThat(jdbc.queryForList("""
+                SELECT product_id FROM iam_authz_state WHERE membership_id=? AND authz_version=2 AND reauth_floor>0
+                """, UUID.class, member)).containsExactlyInAnyOrder(iam, product);
+        assertThat(jdbc.queryForObject("""
+                SELECT affected_summary->>'affected_domains'='2' AND jsonb_array_length(affected_summary->'product_ids')=2
+                    AND affected_summary->'product_ids' @> jsonb_build_array(?::uuid,?::uuid)
+                FROM iam_audit_log WHERE action='MEMBERSHIP_REMOVE' AND tenant_id=? AND membership_id=?
+                """, Boolean.class, iam, product, tenant, member)).isTrue();
+        assertThat(redis.opsForValue().get(AuthStateKey.authorization(tenant,member,iam).value())).isEqualTo("2");
+        UUID next = jdbc.queryForObject("INSERT INTO iam_account_tenant(tenant_id,account_id) VALUES (?,?) RETURNING id",
+                UUID.class,tenant,account);
+        assertThat(next).isNotEqualTo(member);
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM iam_member_grant WHERE membership_id=?",Integer.class,next)).isZero();
     }
 
     private UUID join(UUID tenant, String phone) {
@@ -216,7 +298,7 @@ class MemberServiceIT extends ContainerIntegrationTest {
     @Test
     void renameRejectsSessionThatExpiresWhileWaitingForRefreshRollback(
             @Autowired AuthStateService states, @Autowired RefreshTokenStore sessions, @Autowired MembershipAudit audit,
-            @Autowired ProductAdminService admins) {
+            @Autowired Optional<ProductAdminService> admins) {
         Actor actor = admin("sessionwait");
         UUID tenant = actor.tenantId();
         UUID membership = relation(join(tenant, "13900002224"), tenant);

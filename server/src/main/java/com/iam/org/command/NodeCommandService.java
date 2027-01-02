@@ -15,8 +15,12 @@ import com.iam.common.v2.CommandConflict;
 import com.iam.infrastructure.AuthStateTransactions;
 import com.iam.infrastructure.command.CommandResults;
 import com.iam.infrastructure.command.CommandResults.Receipt;
+import com.iam.org.impact.ImpactAudit;
 import com.iam.org.command.NodeTree.Node;
 import org.springframework.dao.DuplicateKeyException;
+import com.iam.token.AuthorizationChanges;
+import com.iam.token.AuthorizationChanges.Impact;
+import com.iam.token.AuthorizationChanges.Target;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
@@ -36,17 +40,17 @@ public class NodeCommandService {
     private record Versions(long authz, long directory, long policy) {}
     private record Plan(Node before, NodeImpact impact) {}
 
+    private final AuthorizationChanges changes;
     private final JdbcTemplate jdbc;
-    private final AuthStateTransactions structures;
     private final TransactionTemplate profiles;
     private final CommandResults commands;
     private final CommandAudit audit;
     private final NodeTree tree;
 
-    public NodeCommandService(JdbcTemplate jdbc, AuthStateTransactions structures, PlatformTransactionManager manager,
+    public NodeCommandService(JdbcTemplate jdbc, AuthorizationChanges changes, PlatformTransactionManager manager,
                               CommandResults commands, CommandAudit audit, NodeTree tree) {
+        this.changes = changes;
         this.jdbc = jdbc;
-        this.structures = structures;
         this.profiles = new TransactionTemplate(manager);
         this.commands = commands;
         this.audit = audit;
@@ -56,12 +60,12 @@ public class NodeCommandService {
     public Result write(Workspace workspace, Request request, NodeChange change, Long expected, Long policy) {
         AuthStateTransactions.requireOutsideTransaction();
         if (!workspace.actor().equals(request.actor()) || !request.action().equals(change.action())) throw invalid();
-        if ("org.update".equals(change.action())) {
-            return profiles.execute(status -> apply(workspace, request, change, expected, policy, false));
-        }
-        String key = "iam:org:authz:" + workspace.actor().tenantId();
-        return structures.executeWithResult(List.of(key),
-                ordered -> apply(workspace, request, change, expected, policy, true));
+        UUID tenant = workspace.actor().tenantId();
+        Result result = "org.update".equals(change.action())
+                ? profiles.execute(status -> apply(workspace, request, change, expected, policy, null))
+                : changes.execute(tenant, guard -> apply(workspace, request, change, expected, policy, guard));
+        changes.directory(tenant);
+        return result;
     }
 
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
@@ -73,14 +77,15 @@ public class NodeCommandService {
     }
 
     private Result apply(Workspace workspace, Request request, NodeChange change, Long expected, Long policy,
-                         boolean structural) {
+                         AuthorizationChanges.Guard guard) {
+        boolean structural = guard != null;
         Actor actor = workspace.actor();
         UUID tenant = actor.tenantId();
         Versions state = authorizeIdentity(actor, true, structural);
         Set<UUID> roots = Set.copyOf(workspace.requireRoots().apply(change.action()));
         if (change.has("kind")) {
             if (request.key() == null || request.target() != null || expected != null) throw invalid();
-            return create(workspace, request, change, state, roots, policy);
+            return create(workspace, request, change, state, roots, policy, guard);
         }
         if (expected == null || request.target() == null) throw invalid();
         checkPolicy(policy, state.policy());
@@ -89,7 +94,7 @@ public class NodeCommandService {
         Plan plan = plan(tenant, request.target(), change, roots, state.policy(), expected);
         Node before = plan.before();
         if (change.sameStructure(before)) {
-            record(request, before, before, state, plan.impact());
+            record(request, before, before, state, 0, 0, List.of());
             return new Result(new Receipt(before.id(), before.revision()), state.policy());
         }
         if (!structural && before.store()) {
@@ -100,6 +105,8 @@ public class NodeCommandService {
             }
         }
 
+        var impact = new Impact(tenant, structural, plan.impact().targets());
+        if (structural) guard.require(impact);
         Versions next = advance(tenant, structural, policy);
         String column = change.has("parent_id") ? "parent_id" : change.has("status") ? "status" : "name";
         Object value = change.has("parent_id") ? change.parent() : change.merge(column, before.name());
@@ -108,12 +115,13 @@ public class NodeCommandService {
                 """, value, next.directory(), tenant, before.id(), expected);
         if (count != 1) throw new CommandConflict(VERSION_CONFLICT);
         Node after = tree.read(tenant, before.id(), roots).node();
-        record(request, before, after, next, plan.impact());
+        record(request, before, after, next, plan.impact().affectedMembers(), plan.impact().affectedStores(),
+                impact.targets());
         return new Result(new Receipt(after.id(), after.revision()), next.policy());
     }
 
     private Result create(Workspace workspace, Request request, NodeChange change, Versions state,
-                          Set<UUID> roots, Long policy) {
+                          Set<UUID> roots, Long policy, AuthorizationChanges.Guard guard) {
         Actor actor = workspace.actor();
         UUID tenant = actor.tenantId();
         String principal = tenant + ":" + actor.accountId() + ":" + actor.membershipId();
@@ -124,6 +132,8 @@ public class NodeCommandService {
                     var parent = tree.read(tenant, change.parent(), roots);
                     parent.checkParent(null);
                     if (parent.ids().size() > 32) throw invalid();
+                    var impact = new Impact(tenant, true, changes.newBranch(tenant, parent.ids()));
+                    guard.require(impact);
                     Versions next = advance(tenant, true, state.policy());
                     UUID id;
                     try {
@@ -132,10 +142,12 @@ public class NodeCommandService {
                         throw new CommandConflict(REQUEST_CONFLICT);
                     }
                     Node created = tree.read(tenant, id, roots).node();
-                    record(request, null, created, next, null);
+                    long members = impact.targets().stream().map(Target::member).distinct().count();
+                    record(request, null, created, next, members, created.store() ? 1 : 0, impact.targets());
                     return new Receipt(id, created.revision());
                 });
         if (result.replay()) {
+            guard.replayed();
             // 回执不替代当前授权。调区后不能借旧请求获得已不可见对象的标识。
             tree.read(tenant, change.parent(), roots);
             tree.read(tenant, result.receipt().resourceId(), roots);
@@ -200,13 +212,12 @@ public class NodeCommandService {
         if (policy != null && policy != actual) throw new CommandConflict(VERSION_CONFLICT);
     }
 
-    private void record(Request request, Node before, Node after, Versions versions, NodeImpact impact) {
+    private void record(Request request, Node before, Node after, Versions versions,
+                        long members, long stores, List<Target> targets) {
         var affected = JsonNodeFactory.instance.objectNode().put("policy_revision", versions.policy())
-                .put("org_authz_version", versions.authz()).put("org_directory_version", versions.directory());
-        if (impact != null) {
-            affected.put("affected_members", impact.affectedMembers()).put("affected_stores", impact.affectedStores());
-        }
-        audit.success(request, after.id(), before == null ? null : before.revision(), after.revision(),
-                before == null ? null : before.summary(), after.summary(), affected);
+                .put("org_authz_version", versions.authz()).put("org_directory_version", versions.directory())
+                .put("affected_members", members).put("affected_stores", stores);
+        ImpactAudit.success(audit, request, after.id(), before == null ? null : before.revision(), after.revision(),
+                before == null ? null : before.summary(), after.summary(), affected, targets);
     }
 }

@@ -20,6 +20,7 @@ import org.springframework.boot.builder.SpringApplicationBuilder;
 import org.springframework.boot.web.servlet.context.ServletWebServerApplicationContext;
 import org.springframework.core.env.Environment;
 import org.springframework.core.env.MapPropertySource;
+import org.springframework.test.context.TestPropertySource;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -27,6 +28,7 @@ import org.junit.jupiter.params.provider.ValueSource;
 import static com.iam.support.Memberships.stateKey;
 import static org.assertj.core.api.Assertions.assertThat;
 
+@TestPropertySource(properties = "iam.legacy.product-admin-enabled=true")
 class AdminBffIT extends WebAuthFixture {
     private static final String SITE = "https://admin.iam.test:8443";
     private static final String PREFIX = "/bff/admin/";
@@ -654,5 +656,46 @@ class AdminBffIT extends WebAuthFixture {
                 java.sql.Timestamp.from(clock.instant()), tenant);
         assertThat(bff("GET", path, browser, null, null).body()).isEqualTo("{\"items\":[]}");
         assertThat(bff("PUT", roster, browser, SITE, body).statusCode()).isEqualTo(403);
+    }
+
+    @Test
+    void tenantWorkspaceRequiresBothCookiesAndLiveBff() throws Exception {
+        var tenant = tenantAdmin();
+        jdbc.update("INSERT INTO iam_org_state(tenant_id) VALUES (?)",tenant);
+        jdbc.update("INSERT INTO iam_org_node(tenant_id,kind,name) VALUES (?,'HQ','总部')",tenant);
+        var browser = authenticated("tenant");
+        var response = bff("GET","session",browser,null,null);
+        String work = response.headers().firstValue("Set-Cookie").orElseThrow().split(";",2)[0];
+        assertThat(work).startsWith("__Host-iam-workspace=");
+        String cookies = NAME+"="+browser.cookie()+"; "+work;
+        String url = "http://localhost:"+port+"/api/v2/";
+        var current = HttpRequest.newBuilder(URI.create(url+"workspace")).header("Cookie",cookies).GET().build();
+        var state = http.send(current,HttpResponse.BodyHandlers.ofString());
+        assertThat(state.statusCode()).as(state.body()).isEqualTo(200);
+        assertThat(state.body()).contains("TENANT_ADMIN","role.holders","role.create").doesNotContain("role_id");
+        var api = url+"tenants/"+tenant+"/";
+        for (String path : List.of("products","members","nodes","roles",
+                "products/"+product+"/permissions","products/"+product+"/templates")) {
+            var request = HttpRequest.newBuilder(URI.create(api+path)).header("Cookie",cookies)
+                    .header("X-Context-Version","1").GET().build();
+            var result = http.send(request,HttpResponse.BodyHandlers.ofString());
+            assertThat(result.statusCode()).as(path+result.body()).isEqualTo(200);
+            assertThat(result.headers().firstValue("X-Policy-Revision")).contains("1");
+            if (path.equals("products")) {
+                assertThat(result.body()).contains(product.toString(), "IAM_MANAGEMENT", "BUSINESS_PRODUCT");
+            } else if (path.startsWith("products/")) {
+                assertThat(result.body()).contains("\"items\":[]", "\"catalog_version\":1");
+            }
+        }
+        var create = HttpRequest.newBuilder(URI.create(api+"nodes")).header("Cookie",cookies)
+                .header("X-Context-Version","1").header("Idempotency-Key",java.util.UUID.randomUUID().toString())
+                .header("Content-Type","application/json").header("Origin",SITE)
+                .POST(HttpRequest.BodyPublishers.ofString(json.writeValueAsString(Map.of("kind","REGION","name","西区",
+                        "parent_id",jdbc.queryForObject("SELECT id FROM iam_org_node WHERE tenant_id=?",String.class,tenant)))));
+        assertThat(http.send(create.build(),HttpResponse.BodyHandlers.ofString()).statusCode()).isEqualTo(403);
+        var created = http.send(create.header(CSRF,browser.csrf()).build(),HttpResponse.BodyHandlers.ofString());
+        assertThat(created.statusCode()).as(created.body()).isEqualTo(200);
+        redis.delete(browser.key());
+        assertThat(http.send(current,HttpResponse.BodyHandlers.ofString()).statusCode()).isEqualTo(401);
     }
 }

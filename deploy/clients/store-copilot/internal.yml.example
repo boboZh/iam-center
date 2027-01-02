@@ -18,6 +18,18 @@ iam:
         product-code: ${IAM_PRODUCT_CODE}
         certificate-sha256: ${STORE_WORKER_CERT_SHA256}
         sources: ["${STORE_WORKER_SOURCE_CIDR}"]
+    # V2 运行身份仅获列出的相对路径。作业用途按环境登记，默认不放行。
+    runtime:
+      store-api:
+        operations: [auth-state, roles, nodes, context, scope, check, filter, stores/batch, candidates, eligibility]
+      store-worker:
+        operations: [candidates, eligibility, jobs/check]
+        job-purposes: []
+    directories:
+      - service-id: store-directory
+        product-code: ${IAM_PRODUCT_CODE}
+        certificate-sha256: ${STORE_DIRECTORY_CERT_SHA256}
+        sources: ["${STORE_DIRECTORY_SOURCE_CIDR}"]
     auth-state-per-minute: 120
     members-per-minute: 120
     verify:

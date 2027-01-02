@@ -85,6 +85,12 @@
 
 - **Q16 待确认 · 收费口径**　需要按租户开通的产品和账号数量限制使用。具体收费方案尚未确定。同一员工同时使用巡店和排班，是按产品各占一个名额，还是在租户内共占一个名额，待商业方案确认。还需明确专用管理员、只有基础访问资格的成员、临时禁用和停订期间的计数，以及名额释放和降配规则。暂不固定额度归属或计费时点。
 - **Q17 待确认 · 登录限制**　用户明确暂不确定登录限制。账号全局一个登录端、Web 与小程序各一个、按产品限制等均为[评估选项](iam-store-rbac/06-account-limits-review.md)，未选定默认方案。独立于 Q18 已确认的调店、改权强制重登规则。
+## 2026-12-31 · 无密码个人账号切换密码登录流程
+
+- **Q16 已确认**　针对长期使用验证码或微信登录、未设置密码的 `PERSONAL` 账号，用户确认采用双入口闭环方案，兼容现行 V1 及公共底座 V2（`authn_seq` 强制重登、多产品轻接入及 Cookie 隔离）：
+  - **未登录态（业务登录页）**　放开 `POST /api/auth/password/reset-by-sms` 兼容无密码的 `ACTIVE` `PERSONAL` 账号（移除 `password_hash IS NOT NULL` 限制，专用管理员 `PLATFORM` / `TENANT_ADMIN` 仍拒绝）。原 `password_hash` 为空时不做旧密码对比、审计记 `SET_PASSWORD`；非空时保留禁止与旧密码相同、审计记 `RESET_PASSWORD`。登录页「忘记密码？」文案调整为「忘记密码 / 首次设置密码」，密码登录输错保持防枚举并给出中性引导。
+  - **设密/重置后动作**　维持既有安全基线，递增 `account_token_version` 并撤销全部既有 Refresh Session 与 `iam_sso_session`（同时联动失效 V2 个人工作区会话），不自动登录。成功页保留原 OIDC `/oauth2/authorize` 入口按钮，引导用户主动用新密码重新认证（天然兼容 V2 `authn_seq` 取号规则）。
+  - **已登录态入口（Portal `/change-password` 自兜底）**　业务产品与 V2 个人工作区统一链接至 Auth Portal `/change-password`，零业务 BFF 协议改造。SSO 有效时沿用 `SET_PASSWORD`（免输手机号）或凭旧密码改密；SSO 已过期或无 SSO 时，在 Portal 自身 `__Host-iam` 体系内建立 5 分钟匿名恢复预会话（独立用途隔离、CSRF + Origin + 短信限流，不混用 `__Host-iam-workspace` / `__Host-iam-join`），自动降级为手机号短信设置/重置密码。若带白名单 `product` 且产品目录已配置 `entry_url`，成功页提供对应产品重登入口，禁止透传任意回调 URL。专用管理员边界不变。
 
 ## 2026-12-27 · IAM–Store 身份契约版本
 

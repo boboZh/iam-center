@@ -18,4 +18,6 @@ V2 的 `iam.internal.runtime` 按服务 ID 登记接口与后台作业用途。�
 
 在 IAM 项目根目录运行 `./deploy/clients/store-copilot/local-internal.sh`，另开终端运行巡店后端。需要 OpenSSL 3、Java 21 和已打包的本仓服务。首次或代码更新后执行 `(cd server && mvn -DskipTests package)`。保持公共 IAM、数据库和 Redis 运行，脚本复用 local 配置，仅在 127.0.0.1:9443 接受双向 TLS。
 
-首次启动在 Git 忽略的 deploy/tls/store-local 生成本地 CA、服务端和 store-api 证书。仅向巡店 API 提供 store-api.pem、store-api.key、ca.pem 的路径。CA 私钥留在 IAM，勿导入系统信任库。该实例只登记本机 STORE_COPILOT 的 store-api，不含 Worker。叶证书有效期 365 天，到期后停内网服务、移走旧证书目录并重新运行脚本，重启巡店服务。
+首次启动在 Git 忽略的 `deploy/tls/store-local` 生成本地 CA、服务端和两个独立客户端的证书及私钥。已有环境重新运行时沿用原 CA，自动补签整对缺失的叶证书。单边缺失、密钥不匹配或证书校验失败时停止，先检查原文件。CA 私钥留在 IAM，勿导入系统信任库。叶证书有效期 365 天，轮换时先停内网服务并备份移走待轮换的证书和对应私钥，再运行脚本并重启对应的巡店进程。
+
+两个客户端都使用 `ca.pem`。API 仅配置 `store-api.pem`、`store-api.key`，后台仅配置 `store-worker.pem`、`store-worker.key`。内网实例分别登记两份证书指纹，限本机回环来源，成员核验各 120 次/分钟。未开通微信取证和收件人解析。

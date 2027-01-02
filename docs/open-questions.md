@@ -1,5 +1,12 @@
 # 开发问题与结论
 
+## 2026-12-31 · 无密码个人账号切换密码登录流程
+
+- **Q16 已确认**　针对长期使用验证码或微信登录、未设置密码的 `PERSONAL` 账号，用户确认采用双入口闭环方案，兼容现行 V1 及公共底座 V2（`authn_seq` 强制重登、多产品轻接入及 Cookie 隔离）：
+  - **未登录态（业务登录页）**　放开 `POST /api/auth/password/reset-by-sms` 兼容无密码的 `ACTIVE` `PERSONAL` 账号（移除 `password_hash IS NOT NULL` 限制，专用管理员 `PLATFORM` / `TENANT_ADMIN` 仍拒绝）。原 `password_hash` 为空时不做旧密码对比、审计记 `SET_PASSWORD`；非空时保留禁止与旧密码相同、审计记 `RESET_PASSWORD`。登录页「忘记密码？」文案调整为「忘记密码 / 首次设置密码」，密码登录输错保持防枚举并给出中性引导。
+  - **设密/重置后动作**　维持既有安全基线，递增 `account_token_version` 并撤销全部既有 Refresh Session 与 `iam_sso_session`（同时联动失效 V2 个人工作区会话），不自动登录。成功页保留原 OIDC `/oauth2/authorize` 入口按钮，引导用户主动用新密码重新认证（天然兼容 V2 `authn_seq` 取号规则）。
+  - **已登录态入口（Portal `/change-password` 自兜底）**　业务产品与 V2 个人工作区统一链接至 Auth Portal `/change-password`，零业务 BFF 协议改造。SSO 有效时沿用 `SET_PASSWORD`（免输手机号）或凭旧密码改密；SSO 已过期或无 SSO 时，在 Portal 自身 `__Host-iam` 体系内建立 5 分钟匿名恢复预会话（独立用途隔离、CSRF + Origin + 短信限流，不混用 `__Host-iam-workspace` / `__Host-iam-join`），自动降级为手机号短信设置/重置密码。若带白名单 `product` 且产品目录已配置 `entry_url`，成功页提供对应产品重登入口，禁止透传任意回调 URL。专用管理员边界不变。
+
 ## 2026-12-27 · IAM–Store 身份契约版本
 
 - **Q15 已确认**　[跨仓发布约定](../../integration/docs/iam-store-rbac/03-contract-changes.md#兼容测试和发布)要求对不兼容的身份契约升版。IAM 目录已增加必填 `membership_id`，旧 Store 消费子集仍只接受四个字段，新旧版本不能混用。用户确认 IAM 的 OpenAPI `info.version` 升至 2.0.0，保留文件名和 URL，同步本仓说明与版本比对。Store 在 M4 跟进。
